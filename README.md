@@ -1,0 +1,42 @@
+# Read-only Kura primitives
+
+The `kura` module decodes the compact V1 publication marker and resident
+little-endian index records from a Rust Iroha 3 block store. Use
+`block_wire` from `iroha_data_model` to consume the indexed bytes and
+`extends_tip` to check the next header against the previous tip, the journal
+and an independent genesis pin. Publish an observation only once its height
+and hash match the marker. A zero height denotes an empty store.
+
+The Iroha checkout has a running consumer in `makoto/iroha3_shadow`
+and a Rust writer comparison. These functions do not open files, authenticate
+consensus, execute transactions, restore checkpoints or write State.
+
+## Use with Kamotsu
+
+This [Makoto](https://github.com/soramitsu/makoto) source library uses the package name `iroha_core`. With a matching Kamotsu toolchain on your path, run these commands from a directory for sibling checkouts.
+
+```sh
+git clone https://github.com/soramitsu/makoto-blake2.git blake2
+git clone https://github.com/soramitsu/makoto-byteorder.git byteorder
+git clone https://github.com/soramitsu/makoto-bytes.git bytes
+git clone https://github.com/soramitsu/makoto-hex.git hex
+git clone https://github.com/soramitsu/makoto-iroha-crypto.git iroha_crypto
+git clone https://github.com/soramitsu/makoto-iroha-data-model.git iroha_data_model
+git clone https://github.com/soramitsu/makoto-norito.git norito
+git clone https://github.com/soramitsu/makoto-sha2.git sha2
+git clone https://github.com/soramitsu/makoto-simdutf8.git simdutf8
+git clone https://github.com/soramitsu/makoto-iroha-core.git iroha_core
+kamotsu --package iroha_core check
+kamotsu --package iroha_core test
+```
+
+A sibling application can import the package from its `Kamotsu.toml`.
+
+```toml
+[dependencies]
+iroha_core = { path = "../iroha_core" }
+```
+
+## License
+
+[Apache License 2.0](LICENSE).

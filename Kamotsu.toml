@@ -1,0 +1,14 @@
+[package]
+name = "iroha_core"
+version = "0.1.0"
+edition = "2027"
+
+[toolchain]
+makoto = "0.1.0"
+
+[library]
+modules = ["kura"]
+
+[dependencies]
+iroha_data_model = { path = "../iroha_data_model" }
+bytes = { path = "../bytes" }

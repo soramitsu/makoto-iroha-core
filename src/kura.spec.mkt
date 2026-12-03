@@ -1,0 +1,25 @@
+use block_header::Identity;
+
+/// Observed header tip. Zero height and a zero digest denote an empty history.
+#[derive(Copy)]
+pub struct Tip {
+    pub height: u64,
+    pub hash: [u8; 32],
+}
+
+/// A resident extent of blocks.data. Evicted and checkpoint-omitted slots are refused.
+#[derive(Copy)]
+pub struct Extent {
+    pub start: u64,
+    pub length: u64,
+}
+
+/// Decode exactly one V1 blocks.count.norito publication marker.
+pub fn marker(data: &[u8], used: usize) -> Option<Tip>;
+
+/// Read the two little-endian words of a blocks.index record.
+pub fn resident_index(record: &[u8]) -> Option<Extent>;
+
+/// Require a contiguous header, a matching hash journal and the pinned genesis.
+/// The caller publishes a batch only after its final tip matches the durable marker.
+pub fn extends_tip(tip: &Tip, next: &Identity, journal: &[u8; 32], genesis: &[u8; 32]) -> bool;

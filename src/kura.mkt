@@ -1,0 +1,187 @@
+use payload::Layout;
+use byteorder::Endian;
+
+pub fn marker(data: &[u8], used: usize) -> Option<Tip> {
+    if used > 1024 {
+        return None;
+    }
+    let name = b"iroha_core::kura::BlockStoreCommitMarker";
+    let schema = sha256::schema_hash(&name);
+    let view = match frame::open_frame(&data, used, &schema, 8) {
+        Some(f) => f,
+        None => {
+            return None;
+        }
+    };
+    if view.layout != Layout::Compact {
+        return None;
+    }
+    let version = match payload::read_field(&data, view.start, used, Layout::Compact) {
+        Some(s) => s,
+        None => {
+            return None;
+        }
+    };
+    let v = match payload::read_word(&data, version.start, version.end, 4) {
+        Some(w) => w,
+        None => {
+            return None;
+        }
+    };
+    if v.value != 1 || v.next != version.end {
+        return None;
+    }
+    let count = match payload::read_field(&data, version.end, used, Layout::Compact) {
+        Some(s) => s,
+        None => {
+            return None;
+        }
+    };
+    let height = match payload::read_word(&data, count.start, count.end, 8) {
+        Some(w) => w,
+        None => {
+            return None;
+        }
+    };
+    if height.next != count.end {
+        return None;
+    }
+    let last = match payload::read_field(&data, count.end, used, Layout::Compact) {
+        Some(s) => s,
+        None => {
+            return None;
+        }
+    };
+    if last.end != used {
+        return None;
+    }
+    let tip = match payload::read_option(&data, last.start, last.end, Layout::Compact) {
+        Some(t) => t,
+        None => {
+            return None;
+        }
+    };
+    if tip.end != used || ((height.value == 0) != (tip.tag == 0)) {
+        return None;
+    }
+    let mut hash = [0u8; 32];
+    if tip.tag == 1 {
+        if tip.end - tip.start != 32 || (data[tip.end - 1] & 1) == 0 {
+            return None;
+        }
+        let mut i: usize = 0;
+        while i < 32
+            invariant i <= 32
+            decreases 32 - i
+        {
+            hash[i] = data[tip.start + i];
+            i += 1;
+        }
+    }
+    Some(Tip { height: height.value, hash: hash })
+}
+
+pub fn resident_index(record: &[u8]) -> Option<Extent> {
+    if record.len() != 16 {
+        return None;
+    }
+    let mut cursor = match bytes::from_range(&record, 0, 16) {
+        Some(b) => b,
+        None => {
+            return None;
+        }
+    };
+    let raw_start = bytes::try_get_uint(&mut cursor, &record, 8, Endian::Little);
+    let start = match raw_start {
+        Some(n) => n,
+        None => {
+            return None;
+        }
+    };
+    let raw_length = bytes::try_get_uint(&mut cursor, &record, 8, Endian::Little);
+    let length = match raw_length {
+        Some(n) => n,
+        None => {
+            return None;
+        }
+    };
+    // One version byte, 40 header bytes and the Norito archive limit.
+    if length <= 41 || length > 67108905 || start > u64::MAX - length {
+        return None;
+    }
+    Some(Extent { start: start, length: length })
+}
+
+pub fn extends_tip(tip: &Tip, next: &Identity, journal: &[u8; 32], genesis: &[u8; 32]) -> bool {
+    if tip.height == u64::MAX || next.height != tip.height + 1 || next.parent != tip.hash {
+        return false;
+    }
+    if (next.hash[31] & 1) == 0 || next.hash != journal {
+        return false;
+    }
+    if tip.height == 0 {
+        let empty = [0u8; 32];
+        return tip.hash == empty && next.hash == genesis;
+    }
+    (tip.hash[31] & 1) == 1
+}
+
+#[test]
+fn resident_extents() {
+    let mut data = [0u8; 16];
+    data[1] = 1;
+    data[8] = 42;
+    let slot = resident_index(&data);
+    let mut i: usize = 0;
+    while i < 8
+        invariant i <= 8
+        decreases 8 - i
+    {
+        data[i] = 255;
+        i += 1;
+    }
+    let evicted = resident_index(&data);
+    data[8] = 0;
+    let omitted = resident_index(&data);
+    assert slot == Some(Extent { start: 256, length: 42 }) && evicted == None && omitted == None;
+}
+
+#[test]
+fn empty_marker_and_wrong_count() {
+    let name = b"iroha_core::kura::BlockStoreCommitMarker";
+    let schema = sha256::schema_hash(&name);
+    let mut data = [0u8; 56];
+    data[40] = 4;
+    data[41] = 1;
+    data[45] = 8;
+    data[54] = 1;
+    let a = frame::seal_frame(&mut data, &schema, Layout::Compact, 8, 56);
+    let ok = marker(&data, 56);
+    data[46] = 1;
+    let b = frame::seal_frame(&mut data, &schema, Layout::Compact, 8, 56);
+    let bad = marker(&data, 56);
+    let zero = [0u8; 32];
+    assert a == Some(56)
+        && b == Some(56)
+        && ok == Some(Tip { height: 0, hash: zero })
+        && bad == None;
+}
+
+#[test]
+fn pinned_genesis_and_journal() {
+    let zero = [0u8; 32];
+    let hash = [1u8; 32];
+    let tip = Tip { height: 0, hash: zero };
+    let first = Identity {
+        entry_root: zero,
+        height: 1,
+        hash: hash,
+        parent: zero,
+        creation_time_ms: 1,
+        view: 0,
+    };
+    let ok = extends_tip(&tip, &first, &hash, &hash);
+    let wrong_pin = extends_tip(&tip, &first, &hash, &zero);
+    let wrong_journal = extends_tip(&tip, &first, &zero, &hash);
+    assert ok && !wrong_pin && !wrong_journal;
+}
