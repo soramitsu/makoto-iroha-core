@@ -17,6 +17,7 @@ This [Makoto](https://github.com/soramitsu/makoto) source library uses the packa
 
 ```sh
 git clone https://github.com/soramitsu/makoto-blake2.git blake2
+git clone https://github.com/soramitsu/makoto-blst.git blst
 git clone https://github.com/soramitsu/makoto-byteorder.git byteorder
 git clone https://github.com/soramitsu/makoto-bytes.git bytes
 git clone https://github.com/soramitsu/makoto-curve25519-dalek.git curve25519_dalek
