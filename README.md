@@ -19,9 +19,14 @@ This [Makoto](https://github.com/soramitsu/makoto) source library uses the packa
 git clone https://github.com/soramitsu/makoto-blake2.git blake2
 git clone https://github.com/soramitsu/makoto-byteorder.git byteorder
 git clone https://github.com/soramitsu/makoto-bytes.git bytes
+git clone https://github.com/soramitsu/makoto-curve25519-dalek.git curve25519_dalek
+git clone https://github.com/soramitsu/makoto-ed25519-dalek.git ed25519_dalek
+git clone https://github.com/soramitsu/makoto-ed25519.git ed25519
 git clone https://github.com/soramitsu/makoto-hex.git hex
 git clone https://github.com/soramitsu/makoto-iroha-crypto.git iroha_crypto
 git clone https://github.com/soramitsu/makoto-iroha-data-model.git iroha_data_model
+git clone https://github.com/soramitsu/makoto-iroha-model-base.git iroha_model_base
+git clone https://github.com/soramitsu/makoto-iroha-primitives.git iroha_primitives
 git clone https://github.com/soramitsu/makoto-norito.git norito
 git clone https://github.com/soramitsu/makoto-sha2.git sha2
 git clone https://github.com/soramitsu/makoto-simdutf8.git simdutf8
