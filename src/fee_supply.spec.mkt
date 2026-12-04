@@ -1,0 +1,15 @@
+use quantity::Quantity;
+
+/// Read total_quantity from the canonical transparent Global fee asset definition.
+pub fn opening(definition: &[u8], used: usize, id: [u8; 16]) -> Option<Quantity>;
+
+/// Require the definition's exact World value after deducting cumulative direct fees.
+/// The input must be the original authenticated at the opening cut.
+pub fn claim(
+    claims: &mut [u8],
+    index: usize,
+    definition: &[u8],
+    used: usize,
+    id: [u8; 16],
+    burned: Quantity,
+) -> bool;

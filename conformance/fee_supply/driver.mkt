@@ -1,0 +1,72 @@
+use quantity::Quantity;
+
+fn byte() -> u8
+    uses io
+{
+    match read_byte() {
+        Some(v) => v,
+        None => {
+            assert false;
+            return 0;
+        }
+    }
+}
+fn fill(out: &mut [u8], n: usize)
+    uses io
+{
+    assert n <= out.len();
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        out[i] = byte();
+        i += 1;
+    }
+}
+fn amount() -> Quantity
+    uses io
+{
+    let n = byte() as usize;
+    let mut text = [0u8; 155];
+    fill(&mut text, n);
+    match quantity::parse_decimal(&text, 0, n) {
+        Some(v) => v,
+        None => {
+            assert false;
+            quantity::zero()
+        }
+    }
+}
+fn main() -> u8
+    uses io
+{
+    let mut header = [0u8; 4];
+    fill(&mut header, 4);
+    let n = (header[0] as usize)
+        | ((header[1] as usize) << 8)
+        | ((header[2] as usize) << 16)
+        | ((header[3] as usize) << 24);
+    let mut definition = [0u8; 65535];
+    fill(&mut definition, n);
+    let mut id = [0u8; 16];
+    fill(&mut id, 16);
+    let before = amount();
+    let burned = amount();
+    let mut hashes = [0u8; 64];
+    fill(&mut hashes, 64);
+    let eof = read_byte();
+    assert eof == None;
+    let decoded = fee_supply::opening(&definition, n, id);
+    assert decoded == Some(before);
+    let mut claims = [0u8; 96];
+    let ok = fee_supply::claim(&mut claims, 0, &definition, n, id, burned);
+    assert ok;
+    let mut i: usize = 0;
+    while i < 64
+        decreases 64 - i
+    {
+        assert claims[32 + i] == hashes[i];
+        i += 1;
+    }
+    0
+}

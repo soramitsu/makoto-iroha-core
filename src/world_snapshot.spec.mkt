@@ -1,3 +1,4 @@
+use payload::Span;
 /// Hash the native bare Norito value bytes, including the World semantic-value domain and length.
 pub fn value_hash(data: &[u8], start: usize, end: usize) -> Option<[u8; 32]>;
 /// Write a table claim at index into a caller-owned buffer (96 bytes per claim).
@@ -24,3 +25,16 @@ pub fn verify(
     claims: &[u8],
     count: usize,
 ) -> bool;
+
+/// Hash an exact bare World value after substituting two ordered ranges.
+/// Length changes are included in the hash without allocating the updated value.
+pub fn replaced_hash(
+    data: &[u8],
+    used: usize,
+    first: Span,
+    a: &[u8],
+    n: usize,
+    second: Span,
+    b: &[u8],
+    m: usize,
+) -> Option<[u8; 32]>;

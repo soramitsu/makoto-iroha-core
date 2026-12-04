@@ -1,4 +1,3 @@
-use payload::Span;
 use payload::Layout;
 
 fn feed(h: &mut blake2::Stream, data: &[u8], at: usize, end: usize) {
@@ -29,15 +28,54 @@ fn finish(h: &blake2::Stream) -> [u8; 32] {
     v
 }
 
+fn value_stream() -> blake2::Stream {
+    let mut h = blake2::start();
+    let domain = b"iroha:world-net-delta:value:bare-v1\0";
+    feed(&mut h, &domain, 0, domain.len());
+    h
+}
+
 pub fn value_hash(data: &[u8], start: usize, end: usize) -> Option<[u8; 32]> {
     if start > end || end > data.len() {
         return None;
     }
-    let mut h = blake2::start();
-    let domain = b"iroha:world-net-delta:value:bare-v1\0";
-    feed(&mut h, &domain, 0, domain.len());
+    let mut h = value_stream();
     feed(&mut h, &data, start, end);
     word(&mut h, (end - start) as u64);
+    Some(finish(&h))
+}
+
+pub fn replaced_hash(
+    data: &[u8],
+    used: usize,
+    first: Span,
+    a: &[u8],
+    n: usize,
+    second: Span,
+    b: &[u8],
+    m: usize,
+) -> Option<[u8; 32]> {
+    if first.start > first.end
+        || first.end > second.start
+        || second.start > second.end
+        || second.end > used
+        || used > data.len()
+        || n > a.len()
+        || m > b.len() {
+        return None;
+    }
+    let retained = (used - (first.end - first.start) - (second.end - second.start)) as u64;
+    if (n as u64) > 0xffffffffffffffffu64 - retained
+        || (m as u64) > 0xffffffffffffffffu64 - retained - n as u64 {
+        return None;
+    }
+    let mut h = value_stream();
+    feed(&mut h, &data, 0, first.start);
+    feed(&mut h, &a, 0, n);
+    feed(&mut h, &data, first.end, second.start);
+    feed(&mut h, &b, 0, m);
+    feed(&mut h, &data, second.end, used);
+    word(&mut h, retained + n as u64 + m as u64);
     Some(finish(&h))
 }
 
@@ -607,4 +645,19 @@ fn rust_cell_requires_its_original_value() {
     let table_refused = verify(&wire, wire.len(), schema, expected_root, &claims, 1);
     let invalid = cell(&mut claims, 0, &label, any_value());
     assert good && matched && different && !wrong && mixed && !table_refused && !invalid;
+}
+
+#[test]
+fn substituted_value_hashes_match_the_exact_canonical_byte_ranges() {
+    let source = b"abcde";
+    let first = Span { start: 0, end: 2 };
+    let second = Span { start: 3, end: 5 };
+    let a = b"x";
+    let bb = b"yz!";
+    let actual = replaced_hash(&source, 5, first, &a, 1, second, &bb, 3);
+    let changed = b"xcyz!";
+    let expected = value_hash(&changed, 0, 5);
+    let backwards = replaced_hash(&source, 5, second, &a, 1, first, &bb, 3);
+    let truncated = replaced_hash(&source, 4, first, &a, 1, second, &bb, 3);
+    assert actual == expected && actual != None && backwards == None && truncated == None;
 }

@@ -1,0 +1,149 @@
+use payload::Span;
+use asset_rows::DefinitionFields;
+
+fn original(definition: &[u8], fields: DefinitionFields) -> Option<Quantity> {
+    let supply = match transfer_input::amount(&definition, fields.supply) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if supply.scale <= fields.scale { Some(supply) } else { None }
+}
+
+pub fn opening(definition: &[u8], used: usize, id: [u8; 16]) -> Option<Quantity> {
+    let fields = match asset_rows::definition_fields(&definition, used, id) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    original(&definition, fields)
+}
+
+pub fn claim(
+    claims: &mut [u8],
+    index: usize,
+    definition: &[u8],
+    used: usize,
+    id: [u8; 16],
+    burned: Quantity,
+) -> bool {
+    let fields = match asset_rows::definition_fields(&definition, used, id) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if burned.scale > fields.scale {
+        return false;
+    }
+    let before = match original(&definition, fields) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let after = match quantity::checked_sub(before, burned) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut encoded = [0u8; 75];
+    let written = asset_rows::write_quantity(after, &mut encoded);
+    let n = match written {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    // The bare Quantity and its compact field are shorter than the two-byte ULEB threshold.
+    let mut field = [0u8; 76];
+    field[0] = n as u8;
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        field[i + 1] = encoded[i];
+        i += 1;
+    }
+    let replaced = Span { start: fields.prefix, end: fields.supply.end };
+    let none = [1u8, 0];
+    let digest = match world_snapshot::replaced_hash(
+        &definition,
+        used,
+        fields.alias,
+        &none,
+        2,
+        replaced,
+        &field,
+        n + 1,
+    ) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let key = match world_snapshot::value_hash(&definition, fields.key.start, fields.key.end) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let table = b"world.asset_definitions";
+    world_snapshot::claim(&mut claims, index, &table, key, Some(digest))
+}
+
+#[test]
+fn direct_burn_matches_rust_fee_supply_and_excludes_the_query_alias() {
+    // FindAssetDefinitionById at height 2 includes xor#universal in the query view.
+    let definition = b"\x20\x01\x87\x01\x5a\x01\x0d\x01\xfb\x01\x59\x01\x98\x01\x41\x01\x67\x01\x92\x01\xb1\x01\x6e\x01\x30\x01\x82\x01\x95\x01\x37\x01\x2d\x04\x03\x58\x4f\x52\x01\x00\x11\x01\x0f\x0e\x0d\x78\x6f\x72\x23\x75\x6e\x69\x76\x65\x72\x73\x61\x6c\x06\x01\x04\x09\x00\x00\x00\x04\x00\x00\x00\x00\x01\x00\x08\x00\x00\x00\x00\x00\x00\x00\x00\x04\x00\x00\x00\x00\x01\x00\x4f\x00\x00\x00\x00\x4a\x21\x00\x00\x00\x00\x00\x00\x00\x01\x00\x01\xaa\x01\x26\x01\x19\x01\xc7\x01\x82\x01\x44\x01\xe7\x01\x7c\x01\x79\x01\x47\x01\xa7\x01\xe7\x01\x8a\x01\x96\x01\xa6\x01\x1b\x01\x39\x01\x7a\x01\x17\x01\x69\x01\xd4\x01\x06\x01\xbf\x01\x71\x01\x79\x01\x6d\x01\x73\x01\x8e\x01\xf6\x01\x70\x01\xbd\x01\x90\x10\x0a\x06\x00\x00\x00\xc7\xf8\x86\x10\xf3\x5a\x04\x05\x00\x00\x00\x0d\x04\x00\x00\x00\x00\x01\x00\x01\x00\x01\x00\x01\x00";
+    let id = [135u8, 90, 13, 251, 89, 152, 65, 103, 146, 177, 110, 48, 130, 149, 55, 45];
+    let balance_text = b"1000000008.33735";
+    let balance = quantity::parse_decimal(&balance_text, 0, balance_text.len());
+    let supply = opening(&definition, definition.len(), id);
+    assert supply == balance && supply != None;
+    let payment = b"0.05";
+    let amount = match quantity::parse_decimal(&payment, 0, payment.len()) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let mut claims = [0u8; 96];
+    let got = claim(&mut claims, 0, &definition, definition.len(), id, amount);
+    let expected = b"\x4e\xcb\x68\xbf\x94\xb7\x98\x83\xb1\x86\x58\xd9\x9a\x78\x9d\xd5\xa0\x88\x0a\xc6\xd9\x01\xc4\x39\x09\xe1\x68\xcb\x47\x52\xc3\x85";
+    let mut equal = true;
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        if claims[64 + i] != expected[i] {
+            equal = false;
+        }
+        i += 1;
+    }
+    assert got && equal;
+    let wrong = opening(&definition, definition.len(), [0u8; 16]);
+    let truncated = opening(&definition, definition.len() - 1, id);
+    let underflow = claim(
+        &mut claims,
+        0,
+        &definition,
+        definition.len(),
+        id,
+        quantity::from_u64(1000000009),
+    );
+    let fine = b"0.0000000001";
+    let excess = match quantity::parse_decimal(&fine, 0, fine.len()) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let invalid_scale = claim(&mut claims, 0, &definition, definition.len(), id, excess);
+    assert wrong == None && truncated == None && !underflow && !invalid_scale;
+}

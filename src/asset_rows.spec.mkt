@@ -1,3 +1,4 @@
+use payload::Span;
 use quantity::Quantity;
 
 /// Baseline World schema qualified for these field encodings.
@@ -31,3 +32,19 @@ pub fn balance_claim(
     key: [u8; 32],
     balance: Option<Quantity>,
 ) -> bool;
+
+/// Typed positions in the canonical compact transparent Global AssetDefinition.
+#[derive(Copy)]
+pub struct DefinitionFields {
+    pub key: Span,
+    pub alias: Span,
+    pub scale: u32,
+    pub prefix: usize,
+    pub supply: Span,
+}
+
+/// Check the Global definition and locate the original key and total_quantity fields.
+pub fn definition_fields(data: &[u8], used: usize, id: [u8; 16]) -> Option<DefinitionFields>;
+
+/// Encode a canonical bare Norito Quantity and return its exact byte length.
+pub fn write_quantity(q: Quantity, bytes: &mut [u8; 75]) -> Option<usize>;
