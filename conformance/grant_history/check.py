@@ -116,6 +116,26 @@ def main():
             count += 1
         seed.write_bytes(b"")
         floor.write_bytes(bytes(8))
+        transitions = json.loads((here / "permission-changes.json").read_text())
+        base = transitions["previous_height"]
+        changed = []
+        for height in range(base + 1, base + 4):
+            cut = transitions["cuts"][str(height)]
+            block = root / f"transition-{height}.wire"
+            block.write_bytes(gzip.decompress((here / f"{height}.wire.gz").read_bytes()))
+            if hashlib.sha256(block.read_bytes()).hexdigest() != cut["sha256"]:
+                raise ValueError(f"retained H{height} original digest differs")
+            changed.append(block)
+            for name, raw in cut["originals"].items():
+                key.write_bytes(bytes.fromhex(name[12:-5]) if name.startswith("permissions-") else b"")
+                original.write_bytes(bytes.fromhex(raw))
+                for start in sorted({base, height - 1}):
+                    floor.write_bytes(start.to_bytes(8, "little"))
+                    seed.write_bytes(bytes.fromhex(transitions["cuts"][str(start)]["originals"][name]))
+                    subprocess.run([binary, key, original, floor, seed, *changed[start - base:]], check=True)
+                    count += 1
+        seed.write_bytes(b"")
+        floor.write_bytes(bytes(8))
         if args.canonical:
             if not args.oracle or len(args.subject) != 2 or not 65 <= args.through <= 510:
                 parser.error("--canonical requires --oracle, two --subject keys and a height in 65..510")
