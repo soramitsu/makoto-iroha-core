@@ -101,3 +101,16 @@ iroha_core = { path = "../iroha_core" }
 ## License
 
 [Apache License 2.0](LICENSE).
+
+## Confidential release policy
+
+`release_confidential::genesis` constructs the policy advertised by the first-release
+observer handshake. It hashes the 58 named default ZK parameters in their stock order
+and combines that hash with the four genesis SCCP light-client profiles. The module
+exposes the separate ZK and SCCP commitments, their domain-bound combination, and the
+compiled confidential rules version. The signed block header and a running World may
+carry separately selected policies.
+
+To compare the default rules, SCCP commitment, complete policy and changed input order
+against a stock Rust build, run `conformance/release_policy/compare.py` from the Rust
+workspace with `--rlib "$IROHA_CORE_RLIB" --kamotsu "$KAMOTSU"`.

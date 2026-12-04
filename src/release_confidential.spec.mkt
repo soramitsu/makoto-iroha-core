@@ -1,0 +1,11 @@
+/// The default first-release consensus ZK parameters from the Rust state owner.
+pub fn default_zk() -> [u8; 32];
+/// SHA-256 wrapper binding the Keccak-256 active SCCP light-client selection.
+pub fn sccp(active: &light_client_profile::Active) -> [u8; 32];
+/// Combine the two separately domain-bound policy commitments.
+pub fn combine(zk: &[u8; 32], external: &[u8; 32]) -> [u8; 32];
+/// Compute the confidential handshake policy of the compiled genesis release
+/// from the default rules and four version-one external light-client profiles.
+pub fn genesis() -> [u8; 32];
+/// First-release confidential rule version advertised alongside the policy.
+pub fn rules_version() -> u32;

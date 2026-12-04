@@ -1,0 +1,11 @@
+fn emit(value:&[u8;32]) uses io {
+    let mut i:usize=0;
+    while i<32 decreases 32-i {print_uint(value[i] as u64);println();i+=1;}
+}
+fn main()->u8 uses io{
+    let z=release_confidential::default_zk();
+    let active=light_client_profile::genesis();
+    let s=release_confidential::sccp(&active);
+    let c=release_confidential::genesis();emit(&z);emit(&s);emit(&c);
+    let swapped=release_confidential::combine(&s,&z);emit(&swapped);0
+}
