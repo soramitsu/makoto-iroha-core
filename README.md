@@ -43,8 +43,11 @@ git clone https://github.com/soramitsu/makoto-iroha-crypto.git iroha_crypto
 git clone https://github.com/soramitsu/makoto-iroha-data-model.git iroha_data_model
 git clone https://github.com/soramitsu/makoto-iroha-model-base.git iroha_model_base
 git clone https://github.com/soramitsu/makoto-iroha-primitives.git iroha_primitives
+git clone https://github.com/soramitsu/makoto-iroha-sumeragi.git iroha_sumeragi
+git clone https://github.com/soramitsu/makoto-keccak.git keccak
 git clone https://github.com/soramitsu/makoto-norito.git norito
 git clone https://github.com/soramitsu/makoto-sha2.git sha2
+git clone https://github.com/soramitsu/makoto-sha3.git sha3
 git clone https://github.com/soramitsu/makoto-simdutf8.git simdutf8
 git clone https://github.com/soramitsu/makoto-iroha-core.git iroha_core
 kamotsu --package iroha_core check
