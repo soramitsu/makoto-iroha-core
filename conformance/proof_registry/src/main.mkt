@@ -1,0 +1,124 @@
+fn load(arg: usize, out: &mut [u8]) -> Option<usize>
+    uses io
+{
+    let mut path = [0u8; 1024];
+    let n = os_arg(arg, &mut path);
+    if n <= 0 || n as usize > path.len() {
+        return None;
+    }
+    let fd = os_open(&path, n as usize, 0);
+    if fd < 0 {
+        return None;
+    }
+    let mut at: usize = 0;
+    let mut eof = false;
+    let mut ok = true;
+    while at < out.len() && !eof
+        decreases out.len() - at
+    {
+        let available = out.len() - at;
+        let got = os_read(fd, &mut out, at, available);
+        if got <= 0 {
+            eof = true;
+            ok = got == 0;
+        } else {
+            at += got as usize;
+        }
+    }
+    let mut final_byte = [0u8; 1];
+    let end = os_read(fd, &mut final_byte, 0, 1);
+    let closed = os_close(fd);
+    if ok && end == 0 && closed == 0 { Some(at) } else { None }
+}
+
+fn run_registry(source: &mut [u8], rows: &mut [u8], world: &mut [u8]) -> u8
+    uses io
+{
+    let a = load(2, &mut source);
+    let n = match a {
+        Some(x) => x,
+        None => {
+            return 3;
+        }
+    };
+    let b = load(3, &mut rows);
+    let count = match b {
+        Some(x) => x,
+        None => {
+            return 3;
+        }
+    };
+    let c = load(4, &mut world);
+    let size = match c {
+        Some(x) => x,
+        None => {
+            return 3;
+        }
+    };
+    let mut root = [0u8; 32];
+    let root_size = load(5, &mut root);
+    if root_size != Some(32usize) {
+        return 3;
+    }
+    let mut ctrl = [0u8; 2];
+    let ctl = load(1, &mut ctrl);
+    if ctl != Some(2usize) {
+        return 3;
+    }
+    let incoming = proof_registry::read(&source, n);
+    if incoming == None {
+        return 4;
+    }
+    if ctrl[0] == 0 {
+        let selection = proof_registry::select(
+            &source,
+            n,
+            &rows,
+            count,
+            ctrl[1] as u64,
+            &world,
+            size,
+            root,
+        );
+        match selection {
+            Some(x) => {
+                print_uint((x.key.end - x.key.start) as u64);
+                println();
+                print_uint(x.max_proof_bytes as u64);
+                println();
+                return 0;
+            },
+            None => {
+                return 5;
+            }
+        }
+    }
+    let mut hash = [0u8; 32];
+    let key = load(6, &mut hash);
+    if key != Some(32usize) {
+        return 3;
+    }
+    let match_status = proof_registry::receipt(
+        &source,
+        n,
+        &rows,
+        count,
+        hash,
+        ctrl[1] as u64,
+        ctrl[0] == 1,
+        &world,
+        size,
+        root,
+    );
+    if match_status { 0 } else { 6 }
+}
+fn main() -> u8
+    uses io
+{
+    let exit_status = run_registry(
+        &mut scratch_bytes(16777216),
+        &mut scratch_bytes(16777216),
+        &mut scratch_bytes(33554432),
+    );
+    exit_status
+}

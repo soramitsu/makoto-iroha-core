@@ -1,0 +1,575 @@
+use payload::Layout;
+fn same(a: &[u8], s: Span, b: &[u8], t: Span) -> bool {
+    if s.start > s.end
+        || s.end > a.len()
+        || t.start > t.end
+        || t.end > b.len()
+        || s.end - s.start != t.end - t.start {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < s.end - s.start
+        decreases s.end - s.start - i
+    {
+        if a[s.start + i] != b[t.start + i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+fn text(data: &[u8], s: Span) -> Option<Span> {
+    let decoded = payload::read_string(&data, s.start, s.end, Layout::Compact);
+    match decoded {
+        Some(v) => { if v.end == s.end { Some(v) } else { None } },
+        None => None,
+    }
+}
+fn blob(data: &[u8], s: Span) -> Option<Span> {
+    let n = match payload::read_count(&data, s.start, s.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if n.value != (s.end - n.next) as u64 {
+        return None;
+    }
+    Some(Span { start: n.next, end: s.end })
+}
+fn optional(data: &[u8], s: Span) -> Option<Span> {
+    let v = match payload::read_option(&data, s.start, s.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if v.end != s.end {
+        return None;
+    }
+    Some(Span { start: v.start, end: v.end })
+}
+fn raw(data: &[u8], s: Span) -> Option<[u8; 32]> {
+    if s.start > s.end || s.end > data.len() {
+        return None;
+    }
+    let n = s.end - s.start;
+    if n != 32 && n != 64 {
+        return None;
+    }
+    let mut x = [0u8; 32];
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32usize - i
+    {
+        if n == 64 {
+            if data[s.start + 2 * i] != 1 {
+                return None;
+            }
+            x[i] = data[s.start + 2 * i + 1];
+        } else {
+            x[i] = data[s.start + i];
+        }
+        i += 1;
+    }
+    Some(x)
+}
+fn range_hash(state: &mut sha2::Sha256, data: &[u8], s: Span) {
+    let mut at = s.start;
+    while s.end - at >= 64
+        decreases s.end - at
+    {
+        let mut chunk = [0u8; 64];
+        let mut i: usize = 0;
+        while i < 64
+            decreases 64usize - i
+        {
+            chunk[i] = data[at + i];
+            i += 1;
+        }
+        sha2::update(&mut state, &chunk);
+        at += 64;
+    }
+    while at < s.end
+        decreases s.end - at
+    {
+        let one = [data[at]];
+        sha2::update(&mut state, &one);
+        at += 1;
+    }
+}
+fn size_hash(state: &mut sha2::Sha256, n: usize) {
+    let mut words = [0u8; 8];
+    let mut i: usize = 0;
+    while i < 8
+        decreases 8usize - i
+    {
+        words[7 - i] = ((n as u64 >> ((8 * i) as u32)) & 255) as u8;
+        i += 1;
+    }
+    sha2::update(&mut state, &words);
+}
+fn zk_hash(domain: &[u8], data: &[u8], label: Span, original: Span) -> [u8; 32] {
+    let mut s = sha2::new();
+    sha2::update(&mut s, &domain);
+    size_hash(&mut s, label.end - label.start);
+    range_hash(&mut s, &data, label);
+    size_hash(&mut s, original.end - original.start);
+    range_hash(&mut s, &data, original);
+    sha2::finalize(&s)
+}
+fn packed_id(data: &[u8], backend: Span, hash: [u8; 32]) -> Option<[u8; 32]> {
+    let mut body = [0u8; 320];
+    let len = backend.end - backend.start;
+    let offset = payload::write_length(&mut body, 0, Layout::Compact, len as u64);
+    let start = match offset {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if len + start + 33 > body.len() {
+        return None;
+    }
+    let mut i: usize = 0;
+    while i < len
+        decreases len - i
+    {
+        body[start + i] = data[backend.start + i];
+        i += 1;
+    }
+    let end = start + len;
+    body[end] = 32;
+    i = 0;
+    while i < 32
+        decreases 32usize - i
+    {
+        body[end + 1 + i] = hash[i];
+        i += 1;
+    }
+    world_snapshot::value_hash(&body, 0, end + 33)
+}
+pub fn read(data: &[u8], used: usize) -> Option<Attachment> {
+    let fields = match proof_attachment::read(&data, Span { start: 0, end: used }) {
+        Some(v) => v,
+        None => { return None; }
+    };
+    let domain = b"iroha:zk:v1:proof";
+    let hash = zk_hash(&domain, &data, fields.backend, fields.envelope);
+    let canonical = match packed_id(&data, fields.backend_field, hash) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    Some(Attachment {
+        backend: fields.backend,
+        envelope: fields.envelope,
+        key_id: fields.key_id,
+        lane_witness: fields.lane_witness,
+        proof_id_hash: canonical,
+        proof_hash: hash,
+        key_hash_present: fields.key_hash_present,
+        requested_key: fields.requested_key,
+    })
+}
+
+#[derive(Copy)]
+struct Entry {
+    id: Span,
+    record: Span,
+    circuit: Span,
+    version: u64,
+}
+fn entry(data: &[u8], s: Span) -> Option<Entry> {
+    let mut pair = compact_record::reader(&data, s);
+    let id = compact_record::field(&data, &mut pair);
+    let record = compact_record::field(&data, &mut pair);
+    if !compact_record::done(&pair) {
+        return None;
+    }
+    let mut r = compact_record::reader(&data, record);
+    let word = compact_record::field(&data, &mut r);
+    let name = compact_record::field(&data, &mut r);
+    let version = match compact_record::word(&data, word, 4) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let circuit = match text(&data, name) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    Some(Entry { id: id, record: record, circuit: circuit, version: version })
+}
+fn increasing(a: [u8; 32], b: [u8; 32]) -> bool {
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32usize - i
+    {
+        if a[i] != b[i] {
+            return a[i] < b[i];
+        }
+        i += 1;
+    }
+    false
+}
+fn active_at(data: &[u8], s: Span, height: u64, start: bool) -> bool {
+    let v = match optional(&data, s) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if v.start == v.end {
+        return true;
+    }
+    let cut = match compact_record::word(&data, v, 8) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if start { height >= cut } else { height < cut }
+}
+fn content_uri(data: &[u8], value: Span) -> bool {
+    if value.start >= value.end || value.end > data.len() || value.end - value.start > 512 {
+        return false;
+    }
+    let mut at = value.start;
+    let ipfs = b"ipfs://";
+    let cid = b"cid:";
+    if value.end - at >= 7 && same(&data, Span { start: at, end: at + 7 }, &ipfs, Span { start: 0, end: 7 }) {
+        at += 7;
+    } else if value.end - at >= 4 && same(&data, Span { start: at, end: at + 4 }, &cid, Span { start: 0, end: 4 }) {
+        at += 4;
+    }
+    if at == value.end || data[at] == 47 || data[value.end - 1] == 47 { return false; }
+    let mut previous: u8 = 0;
+    while at < value.end decreases value.end - at {
+        let c = data[at];
+        let alnum = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+        if !alnum && c != 45 && c != 95 && c != 46 && c != 47 { return false; }
+        if (c == 47 || c == 46) && c == previous { return false; }
+        previous = c;
+        at += 1;
+    }
+    true
+}
+
+fn metadata_option(data: &[u8], field: Span, uri: bool, required: bool) -> bool {
+    let inner = match optional(&data, field) { Some(v) => v, None => { return false; } };
+    if inner.start == inner.end { return !required; }
+    let value = match text(&data, inner) { Some(v) => v, None => { return false; } };
+    if uri { content_uri(&data, value) } else { proof_attachment::portable_id_field(&data, value) }
+}
+
+fn choose(
+    source: &[u8],
+    a: Attachment,
+    registry: &[u8],
+    e: Entry,
+    height: u64,
+) -> Option<Selected> {
+    let mut r = compact_record::reader(&registry, e.record);
+    let mut starts = [0usize; 17];
+    let mut ends = [0usize; 17];
+    let mut i: usize = 0;
+    while i < 17
+        decreases 17usize - i
+    {
+        let s = compact_record::field(&registry, &mut r);
+        starts[i] = s.start;
+        ends[i] = s.end;
+        i += 1;
+    }
+    if !compact_record::done(&r)
+        || compact_record::word(&registry, Span { start: starts[4], end: ends[4] }, 4) != Some(0u64)
+        || compact_record::word(&registry, Span { start: starts[16], end: ends[16] }, 4)
+            != Some(1u64)
+        || !active_at(&registry, Span { start: starts[13], end: ends[13] }, height, true)
+        || !active_at(&registry, Span { start: starts[14], end: ends[14] }, height, false) {
+        return None;
+    }
+    let namespace = match text(&registry, Span { start: starts[3], end: ends[3] }) {
+        Some(v) => v, None => { return None; }
+    };
+    let curve = match text(&registry, Span { start: starts[5], end: ends[5] }) {
+        Some(v) => v, None => { return None; }
+    };
+    let vesta = b"vesta";
+    if !same(&registry, curve, &vesta, Span { start: 0, end: 5 })
+        || !proof_attachment::portable_id_field(&registry, namespace)
+        || !metadata_option(&registry, Span { start: starts[2], end: ends[2] }, false, false)
+        || !metadata_option(&registry, Span { start: starts[10], end: ends[10] }, false, true)
+        || !metadata_option(&registry, Span { start: starts[11], end: ends[11] }, true, false)
+        || !metadata_option(&registry, Span { start: starts[12], end: ends[12] }, true, false) {
+        return None;
+    }
+    let enclosed = match optional(&registry, Span { start: starts[15], end: ends[15] }) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if enclosed.start == enclosed.end {
+        return None;
+    }
+    let mut k = compact_record::reader(&registry, enclosed);
+    let name = compact_record::field(&registry, &mut k);
+    let payload = compact_record::field(&registry, &mut k);
+    let backend = match text(&registry, name) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let key = match blob(&registry, payload) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !compact_record::done(&k)
+        || !same(&source, a.backend, &registry, backend)
+        || key.start == key.end || key.end - key.start > 65536 {
+        return None;
+    }
+    let original_len = compact_record::word(&registry, Span { start: starts[8], end: ends[8] }, 4);
+    let limit = match compact_record::word(&registry, Span { start: starts[9], end: ends[9] }, 4) {
+        Some(v) => v as u32,
+        None => {
+            return None;
+        }
+    };
+    if original_len != Some((key.end - key.start) as u64)
+        || ends[6] - starts[6] != 32
+        || ends[7] - starts[7] != 32 {
+        return None;
+    }
+    let commitment = match raw(&registry, Span { start: starts[7], end: ends[7] }) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let schema = match raw(&registry, Span { start: starts[6], end: ends[6] }) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let domain = b"iroha:zk:v1:vk";
+    if schema == [0u8; 32] || commitment == [0u8; 32] || zk_hash(&domain, &registry, backend, key) != commitment {
+        return None;
+    }
+    Some(Selected {
+        key: key,
+        backend: backend,
+        circuit: e.circuit,
+        schema: schema,
+        commitment: commitment,
+        max_proof_bytes: limit,
+    })
+}
+pub fn select(
+    data: &[u8],
+    used: usize,
+    registry: &[u8],
+    size: usize,
+    height: u64,
+    world: &[u8],
+    world_used: usize,
+    root: [u8; 32],
+) -> Option<Selected> {
+    if height == 0 || size > registry.len() || size > 16777216 {
+        return None;
+    }
+    let a = match read(&data, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut r = compact_record::reader(&registry, Span { start: 0, end: size });
+    let count = compact_record::count(&registry, &mut r);
+    if !r.ok || count == 0 || count > 510 {
+        return None;
+    }
+    let mut names_start = [0usize; 510];
+    let mut names_end = [0usize; 510];
+    let mut versions = [0u64; 510];
+    let mut chosen: Option<Entry> = None;
+    let mut claims = [0u8; 49152];
+    let keys = b"world.verifying_keys";
+    let proofs = b"world.proofs";
+    let complete = world_snapshot::table_count(&mut claims, 0, &keys, count as u32);
+    let absent = world_snapshot::claim(&mut claims, 1, &proofs, a.proof_id_hash, None);
+    if !complete || !absent {
+        return None;
+    }
+    let mut prev = [0u8; 32];
+    let mut found = count;
+    let mut i: usize = 0;
+    while i < count
+        decreases count - i
+    {
+        let bytes = compact_record::field(&registry, &mut r);
+        let e = match entry(&registry, bytes) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let id = match world_snapshot::value_hash(&registry, e.id.start, e.id.end) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let val = world_snapshot::value_hash(&registry, e.record.start, e.record.end);
+        if val == None || (i > 0 && !increasing(prev, id)) {
+            return None;
+        }
+        let ok = world_snapshot::claim(&mut claims, i + 2, &keys, id, val);
+        if !ok {
+            return None;
+        }
+        prev = id;
+        names_start[i] = e.circuit.start;
+        names_end[i] = e.circuit.end;
+        versions[i] = e.version;
+        if same(&data, a.key_id, &registry, e.id) {
+            found = i;
+            chosen = Some(e);
+        }
+        i += 1;
+    }
+    if found == count || !compact_record::done(&r) {
+        return None;
+    }
+    let target = match chosen {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    i = 0;
+    while i < count
+        decreases count - i
+    {
+        let other = Span { start: names_start[i], end: names_end[i] };
+        if i != found
+            && versions[i] == target.version
+            && same(&registry, other, &registry, target.circuit) {
+            return None;
+        }
+        i += 1;
+    }
+    let ok = world_snapshot::verify(
+        &world,
+        world_used,
+        asset_rows::baseline_schema(),
+        root,
+        &claims,
+        count + 2,
+    );
+    if !ok {
+        return None;
+    }
+    choose(&data, a, &registry, target, height)
+}
+pub fn receipt(
+    data: &[u8],
+    used: usize,
+    record: &[u8],
+    n: usize,
+    key_hash: [u8; 32],
+    height: u64,
+    verified: bool,
+    world: &[u8],
+    world_used: usize,
+    root: [u8; 32],
+) -> bool {
+    if height == 0 || n > record.len() || n > 1048576 {
+        return false;
+    }
+    let a = match read(&data, used) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut r = compact_record::reader(&record, Span { start: 0, end: n });
+    let key = compact_record::field(&record, &mut r);
+    let vk_field = compact_record::field(&record, &mut r);
+    let hash_field = compact_record::field(&record, &mut r);
+    let status = compact_record::field(&record, &mut r);
+    let height_field = compact_record::field(&record, &mut r);
+    let bridge = compact_record::field(&record, &mut r);
+    if !compact_record::done(&r) || bridge.end - bridge.start != 1 || record[bridge.start] != 0 {
+        return false;
+    }
+    let wanted = if verified { 1u64 } else { 2u64 };
+    if compact_record::word(&record, status, 4) != Some(wanted) {
+        return false;
+    }
+    let vk = match optional(&record, vk_field) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let hashed = match optional(&record, hash_field) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let at = match optional(&record, height_field) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if hashed.end - hashed.start != 64
+        || raw(&record, hashed) != Some(key_hash)
+        || compact_record::word(&record, at, 8) != Some(height)
+        || !same(&record, vk, &data, a.key_id)
+        || world_snapshot::value_hash(&record, key.start, key.end) != Some(a.proof_id_hash) {
+        return false;
+    }
+    let val = world_snapshot::value_hash(&record, 0, n);
+    let mut claims = [0u8; 96];
+    let name = b"world.proofs";
+    let present = world_snapshot::claim(&mut claims, 0, &name, a.proof_id_hash, val);
+    if !present || val == None {
+        return false;
+    }
+    world_snapshot::verify(&world, world_used, asset_rows::baseline_schema(), root, &claims, 1)
+}
+#[test]
+fn original_is_bounded_before_any_nested_decode() {
+    let a = [0xffu8; 4];
+    let x = read(&a, 4);
+    let y = read(&a, 5);
+    assert x == None && y == None;
+}
+
+#[test]
+fn content_uris_require_bounded_portable_path_segments() {
+    let a = b"!ipfs://Ab9/foo.v1!";
+    let b = b"cid:a/../b";
+    let c = b"cid:/q";
+    let result566 = content_uri(&a, Span { start: 1, end: 18 });
+    assert result566;
+    let result567 = content_uri(&b, Span { start: 0, end: 10 });
+    assert !result567;
+    let result568 = content_uri(&c, Span { start: 0, end: 6 });
+    assert !result568;
+    let result569 = content_uri(&a, Span { start: 1, end: 20 });
+    assert !result569;
+}

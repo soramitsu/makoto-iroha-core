@@ -114,3 +114,7 @@ carry separately selected policies.
 To compare the default rules, SCCP commitment, complete policy and changed input order
 against a stock Rust build, run `conformance/release_policy/compare.py` from the Rust
 workspace with `--rlib "$IROHA_CORE_RLIB" --kamotsu "$KAMOTSU"`.
+
+## Registered proof evidence
+
+The [generic VerifyProof comparison](conformance/proof_registry/README.md) verifies the complete predecessor key registry and a retained successor proof receipt in the certified World. The verifier independently consumes the original envelope and the selected registry key.

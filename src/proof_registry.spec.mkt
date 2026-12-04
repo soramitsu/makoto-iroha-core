@@ -1,0 +1,59 @@
+use payload::Span;
+
+/// A bounded stock generic VerifyProof original. Offsets refer to the bare instruction.
+#[derive(Copy)]
+pub struct Attachment {
+    pub backend: Span,
+    pub envelope: Span,
+    pub key_id: Span,
+    /// Empty when omitted. The surrounding lane evidence policy owns witness membership.
+    pub lane_witness: Span,
+    pub proof_id_hash: [u8; 32],
+    pub proof_hash: [u8; 32],
+    pub key_hash_present: bool,
+    pub requested_key: [u8; 32],
+}
+/// Active verifying key and metadata selected by the certified predecessor.
+/// Offsets refer to the original complete registry vector.
+#[derive(Copy)]
+pub struct Selected {
+    pub key: Span,
+    pub backend: Span,
+    pub circuit: Span,
+    pub schema: [u8; 32],
+    pub commitment: [u8; 32],
+    pub max_proof_bytes: u32,
+}
+/// Read a canonical bare stock VerifyProof instruction for the native PIPA-R family.
+/// The caller authenticates the typed instruction and supplies its original bytes.
+/// Generic VerifyProof preserves the original optional lane witness for its owning consumer.
+pub fn read(data: &[u8], used: usize) -> Option<Attachment>;
+/// Check a complete, hashed-key-ordered Vec<(VerifyingKeyId, VerifyingKeyRecord)>
+/// against a certified baseline World. Select the exact key id, derive the active
+/// circuit/version inverse and require the proof id to be absent. Supports 510
+/// records, 16 MiB of registry originals and a positive block height.
+pub fn select(
+    data: &[u8],
+    used: usize,
+    registry: &[u8],
+    size: usize,
+    height: u64,
+    world: &[u8],
+    world_used: usize,
+    root: [u8; 32],
+) -> Option<Selected>;
+/// Confirm the exact retained Rust ProofRecord for an independently determined
+/// verification result in the given successor State. The original generic
+/// instruction gives this proof id no monetary authority.
+pub fn receipt(
+    data: &[u8],
+    used: usize,
+    record: &[u8],
+    n: usize,
+    key_hash: [u8; 32],
+    height: u64,
+    verified: bool,
+    world: &[u8],
+    world_used: usize,
+    root: [u8; 32],
+) -> bool;
