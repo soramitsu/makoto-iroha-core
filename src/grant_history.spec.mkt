@@ -10,9 +10,20 @@ pub struct Candidates {
 }
 /// Begin a new candidate sequence with an empty archive workspace.
 pub fn empty() -> Candidates;
-/// Read a full canonical SignedBlockWire and collect typed direct grant, direct revocation and
-/// role registration inputs. Candidate records remain untrusted until the caller checks the
-/// certified World. A failure discards the entire candidate sequence. Callers own all buffers.
+/// Restore a complete strictly ordered compact role table or direct permission set into an empty
+/// candidate workspace. The final certified World must independently authenticate its output.
+pub fn restore(
+    original: &[u8],
+    size: usize,
+    roles: bool,
+    found: &mut Candidates,
+    arena: &mut [u8],
+) -> bool;
+
+/// Read a complete SignedBlockWire at its declared height. Collect committed direct grants and
+/// revocations, role registrations and removals, and grants or revocations of permissions on roles.
+/// Rejected inputs leave the candidate untouched. The caller authenticates the finished original
+/// under the selected certified World and discards the full workspace on any failure.
 pub fn ingest(
     wire: &[u8],
     used: usize,

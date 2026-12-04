@@ -43,6 +43,37 @@ fn read_file(fd: i64, out: &mut [u8]) -> Option<usize>
     None
 }
 
+fn file(
+    arg: usize,
+    h: u64,
+    subject: Option<[u8; 32]>,
+    found: &mut grant_history::Candidates,
+    arena: &mut [u8],
+    role: &mut [u8],
+    epochs: &mut [u8],
+    wire: &mut [u8],
+) -> bool
+    uses io
+{
+    let read = file_arg(arg, 0, &mut wire);
+    let size = match read {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let valid = grant_history::ingest(
+        &wire,
+        size,
+        h,
+        subject,
+        &mut found,
+        &mut arena,
+        &mut role,
+        &mut epochs,
+    );
+    valid
+}
 fn main() -> u8
     uses io
 {
@@ -55,46 +86,81 @@ fn main() -> u8
     } else {
         return 1;
     };
-    let mut wanted = [0u8; 4096];
+    let mut wanted = [0u8; 32768];
     let expected = file_arg(2, 0, &mut wanted);
     let mut candidates = grant_history::empty();
-    let mut wire = [0u8; 65535];
-    let mut arena = [0u8; 4096];
-    let mut role = [0u8; 4096];
-    let mut epochs = [0u8; 4096];
-    let mut count: usize = 0;
-    while count < 2
-        decreases 2 - count
+    let mut arena = [0u8; 32768];
+    let mut roles = [0u8; 32768];
+    let mut epochs = [0u8; 32768];
+    let mut number = [0u8; 8];
+    let hlen = file_arg(3, 0, &mut number);
+    if hlen != Some(8usize) {
+        return 1;
+    }
+    let mut height = match payload::read_word(&number, 0, 8, 8) {
+        Some(v) => v.value,
+        None => {
+            return 1;
+        }
+    };
+    let mut seed = [0u8; 32768];
+    let seeded = file_arg(4, 0, &mut seed);
+    let n = match seeded {
+        Some(v) => v,
+        None => {
+            return 1;
+        }
+    };
+    if height == 0 {
+        if n != 0 {
+            return 1;
+        }
+    } else {
+        let restored = grant_history::restore(
+            &seed,
+            n,
+            subject == None,
+            &mut candidates,
+            &mut arena,
+        );
+        if !restored {
+            return 5;
+        }
+    }
+    let mut i: usize = 0;
+    let mut more = true;
+    while i < 512 && more
+        decreases 512 - i + if more { 1 } else { 0 }
     {
         let mut arg = [0u8; 512];
-        let present = os_arg(3 + count, &mut arg);
-        if present < 0 {
-            count = 2;
+        let present = os_arg(5 + i, &mut arg);
+        if present == -2 {
+            more = false;
         } else {
-            let length = file_arg(3 + count, 0, &mut wire);
-            let n = match length {
-                Some(v) => v,
-                None => {
-                    return 2;
-                }
-            };
-            let valid = grant_history::ingest(
-                &wire,
-                n,
-                (count + 1) as u64,
+            if height == u64::MAX {
+                return 2;
+            }
+            height += 1;
+            let ok = file(
+                5 + i,
+                height,
                 subject,
                 &mut candidates,
                 &mut arena,
-                &mut role,
+                &mut roles,
                 &mut epochs,
+                &mut scratch_bytes(1048576),
             );
-            if !valid {
+            if !ok {
                 return 3;
             }
-            count += 1;
+            i += 1;
         }
     }
-    let mut out = [0u8; 4096];
+    if more {
+        return 2;
+    }
+    let mut out = [0u8; 32768];
     let got = grant_history::finish(&candidates, &arena, &mut out);
     if got == None || got != expected {
         return 4;
