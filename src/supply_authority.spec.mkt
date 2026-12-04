@@ -1,0 +1,43 @@
+use payload::Span;
+use supply_permission::Target;
+
+/// Construct an exact world.account_permissions row for a signer's complete direct permission set.
+/// The caller verifies this claim against the previous certified World and proves the account exists.
+pub fn direct(
+    claims: &mut [u8],
+    index: usize,
+    original: &[u8],
+    set: Span,
+    signer: [u8; 32],
+    target: Target,
+) -> bool;
+
+/// Construct both exact world.roles and world.account_roles rows, including the signer's role assignment.
+/// The complete original Role commits to every permission and grant epoch. The caller verifies both rows.
+pub fn role(
+    claims: &mut [u8],
+    index: usize,
+    original: &[u8],
+    record: Span,
+    signer: [u8; 32],
+    target: Target,
+) -> bool;
+
+/// Verify a complete typed FindPermissionsByAccountId response against the signer's direct permission set.
+pub fn permissions_original(
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+    signer: [u8; 32],
+    original: &[u8],
+    size: usize,
+) -> bool;
+
+/// Verify a complete unpaginated FindRoles result, all original Role values and the certified table count.
+pub fn roles_original(
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+    original: &[u8],
+    size: usize,
+) -> bool;

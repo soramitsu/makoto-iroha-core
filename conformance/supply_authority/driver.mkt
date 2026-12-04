@@ -1,0 +1,74 @@
+fn byte() -> u8
+    uses io
+{
+    match read_byte() {
+        Some(v) => v,
+        None => {
+            assert false;
+            return 0;
+        }
+    }
+}
+fn copy(data: &mut [u8], n: usize)
+    uses io
+{
+    assert n <= data.len();
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        let v = byte();
+        data[i] = v;
+        i += 1;
+    }
+}
+fn segment(data: &mut [u8]) -> usize
+    uses io
+{
+    let mut n: usize = 0;
+    let mut i: usize = 0;
+    while i < 4
+        decreases 4 - i
+    {
+        let v = byte();
+        n |= (v as usize) << (8 * i) as u32;
+        i += 1;
+    }
+    copy(&mut data, n);
+    n
+}
+fn run(tag:u8,world:&mut[u8],original:&mut[u8])->bool uses io {
+    let expected=byte()==1;
+    let mut root=[0u8;32];
+    let mut signer=[0u8;32];
+    let mut holder=[0u8;32];
+    let mut id=[0u8;16];
+    copy(&mut root,32);
+    copy(&mut signer,32);
+    copy(&mut holder,32);
+    copy(&mut id,16);
+    let n=segment(&mut world);
+    let len=segment(&mut original);
+    if tag==5{return supply_authority::permissions_original(&world,n,root,signer,&original,len)==expected;}
+    if tag==6{return supply_authority::roles_original(&world,n,root,&original,len)==expected;}
+    let target=supply_permission::Target{mint:tag==1 || tag==3,definition:id,holder:holder,chain:753};
+    let span=payload::Span{start:0,end:len};
+    let mut claims=[0u8;192];
+    let mut accepted=false;
+    let count=if tag<3 {1usize} else {2usize};
+    if tag<3 {accepted=supply_authority::direct(&mut claims,0,&original,span,signer,target);}
+    else {accepted=supply_authority::role(&mut claims,0,&original,span,signer,target);}
+    if accepted {accepted=world_snapshot::verify(&world,n,asset_rows::baseline_schema(),root,&claims,count);}
+    accepted==expected
+}
+fn main()->u8 uses io {
+    let mut i:usize=0;
+    while i<256 decreases 256-i {
+        let tag=byte();
+        if tag==0 {print_uint(i as u64);println();return 0;}
+        let pass=run(tag,&mut scratch_bytes(1048576),&mut scratch_bytes(65536));
+        if !pass {print_uint(i as u64);println();return 1;}
+        i+=1;
+    }
+    2
+}

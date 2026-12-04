@@ -7,9 +7,10 @@ edition = "2027"
 makoto = "0.1.0"
 
 [library]
-modules = ["asset_balance", "asset_rows", "issuer_policy", "kura", "root_fee_policy", "fee_supply", "world_snapshot", "supply_custody"]
+modules = ["asset_balance", "asset_rows", "issuer_policy", "kura", "root_fee_policy", "fee_supply", "world_snapshot", "supply_custody", "supply_authority"]
 
 [dependencies]
+iroha_executor_data_model = { path = "../iroha_executor_data_model" }
 iroha_primitives = { path = "../iroha_primitives" }
 iroha_data_model = { path = "../iroha_data_model" }
 bytes = { path = "../bytes" }
