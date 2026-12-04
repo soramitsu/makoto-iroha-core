@@ -95,6 +95,27 @@ def main():
             count += 3
         floor.write_bytes(bytes(8))
         seed.write_bytes(b"")
+        foreign = json.loads((here / "foreign-role.json").read_text())
+        block = root / "foreign-role.wire"
+        block.write_bytes(gzip.decompress((here / "foreign-role-65.wire.gz").read_bytes()))
+        signed = root / "foreign-role.transaction"
+        signed.write_bytes(gzip.decompress((here / "foreign-role-65.transaction.gz").read_bytes()))
+        if hashlib.sha256(block.read_bytes()).hexdigest() != foreign["wire_sha256"] or (
+                hashlib.sha256(signed.read_bytes()).hexdigest() != foreign["transaction_sha256"]):
+            raise ValueError("foreign-role fixture digest differs")
+        if args.oracle:
+            refusal = subprocess.check_output([args.oracle, "foreign-role-outcome", block, signed], text=True).strip()
+            if refusal != "rejected":
+                raise ValueError("expected the original signed foreign-role refusal")
+        floor.write_bytes(foreign["previous_height"].to_bytes(8, "little"))
+        for name, raw in foreign["originals"].items():
+            key.write_bytes(bytes.fromhex(name[12:-5]) if name.startswith("permissions-") else b"")
+            original.write_bytes(bytes.fromhex(raw))
+            seed.write_bytes(bytes.fromhex(raw))
+            subprocess.run([binary, key, original, floor, seed, block], check=True)
+            count += 1
+        seed.write_bytes(b"")
+        floor.write_bytes(bytes(8))
         if args.canonical:
             if not args.oracle or len(args.subject) != 2 or not 65 <= args.through <= 510:
                 parser.error("--canonical requires --oracle, two --subject keys and a height in 65..510")
