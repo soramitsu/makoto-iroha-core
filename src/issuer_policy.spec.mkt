@@ -3,3 +3,21 @@
 /// requiring a binding rejects the transfer. None denotes an unsupported policy
 /// or malformed definition. Authenticate the original definition before use.
 pub fn permits_unbound_transfer(definition: &[u8], used: usize) -> Option<bool>;
+
+/// Neutral issuer permissions for the supplied list of authenticated account keys.
+#[derive(Copy)]
+pub struct Subjects {
+    pub required: bool,
+    pub bound: [bool; 128],
+}
+
+/// Read the full definition's issuer policy. The discriminator is the trusted
+/// I105 network prefix, or 65536 if unavailable (empty policy tables only).
+/// Each explicit subject must be a selected Ed25519 key with neutral restrictions.
+pub fn subjects(
+    definition: &[u8],
+    used: usize,
+    chain: u32,
+    keys: &[u8],
+    count: usize,
+) -> Option<Subjects>;

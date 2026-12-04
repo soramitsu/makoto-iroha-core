@@ -36,8 +36,10 @@ The [issuer policy module](src/issuer_policy.spec.mkt) reads the original defini
 compact metadata. A missing policy uses the Rust default. An explicit policy with an
 empty subject map admits ordinary transfers when bindings are optional and denies
 them when the issuer requires a binding. The caller authenticates the same original
-definition against the certified World. Policies with explicit subject entries
-require further domain or data space evaluation and return an unsupported result.
+definition against the certified World. For explicit entries, `subjects` checks each canonical I105 key against the trusted
+network prefix and selected accounts. A neutral binding admits its named subject.
+An unbound participant meets the issuer rule only when bindings are optional.
+Bindings requiring alias, domain or data space evidence stop the projection.
 
 ## Use with Kamotsu
 
@@ -60,6 +62,7 @@ git clone https://github.com/soramitsu/makoto-iroha-primitives.git iroha_primiti
 git clone https://github.com/soramitsu/makoto-num-bigint.git num_bigint
 git clone https://github.com/soramitsu/makoto-iroha-sumeragi.git iroha_sumeragi
 git clone https://github.com/soramitsu/makoto-iroha-version.git iroha_version
+git clone https://github.com/soramitsu/makoto-bech32.git bech32
 git clone https://github.com/soramitsu/makoto-keccak.git keccak
 git clone https://github.com/soramitsu/makoto-norito.git norito
 git clone https://github.com/soramitsu/makoto-sha2.git sha2

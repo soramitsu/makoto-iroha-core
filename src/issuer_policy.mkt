@@ -37,7 +37,138 @@ fn unbound(data: &[u8], s: Span) -> Option<bool> {
     None
 }
 
-fn metadata_policy(data: &[u8], metadata: Span) -> Option<bool> {
+fn selected_key(keys: &[u8], count: usize, key: [u8; 32]) -> Option<usize> {
+    let mut i: usize = 0;
+    while i < count
+        decreases count - i
+    {
+        let mut equal = true;
+        let mut j: usize = 0;
+        while j < 32
+            decreases 32 - j
+        {
+            equal = equal && keys[32 * i + j] == key[j];
+            j += 1;
+        }
+        if equal {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+fn prefix(data: &[u8], at: usize, end: usize, pattern: &[u8]) -> bool {
+    if at > end || end > data.len() || pattern.len() > end - at {
+        return false;
+    }
+    same(&data, Span { start: at, end: at + pattern.len() }, &pattern)
+}
+
+// This parser consumes only neutral bindings in canonical sorted Json text.
+// Other policy shapes need alias, domain or data space lookups at the same cut.
+fn policy(data: &[u8], s: Span, chain: u32, keys: &[u8], count: usize) -> Option<Subjects> {
+    let mut subjects = Subjects { required: false, bound: [false; 128] };
+    let known = unbound(&data, s);
+    match known {
+        Some(allow) => {
+            subjects.required = !allow;
+            return Some(subjects);
+        }
+        None => {}
+    }
+    if chain > 65535 || s.start >= s.end || data[s.start] != 123 {
+        return None;
+    }
+    let mut at = s.start + 1;
+    let required = b"\"require_subject_binding\":true,";
+    let optional = b"\"require_subject_binding\":false,";
+    if prefix(&data, at, s.end, &required) {
+        subjects.required = true;
+        at += required.len();
+    } else if prefix(&data, at, s.end, &optional) {
+        at += optional.len();
+    }
+    let bindings = b"\"subject_bindings\":{";
+    if !prefix(&data, at, s.end, &bindings) {
+        return None;
+    }
+    at += bindings.len();
+    let mut entries: usize = 0;
+    while at < s.end && data[at] == 34
+        decreases s.end - at
+    {
+        if entries >= count {
+            return None;
+        }
+        let start = at + 1;
+        at = start;
+        while at < s.end && data[at] != 34
+            decreases s.end - at
+        {
+            at += 1;
+        }
+        let key = match i105_account::ed25519_key(&data, start, at, chain as u16) {
+            Some(key) => key,
+            None => {
+                return None;
+            }
+        };
+        let i = match selected_key(&keys, count, key) {
+            Some(i) => i,
+            None => {
+                return None;
+            }
+        };
+        if subjects.bound[i] || s.end - at < 3 || data[at + 1] != 58 || data[at + 2] != 123 {
+            return None;
+        }
+        subjects.bound[i] = true;
+        let value = at + 2;
+        at = value + 1;
+        while at < s.end && data[at] != 125
+            decreases s.end - at
+        {
+            at += 1;
+        }
+        if at >= s.end {
+            return None;
+        }
+        at += 1;
+        let neutral = Span { start: value, end: at };
+        let empty = b"{}";
+        let domains = b"{\"allowed_domains\":[]}";
+        let spaces = b"{\"allowed_dataspaces\":[]}";
+        let both = b"{\"allowed_dataspaces\":[],\"allowed_domains\":[]}";
+        if !same(&data, neutral, &empty)
+            && !same(&data, neutral, &domains)
+            && !same(&data, neutral, &spaces)
+            && !same(&data, neutral, &both) {
+            return None;
+        }
+        entries += 1;
+        if at < s.end && data[at] != 44 && data[at] != 125 {
+            return None;
+        }
+        if at < s.end && data[at] == 44 {
+            at += 1;
+            if at == s.end || data[at] != 34 {
+                return None;
+            }
+        }
+    }
+    if s.end - at != 2 || data[at] != 125 || data[at + 1] != 125 {
+        return None;
+    }
+    Some(subjects)
+}
+
+fn metadata_subjects(
+    data: &[u8],
+    metadata: Span,
+    chain: u32,
+    keys: &[u8],
+    count: usize,
+) -> Option<Subjects> {
     let mut entries = match collections::open_sequence(
         &data,
         metadata.start,
@@ -51,7 +182,7 @@ fn metadata_policy(data: &[u8], metadata: Span) -> Option<bool> {
     };
     let issuer = b"iroha:asset_issuer_usage_policy_v1";
     let mut found = false;
-    let mut permitted = true;
+    let mut permitted = Subjects { required: false, bound: [false; 128] };
     while entries.left > 0
         decreases entries.left
     {
@@ -103,7 +234,7 @@ fn metadata_policy(data: &[u8], metadata: Span) -> Option<bool> {
             if field.end != value.end || text.end != field.end {
                 return None;
             }
-            permitted = match unbound(&data, text) {
+            permitted = match policy(&data, text, chain, &keys, count) {
                 Some(ok) => ok,
                 None => {
                     return None;
@@ -114,12 +245,18 @@ fn metadata_policy(data: &[u8], metadata: Span) -> Option<bool> {
     Some(permitted)
 }
 
-pub fn permits_unbound_transfer(definition: &[u8], used: usize) -> Option<bool> {
-    if used > definition.len() {
+pub fn subjects(
+    definition: &[u8],
+    used: usize,
+    chain: u32,
+    keys: &[u8],
+    count: usize,
+) -> Option<Subjects> {
+    if used > definition.len() || count > 128 || count > keys.len() / 32 {
         return None;
     }
     let mut at: usize = 0;
-    let mut permitted: Option<bool> = None;
+    let mut permitted: Option<Subjects> = None;
     let mut i: usize = 0;
     while i < 13
         decreases 13 - i
@@ -131,7 +268,7 @@ pub fn permits_unbound_transfer(definition: &[u8], used: usize) -> Option<bool> 
             }
         };
         if i == 7 {
-            permitted = metadata_policy(&definition, s);
+            permitted = metadata_subjects(&definition, s, chain, &keys, count);
         }
         at = s.end;
         i += 1;
@@ -142,21 +279,36 @@ pub fn permits_unbound_transfer(definition: &[u8], used: usize) -> Option<bool> 
     permitted
 }
 
+pub fn permits_unbound_transfer(definition: &[u8], used: usize) -> Option<bool> {
+    let keys = b"";
+    match subjects(&definition, used, 65536, &keys, 0) {
+        Some(s) => Some(!s.required),
+        None => None,
+    }
+}
+
 #[test]
 fn policy_from_canonical_metadata_matches_the_rust_issuer_record() {
     // Exact Metadata field of the Rust definition after installing the issuer policy.
     let mut stored = b"\x01\x00\x00\x00\x00\x00\x00\x00]#\"iroha:asset_issuer_usage_policy_v1876{\"require_subject_binding\":true,\"subject_bindings\":{}}";
     let full = Span { start: 0, end: stored.len() };
-    let denied = metadata_policy(&stored, full);
-    assert denied == Some(false);
-    let truncated = metadata_policy(&stored, Span { start: 0, end: stored.len() - 1 });
+    let keys = b"";
+    let denied = metadata_subjects(&stored, full, 65536, &keys, 0);
+    assert denied == Some(Subjects { required: true, bound: [false; 128] });
+    let truncated = metadata_subjects(
+        &stored,
+        Span { start: 0, end: stored.len() - 1 },
+        65536,
+        &keys,
+        0,
+    );
     assert truncated == None;
     stored[11] = 120;
-    let other_name = metadata_policy(&stored, full);
-    assert other_name == Some(true);
+    let other_name = metadata_subjects(&stored, full, 65536, &keys, 0);
+    assert other_name == Some(Subjects { required: false, bound: [false; 128] });
     let empty = [0u8; 8];
-    let missing = metadata_policy(&empty, Span { start: 0, end: empty.len() });
-    assert missing == Some(true);
+    let missing = metadata_subjects(&empty, Span { start: 0, end: empty.len() }, 65536, &keys, 0);
+    assert missing == Some(Subjects { required: false, bound: [false; 128] });
 }
 
 #[test]
@@ -175,4 +327,24 @@ fn unbound_requires_the_exact_supported_policy() {
         && deny == Some(false)
         && unknown == None
         && malformed == None;
+}
+
+#[test]
+fn selected_rust_subject_requires_a_matching_network_and_both_participants() {
+    let json = b"{\x22require_subject_binding\x22:true,\x22subject_bindings\x22:{\x22sorau\xef\xbe\x9b1Nk\xef\xbe\x8d\xef\xbe\x92RA\xef\xbe\x8c\xef\xbe\x8ezLs\xef\xbe\x89aPg53\xef\xbe\x8a\xef\xbe\x90p6S\xef\xbe\x8f\xef\xbe\x85\xef\xbe\x8fcgNJs\xef\xbe\x87zkj\xef\xbe\x83U\xef\xbd\xbdA\xef\xbe\x97MUUXV1\x22:{\x22allowed_dataspaces\x22:[],\x22allowed_domains\x22:[]}}}";
+    let keys = b"\x0bQ:\xd9\xb4\x92@\x15\xca\x09\x02\xed\x07\x90D\xd3\xac]\xbe\xc20o\x06\x94\x8c\x10\xda\x8e\xb6\xe3\x9f-wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww";
+    let span = Span { start: 0, end: json.len() };
+    let selected = policy(&json, span, 753, &keys, 2);
+    let checked = match selected {
+        Some(p) => p,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    assert checked.required && checked.bound[0] && !checked.bound[1];
+    let other_chain = policy(&json, span, 369, &keys, 2);
+    let missing = policy(&json, span, 65536, &keys, 2);
+    let foreign = policy(&json, span, 753, &keys, 0);
+    assert other_chain == None && missing == None && foreign == None;
 }
