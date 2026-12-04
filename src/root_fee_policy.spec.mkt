@@ -4,5 +4,6 @@ use fee_receipt::Schedule;
 /// original. The caller must verify the staged cell claim against its predecessor World.
 pub fn claim(parameters: &[u8], used: usize, claims: &mut [u8], index: usize) -> Option<Schedule>;
 
-/// Stage the authenticated Parameters row only when no FX corridor or validation-fee custody registry is installed.
+/// Stage the Parameters row for ordinary supply replay. It requires the Global handshake with the recommended DA layout,
+/// lane zero alone and no FX corridor or validation-fee custody registry.
 pub fn ordinary_custody(parameters: &[u8], used: usize, claims: &mut [u8], index: usize) -> bool;

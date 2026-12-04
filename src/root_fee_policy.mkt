@@ -189,6 +189,103 @@ fn text_value(data: &[u8], field: Span) -> Option<Span> {
     if nested.end != field.end || value.end != nested.end { None } else { Some(value) }
 }
 
+// Rust accepts a 32-byte Hash::prehashed commitment with the low bit set.
+fn commitment(data: &[u8], r: &mut Reader) -> bool {
+    if !r.ok || r.end - r.at < 64 {
+        return false;
+    }
+    let end = r.at + 64;
+    let mut nibble = 0u8;
+    while r.at < end
+        decreases end - r.at
+    {
+        let c = data[r.at];
+        if c >= 48 && c <= 57 {
+            nibble = c - 48;
+        } else if c >= 65 && c <= 70 {
+            nibble = c - 65 + 10;
+        } else {
+            return false;
+        }
+        r.at += 1;
+    }
+    (nibble & 1) == 1
+}
+
+// Compact JSON emitted by ConsensusHandshakeMetadata for the Global root and recommended DA layout.
+// Custody replay supports either consensus mode, any positive cadence and any fingerprint.
+fn recommended_global(data: &[u8], text: Span) -> bool {
+    let mut r = compact_record::reader(&data, text);
+    let cadence = b"{\"block_cadence_ms\":";
+    let fingerprint = b",\"consensus_fingerprint\":\"0x";
+    let mode = b"\",\"mode\":";
+    let layout = b",\"sumeragi_context\":{\"da_layout\":{\"chunk_size_bytes\":262144,\"data_shards\":4,\"encoding\":{\"details\":null,\"encoding\":\"reed_solomon16\"},\"max_chunk_count\":1024,\"max_payload_size_bytes\":16777216,\"parity_shards\":2},\"execution_policy_hash\":\"";
+    let amx = b"\",\"nexus_amx_context_hash\":\"";
+    let scope = b"\",\"root_scope\":{\"kind\":\"global\",\"value\":null}},\"wire_protocol_version\":1}";
+
+    let header = consume(&data, &mut r, &cadence);
+    if !header || r.at >= r.end || data[r.at] < 49 || data[r.at] > 57 {
+        return false;
+    }
+    let mut n = 0u64;
+    while r.at < r.end && data[r.at] >= 48 && data[r.at] <= 57
+        decreases r.end - r.at
+    {
+        let digit = (data[r.at] - 48) as u64;
+        if n > (18446744073709551615u64 - digit) / 10 {
+            return false;
+        }
+        n = 10 * n + digit;
+        r.at += 1;
+    }
+    let has_hash = consume(&data, &mut r, &fingerprint);
+    if !has_hash || r.end - r.at < 64 {
+        return false;
+    }
+    let end = r.at + 64;
+    while r.at < end
+        decreases end - r.at
+    {
+        let c = data[r.at];
+        if !(c >= 48 && c <= 57 || c >= 97 && c <= 102) {
+            return false;
+        }
+        r.at += 1;
+    }
+    let has_mode = consume(&data, &mut r, &mode);
+    if !has_mode {
+        return false;
+    }
+    let mode_name = quoted(&data, &mut r);
+    let label = match mode_name {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let permissioned = b"Permissioned";
+    let npos = b"Npos";
+    if !same(&data, label, &permissioned, Span { start: 0, end: permissioned.len() })
+        && !same(&data, label, &npos, Span { start: 0, end: npos.len() }) {
+        return false;
+    }
+    let canonical_layout = consume(&data, &mut r, &layout);
+    if !canonical_layout {
+        return false;
+    }
+    let execution_hash = commitment(&data, &mut r);
+    let amx_tag = consume(&data, &mut r, &amx);
+    if !execution_hash || !amx_tag {
+        return false;
+    }
+    let amx_hash = commitment(&data, &mut r);
+    if !amx_hash {
+        return false;
+    }
+    let finished = consume(&data, &mut r, &scope);
+    finished && compact_record::done(&r)
+}
+
 fn read(
     parameters: &[u8],
     used: usize,
@@ -221,6 +318,7 @@ fn read(
     };
     let mut found: Option<Schedule> = None;
     let name = b"root_fees_v1";
+    let mut global = false;
     while map.left > 0
         decreases map.left
     {
@@ -244,6 +342,26 @@ fn read(
             return None;
         }
         if guard_custody {
+            let lanes = b"sumeragi_lane_policy";
+            let handshake = b"consensus_handshake_meta";
+            if same(&parameters, key, &lanes, Span { start: 0, end: lanes.len() }) {
+                return None;
+            }
+            if same(&parameters, key, &handshake, Span { start: 0, end: handshake.len() }) {
+                if global {
+                    return None;
+                }
+                let raw = match text_value(&parameters, json) {
+                    Some(v) => v,
+                    None => {
+                        return None;
+                    }
+                };
+                global = recommended_global(&parameters, raw);
+                if !global {
+                    return None;
+                }
+            }
             let fx = b"iroha:fx_corridor_policies";
             let payout = b"iroha:validation_fee_policy_registry_v1";
             if same(&parameters, key, &fx, Span { start: 0, end: fx.len() })
@@ -267,7 +385,7 @@ fn read(
             }
         }
     }
-    if found == None {
+    if found == None || (guard_custody && !global) {
         return None;
     }
     let field = b"world.parameters";
@@ -321,8 +439,8 @@ fn predecessor_parameters_authenticate_the_four_rates_and_currency() {
     assert Some(loaded.per_instruction) == ref_per_instruction;
     let ok = world_snapshot::verify(&world, world.len(), schema, root, &claims, 1);
     let ordinary = ordinary_custody(&bare, bare.len(), &mut claims, 0);
-    let confirmed = world_snapshot::verify(&world, world.len(), schema, root, &claims, 1);
-    assert ordinary && confirmed;
+    // This fee-only fixture omits the immutable routing handshake.
+    assert !ordinary;
     // Change an unrelated custom parameter. The selected rates still parse
     // identically but the complete original no longer matches its World cell.
     bare[490] ^= 1;

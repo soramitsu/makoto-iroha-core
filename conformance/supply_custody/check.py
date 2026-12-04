@@ -16,11 +16,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--deps", type=Path, required=True)
     parser.add_argument("--kamotsu", type=Path, required=True)
+    parser.add_argument("--checkpoint-exporter", type=Path, default=Path("target/debug/examples/makoto_peer_checkpoint"))
     for name in ("world", "parameters", "contract_keys"):
         parser.add_argument(name, type=Path)
     args = parser.parse_args()
     deps = args.deps.resolve()
     model, codec = artifacts(deps)
+    baseline = subprocess.check_output([args.checkpoint_exporter.resolve(), "--baseline-runtime-selection"], text=True).strip()
     with tempfile.TemporaryDirectory(prefix="makoto-custody-") as temp:
         root = Path(temp).resolve()
         subprocess.run(["rustc", "--edition=2024", HERE / "reference.rs",
@@ -34,7 +36,7 @@ def main():
             '[toolchain]\nmakoto="0.1.0"\n[capabilities]\nio=true\n[dependencies]\n'
             f'iroha_core={{path={core}}}\n')
         subprocess.run([args.kamotsu.resolve(), "--package", root, "build"], check=True)
-        data = subprocess.check_output([root / "reference", args.world, args.parameters, args.contract_keys])
+        data = subprocess.check_output([root / "reference", args.world, args.parameters, args.contract_keys, baseline])
         result = subprocess.check_output([root / "target/debug/supply_custody_check"], input=data)
         print(f"{result.strip().decode()} authenticated custody and incomplete-key cases matched Rust.")
 

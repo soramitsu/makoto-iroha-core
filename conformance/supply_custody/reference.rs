@@ -52,8 +52,87 @@ fn main() -> Result<(), Box<dyn Error>> {
         norito::codec::decode_bare_with_layout(&fs::read(&args[2])?, WireLayout::Compact)?;
     let keys: Vec<String> =
         norito::codec::decode_bare_with_layout(&fs::read(&args[3])?, WireLayout::Compact)?;
+    let selection = world
+        .entries
+        .iter()
+        .find(|row| row.field_id == "world.runtime_selection")
+        .ok_or("no runtime selection")?;
+    let hash_hex: String = selection
+        .value_hash
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    if hash_hex != args[4] {
+        return Err("World selection differs from the founded release catalog".into());
+    }
     emit(&world, &params, &keys, true)?;
+    let handshake_id = iroha_data_model::parameter::system::consensus_metadata::handshake_meta_id();
+    let original = params
+        .custom
+        .get(&handshake_id)
+        .ok_or("no routing handshake")?
+        .payload()
+        .get()
+        .clone();
+    let validated: iroha_data_model::parameter::system::ConsensusHandshakeMetadata =
+        norito::json::from_str(&original)?;
+    validated.validate()?;
+    assert_eq!(
+        validated.sumeragi_context.root_scope,
+        iroha_data_model::block::consensus::SumeragiRootScope::Global
+    );
+    assert_eq!(
+        validated.sumeragi_context.da_layout,
+        iroha_data_model::block::consensus::SumeragiGenesisContextParameters::recommended()
+            .da_layout
+    );
+    let mut changed_selection = world.clone();
+    changed_selection
+        .entries
+        .iter_mut()
+        .find(|row| row.field_id == "world.runtime_selection")
+        .ok_or("no selection")?
+        .value_hash = hash(&42_u64)?;
+    emit(&changed_selection, &params, &keys, false)?;
+    for (replacement, expected) in [
+        (None, false),
+        (Some(original.replace("Permissioned", "Npos")), true),
+        (Some(original.replace("1000,", "127,")), true),
+        (Some(original.replace("1000,", "0,")), false),
+        (
+            Some(original.replace("1000,", "18446744073709551616,")),
+            false,
+        ),
+        (Some(original.replace("global", "dataspace")), false),
+        (Some(original.replace("689BF4F", "689BF41")), true),
+        (Some(original.replace("689BF4F", "689BF40")), false),
+        (Some(original.replace("24740AAC1", "24740AACC")), false),
+        (Some(original.replace("reed_solomon16", "other")), false),
+        (
+            Some(original.replace("wire_protocol_version\":1", "wire_protocol_version\":2")),
+            false,
+        ),
+    ] {
+        let mut changed = params.clone();
+        changed.custom.remove(&handshake_id);
+        if let Some(json) = replacement {
+            let value = norito::json::from_str::<norito::json::Value>(&json)?;
+            changed
+                .custom
+                .insert(CustomParameter::new(handshake_id.clone(), value));
+        }
+        let mut active = world.clone();
+        active
+            .entries
+            .iter_mut()
+            .find(|r| r.field_id == "world.parameters")
+            .ok_or("missing parameters")?
+            .value_hash = hash(&changed)?;
+        emit(&active, &changed, &keys, expected)?;
+    }
     for field in [
+        "world.asset_definition_direct_homes",
         "world.bonds",
         "world.public_lane_validators",
         "world.game_sessions",
@@ -92,6 +171,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .value_hash = hash(&Some(42_u64))?;
     emit(&amx, &params, &keys, false)?;
     for id in [
+        "sumeragi_lane_policy",
         "iroha:fx_corridor_policies",
         "iroha:validation_fee_policy_registry_v1",
     ] {

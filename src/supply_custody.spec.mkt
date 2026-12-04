@@ -9,7 +9,8 @@ pub fn keys_proven(
 ) -> bool;
 
 /// Require the ordinary public supply profile with no registered custody obligations.
-/// The caller separately authenticates the global route, holder, issuer and asset definition.
+/// The Parameters original authenticates the Global lane-zero route. Callers separately
+/// authenticate the Global balance policy, holder, issuer, executor and asset definition.
 pub fn verify(
     world: &[u8],
     used: usize,

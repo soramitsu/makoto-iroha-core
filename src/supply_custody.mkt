@@ -56,7 +56,7 @@ fn key_claims(claims: &mut [u8], keys: &[u8], used: usize, guarded: bool) -> Opt
             return None;
         }
     };
-    if seq.value > 498 {
+    if seq.value > 498 || (guarded && seq.value > 497) {
         return None;
     }
     let table = b"world.smart_contract_state";
@@ -181,6 +181,7 @@ pub fn verify(
     let stake = b"world.public_lane_stake_custody";
     let shares = b"world.public_lane_stake_shares";
     let wallets = b"world.kagemusha_wallet_ledger";
+    let homes = b"world.asset_definition_direct_homes";
     let a = world_snapshot::table_count(&mut claims, start + 2, &bonds, 0);
     let b = world_snapshot::table_count(&mut claims, start + 3, &validators, 0);
     let c = world_snapshot::table_count(&mut claims, start + 4, &game, 0);
@@ -191,10 +192,15 @@ pub fn verify(
     let h = world_snapshot::table_count(&mut claims, start + 9, &stake, 0);
     let j = world_snapshot::table_count(&mut claims, start + 10, &wallets, 0);
     let k = world_snapshot::table_count(&mut claims, start + 11, &shares, 0);
-    if !(a && b && c && d && e && f && g && h && j && k) {
+    // world_state_value_hash_v1(release_catalog().baseline) from the Rust baseline profile.
+    let selection = b"world.runtime_selection";
+    let baseline = b"\x58\xc6\x7b\xe9\xf7\xe7\xc3\x26\xb8\xdf\xb0\x22\x2d\x01\x74\xa5\x97\x98\x9b\x52\x20\x5a\x7a\x81\xd2\xad\xb8\x32\xbc\x8c\x7d\x8b";
+    let founded = world_snapshot::cell(&mut claims, start + 13, &selection, baseline);
+    let no_direct_home = world_snapshot::table_count(&mut claims, start + 12, &homes, 0);
+    if !(a && b && c && d && e && f && g && h && j && k && founded && no_direct_home) {
         return false;
     }
-    world_snapshot::verify(&world, used, asset_rows::baseline_schema(), root, &claims, start + 12)
+    world_snapshot::verify(&world, used, asset_rows::baseline_schema(), root, &claims, start + 14)
 }
 
 #[test]

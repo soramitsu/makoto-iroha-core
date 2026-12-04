@@ -4,11 +4,14 @@ The four-validator harness saves `H.contract-keys.bare` alongside each complete 
 
 The ordinary supply profile accepts an empty bond, game, escrow, VPN, SCCP route, privacy commitment, KAGEMUSHA wallet and staking custody configuration. The bond vault, game custody and stake reserve indexes derive from those canonical source records. The AMX participant cell must be empty. The complete authenticated Parameters original must omit the retained FX corridor and validation-fee registries. A populated custody configuration requires a separate implementation of its rules. Mint authorization, recipient account-local controls, issuer usage restrictions, holder authorization and supply arithmetic belong to the caller.
 
-From a matching Rust Iroha checkout, run the comparison with a retained default-profile cut.
+On the supported root, the original `consensus_handshake_meta` specifies the Global root, Rust’s recommended RS16 availability layout and two canonical policy commitments. Its cadence may be any nonzero unsigned 64-bit value and both Permissioned and Npos modes are supported. The absence of `sumeragi_lane_policy` makes lane zero the only lane. The Global asset balance policy resolves the operation to the universal data space. The certified direct-home table must be empty so Rust’s definition home validation succeeds. The runtime selection cell must match the founded Rust release catalog. These checks also cover canonical proposals archived before execution route attachment. The proof can verify up to 497 contract-state keys.
+
+Build the Rust `makoto_peer_checkpoint` example to provide the release catalog hash. From the same Rust checkout, run the comparison with a retained default-profile cut.
 
 ```sh
 python3 "$IROHA_CORE/conformance/supply_custody/check.py" \
   --deps target/debug/deps --kamotsu "$KAMOTSU" \
+  --checkpoint-exporter target/debug/examples/makoto_peer_checkpoint \
   "$CAPTURE/2.world.nrt" "$CAPTURE/parameters.bare" "$CAPTURE/2.contract-keys.bare"
 ```
 
