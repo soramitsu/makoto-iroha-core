@@ -1,6 +1,9 @@
 //! Replay the Global supply subtraction on canonical AssetDefinition originals.
-use iroha_data_model::prelude::{AssetDefinition, Identifiable};
 use iroha_data_model::sumeragi_finality::{WorldStateSnapshotV1, world_state_value_hash_v1};
+use iroha_data_model::{
+    account::{AccountDetails, AccountValue},
+    prelude::{AssetDefinition, Identifiable},
+};
 use norito::core::WireLayout;
 use std::{
     env, fs,
@@ -14,8 +17,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         norito::codec::decode_bare_with_layout(&original, WireLayout::Compact)?;
     assert_eq!(norito::codec::encode_adaptive(&asset), original);
     let before = asset.total_quantity().to_string();
-    let fee = args[2].parse()?;
-    asset.total_quantity = asset.total_quantity().checked_sub(&fee)?;
+    let mint = args[2].starts_with('+');
+    let amount = args[2].strip_prefix('+').unwrap_or(&args[2]).parse()?;
+    asset.total_quantity = if mint {
+        asset.total_quantity().checked_add(&amount)?
+    } else {
+        asset.total_quantity().checked_sub(&amount)?
+    };
     let key = world_state_value_hash_v1(asset.id())?;
     let mut stored = asset.clone();
     stored.alias = None;
@@ -40,11 +48,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     out.write_all(&(u32::try_from(original.len())?).to_le_bytes())?;
     out.write_all(&original)?;
     out.write_all(&asset.id().aid_bytes())?;
-    for amount in [before, fee.to_string()] {
+    out.write_all(&[u8::from(mint)])?;
+    for amount in [before, amount.to_string(), asset.total_quantity.to_string()] {
         out.write_all(&[u8::try_from(amount.len())?])?;
         out.write_all(amount.as_bytes())?;
     }
     out.write_all(key.as_ref())?;
     out.write_all(value.as_ref())?;
+    let owner = asset.owned_by();
+    out.write_all(
+        owner
+            .try_signatory()
+            .ok_or("expected fixture Ed25519 owner")?
+            .to_bytes()
+            .1,
+    )?;
+    out.write_all(world_state_value_hash_v1(owner)?.as_ref())?;
+    out.write_all(
+        world_state_value_hash_v1(&AccountValue::new(AccountDetails::default()))?.as_ref(),
+    )?;
     Ok(())
 }

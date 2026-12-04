@@ -39,6 +39,8 @@ pub struct DefinitionFields {
     pub key: Span,
     pub alias: Span,
     pub scale: u32,
+    pub mintable: Span,
+    pub owner: Span,
     pub prefix: usize,
     pub supply: Span,
 }
@@ -48,3 +50,9 @@ pub fn definition_fields(data: &[u8], used: usize, id: [u8; 16]) -> Option<Defin
 
 /// Encode a canonical bare Norito Quantity and return its exact byte length.
 pub fn write_quantity(q: Quantity, bytes: &mut [u8; 75]) -> Option<usize>;
+
+/// Require the exact stored default AccountValue for a selected Ed25519 mint recipient.
+pub fn default_account(claims: &mut [u8], index: usize, key: [u8; 32]) -> bool;
+
+/// Require the baseline World executor singleton to be the native Initial executor.
+pub fn initial_executor(claims: &mut [u8], index: usize) -> bool;

@@ -137,6 +137,8 @@ pub fn definition_fields(data: &[u8], used: usize, id: [u8; 16]) -> Option<Defin
     let mut fields = DefinitionFields {
         key: empty,
         alias: empty,
+        mintable: empty,
+        owner: empty,
         supply: empty,
         prefix: 0,
         scale: 0,
@@ -170,6 +172,12 @@ pub fn definition_fields(data: &[u8], used: usize, id: [u8; 16]) -> Option<Defin
                     return None;
                 }
             };
+        }
+        if i == 5 {
+            fields.mintable = field;
+        }
+        if i == 10 {
+            fields.owner = field;
         }
         if i == 8 && compact_record::word(&data, field, 4) != Some(0u64) {
             return None;
@@ -852,4 +860,74 @@ fn positive_sign_pad_replaces_previous_buffer_bytes() {
         && encoded[7] == 4
         && encoded[11] == 0
         && encoded[12] == 255;
+}
+
+pub fn default_account(claims: &mut [u8], index: usize, key: [u8; 32]) -> bool {
+    let mut row = [0u8; 79];
+    let end = peer_id::write_ed25519(&mut row, 4, &key);
+    if end != Some(79usize) {
+        return false;
+    }
+    let id = match world_snapshot::value_hash(&row, 0, 79) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    // Compact AccountValue::new(AccountDetails::default()), with empty metadata, label, UAID and opaque IDs.
+    let ordinary = b"\x08\0\0\0\0\0\0\0\0\x01\0\x01\0\x08\0\0\0\0\0\0\0\0";
+    let value = world_snapshot::value_hash(&ordinary, 0, ordinary.len());
+    let table = b"world.accounts";
+    if value == None {
+        return false;
+    }
+    world_snapshot::claim(&mut claims, index, &table, id, value)
+}
+
+#[test]
+fn default_recipient_claim_binds_canonical_identity_and_empty_account_details() {
+    let mut a = [0u8; 96];
+    let mut b = [0u8; 96];
+    let first = default_account(&mut a, 0, [1u8; 32]);
+    let second = default_account(&mut b, 0, [2u8; 32]);
+    let past = default_account(&mut b, 1, [2u8; 32]);
+    let mut same_value = true;
+    let mut i: usize = 64;
+    while i < 96
+        decreases 96 - i
+    {
+        same_value = same_value && a[i] == b[i];
+        i += 1;
+    }
+    assert first && second && !past && a != b && same_value;
+}
+
+pub fn initial_executor(claims: &mut [u8], index: usize) -> bool {
+    // Matches executor_norito::net_state_hash(Executor::Initial) in the native World.
+    let original = b"iroha:world-net-delta:executor:v1\x00\x00";
+    let mut digest = [0u8; 32];
+    let ok = blake2::blake2b(&original, &mut digest);
+    if !ok {
+        return false;
+    }
+    digest[31] |= 1;
+    let field = b"world.executor";
+    world_snapshot::cell(&mut claims, index, &field, digest)
+}
+
+#[test]
+fn baseline_executor_matches_its_dedicated_world_value() {
+    let mut claims = [0u8; 96];
+    let ok = initial_executor(&mut claims, 0);
+    let past = initial_executor(&mut claims, 1);
+    let expected = b"\x09\x99\xff\x89\xe1\x91\x08\xc1\xf6\xa8\x03\x9c\x1f\xce\x6d\xa1\xcb\x14\x56\xac\x49\x32\x5f\x48\xa2\x37\x88\xb6\x75\x96\x58\xd5";
+    let mut i: usize = 0;
+    let mut same = true;
+    while i < 32
+        decreases 32 - i
+    {
+        same = same && claims[64 + i] == expected[i];
+        i += 1;
+    }
+    assert ok && !past && same;
 }

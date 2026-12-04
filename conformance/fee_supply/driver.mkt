@@ -50,22 +50,36 @@ fn main() -> u8
     fill(&mut definition, n);
     let mut id = [0u8; 16];
     fill(&mut id, 16);
+    let mint = byte();
     let before = amount();
     let burned = amount();
+    let total = amount();
     let mut hashes = [0u8; 64];
     fill(&mut hashes, 64);
+    let mut owner=[0u8;32];
+    let mut account=[0u8;64];
+    fill(&mut owner,32);
+    fill(&mut account,64);
     let eof = read_byte();
     assert eof == None;
     let decoded = fee_supply::opening(&definition, n, id);
     assert decoded == Some(before);
     let mut claims = [0u8; 96];
-    let ok = fee_supply::claim(&mut claims, 0, &definition, n, id, burned);
-    assert ok;
+    let mut direct = [0u8;96];
+    if mint == 0 {
+        let burn_ok = fee_supply::claim(&mut direct, 0, &definition, n, id, burned);
+        assert burn_ok;
+    }
+    let ok = fee_supply::claim_total(&mut claims, 0, &definition, n, id, total);
+    let mut ordinary=[0u8;96];
+    let row = asset_rows::default_account(&mut ordinary,0,owner);
+    assert row;
+    assert ok && (mint!=0 || direct==claims);
     let mut i: usize = 0;
     while i < 64
         decreases 64 - i
     {
-        assert claims[32 + i] == hashes[i];
+        assert claims[32 + i] == hashes[i] && ordinary[32+i] == account[i];
         i += 1;
     }
     0

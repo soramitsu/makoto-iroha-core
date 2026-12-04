@@ -13,3 +13,14 @@ pub fn claim(
     id: [u8; 16],
     burned: Quantity,
 ) -> bool;
+
+/// Require the stored Global definition with only total_quantity changed by authenticated execution.
+/// The query-materialized alias is normalized to the stored form.
+pub fn claim_total(
+    claims: &mut [u8],
+    index: usize,
+    definition: &[u8],
+    used: usize,
+    id: [u8; 16],
+    total: Quantity,
+) -> bool;

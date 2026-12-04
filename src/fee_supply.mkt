@@ -50,6 +50,37 @@ pub fn claim(
             return false;
         }
     };
+    with_total(&mut claims, index, &definition, used, fields, after)
+}
+
+pub fn claim_total(
+    claims: &mut [u8],
+    index: usize,
+    definition: &[u8],
+    used: usize,
+    id: [u8; 16],
+    total: Quantity,
+) -> bool {
+    let fields = match asset_rows::definition_fields(&definition, used, id) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if total.scale > fields.scale || original(&definition, fields) == None {
+        return false;
+    }
+    with_total(&mut claims, index, &definition, used, fields, total)
+}
+
+fn with_total(
+    claims: &mut [u8],
+    index: usize,
+    definition: &[u8],
+    used: usize,
+    fields: DefinitionFields,
+    after: Quantity,
+) -> bool {
     let mut encoded = [0u8; 75];
     let written = asset_rows::write_quantity(after, &mut encoded);
     let n = match written {
@@ -125,7 +156,23 @@ fn direct_burn_matches_rust_fee_supply_and_excludes_the_query_alias() {
         }
         i += 1;
     }
-    assert got && equal;
+    let mut exact = [0u8; 96];
+    let opening_amount = match supply {
+        Some(q) => q,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let target = match quantity::checked_sub(opening_amount, amount) {
+        Some(q) => q,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let exact_ok = claim_total(&mut exact, 0, &definition, definition.len(), id, target);
+    assert got && equal && exact_ok && exact == claims;
     let wrong = opening(&definition, definition.len(), [0u8; 16]);
     let truncated = opening(&definition, definition.len() - 1, id);
     let underflow = claim(
