@@ -1,0 +1,716 @@
+use payload::Layout;
+use payload::Span;
+
+pub fn baseline_schema() -> [u8; 32] {
+    // State::native_world_schema_hash_v1(), pinned by the Rust baseline World test.
+    [
+        0xbeu8,
+        0xfa,
+        0xab,
+        0x6e,
+        0xca,
+        0x40,
+        0x24,
+        0x8a,
+        0x35,
+        0x33,
+        0xbe,
+        0x72,
+        0x14,
+        0x7c,
+        0xff,
+        0x9c,
+        0xa9,
+        0x89,
+        0x3b,
+        0x72,
+        0x19,
+        0x98,
+        0x61,
+        0x0a,
+        0x20,
+        0xbb,
+        0xe7,
+        0x78,
+        0x60,
+        0xc2,
+        0x36,
+        0x7d,
+    ]
+}
+
+fn precision(data: &[u8], field: Span, expected: u32) -> bool {
+    if field.start >= field.end || field.end > data.len() || expected > 28 {
+        return false;
+    }
+    if data[field.start] == 0 {
+        return field.end - field.start == 1 && expected == 28;
+    }
+    if data[field.start] != 1 {
+        return false;
+    }
+    let s = match payload::read_field(&data, field.start + 1, field.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    s.end == field.end
+        && s.end - s.start == 4
+        && match payload::read_word(&data, s.start, s.end, 4) {
+            Some(v) => v.value == expected as u64,
+            None => false,
+        }
+}
+
+fn transparent(data: &[u8], field: Span) -> bool {
+    let mut at = field.start;
+    let mut i: usize = 0;
+    while i < 5
+        decreases 5 - i
+    {
+        let s = match payload::read_field(&data, at, field.end, Layout::Compact) {
+            Some(s) => s,
+            None => {
+                return false;
+            }
+        };
+        let width = if i == 0 { 4usize } else { 1usize };
+        if s.end - s.start != width {
+            return false;
+        }
+        match payload::read_word(&data, s.start, s.end, width) {
+            Some(n) => {
+                if n.value != 0 {
+                    return false;
+                }
+            },
+            None => {
+                return false;
+            }
+        }
+        at = s.end;
+        i += 1;
+    }
+    at == field.end
+}
+
+pub fn definition_claim(
+    claims: &mut [u8],
+    index: usize,
+    id: [u8; 16],
+    max_scale: u32,
+    definition: &[u8],
+    used: usize,
+) -> bool {
+    if used > definition.len() || !transfer_input::valid_definition(id) {
+        return false;
+    }
+    let mut i: usize = 0;
+    let mut at: usize = 0;
+    let mut key = [0u8; 32];
+    while i < 13
+        decreases 13 - i
+    {
+        let s = match payload::read_field(&definition, at, used, Layout::Compact) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        if i == 0 {
+            let mut decoded = [0u8; 16];
+            let end = payload::read_array(
+                &definition,
+                s.start,
+                s.end,
+                Layout::Compact,
+                &mut decoded,
+            );
+            if end != Some(s.end) || decoded != id {
+                return false;
+            }
+            key = match world_snapshot::value_hash(&definition, s.start, s.end) {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+        }
+        if i == 4 && !precision(&definition, s, max_scale) {
+            return false;
+        }
+        if i == 8 {
+            if s.end - s.start != 4 {
+                return false;
+            }
+            match payload::read_word(&definition, s.start, s.end, 4) {
+                Some(n) => {
+                    if n.value != 0 {
+                        return false;
+                    }
+                },
+                None => {
+                    return false;
+                }
+            }
+        }
+        if i == 12 && !transparent(&definition, s) {
+            return false;
+        }
+        at = s.end;
+        i += 1;
+    }
+    if at != used {
+        return false;
+    }
+    let digest = match world_snapshot::value_hash(&definition, 0, used) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let field = b"world.asset_definitions";
+    world_snapshot::claim(&mut claims, index, &field, key, Some(digest))
+}
+
+fn quantity_hash(q: Quantity) -> Option<[u8; 32]> {
+    if !quantity::valid(q) {
+        return None;
+    }
+    let mut n: usize = 64;
+    while n > 0 && q.magnitude[n - 1] == 0
+        decreases n
+    {
+        n -= 1;
+    }
+    let signed = if n > 0 && q.magnitude[n - 1] >= 128 { n + 1 } else { n };
+    // Quantity uses a signed little-endian mantissa with a four-byte size,
+    // followed by a scale field. Owned<Quantity> forwards this bare encoding.
+    let mut bytes = [0u8; 75];
+    bytes[0] = (4 + signed) as u8;
+    let count = payload::write_word(&mut bytes, 1, 4, signed as u64);
+    if count != Some(5usize) {
+        return None;
+    }
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        bytes[5 + i] = q.magnitude[i];
+        i += 1;
+    }
+    bytes[5 + signed] = 4;
+    let encoded = payload::write_word(&mut bytes, 6 + signed, 4, q.scale as u64);
+    let last = match encoded {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    world_snapshot::value_hash(&bytes, 0, last)
+}
+
+pub fn holding_claims(
+    claims: &mut [u8],
+    index: usize,
+    id: [u8; 16],
+    key: [u8; 32],
+    balance: Option<Quantity>,
+) -> bool {
+    let slots = claims.len() / 96;
+    if !transfer_input::valid_definition(id)
+        || index >= 511
+        || index >= slots
+        || slots - index < 2 {
+        return false;
+    }
+    // Build the global AssetId from the same bare AccountId used by world.accounts.
+    let mut holder = [0u8; 118];
+    holder[0] = 79;
+    let account_end = peer_id::write_ed25519(&mut holder, 5, &key);
+    if account_end != Some(80usize) {
+        return false;
+    }
+    let account = match world_snapshot::value_hash(&holder, 1, 80) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    holder[80] = 32;
+    let id_end = payload::write_array(&mut holder, 81, Layout::Compact, &id);
+    if id_end != Some(113usize) {
+        return false;
+    }
+    holder[113] = 4;
+    let asset = match world_snapshot::value_hash(&holder, 0, holder.len()) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let value: Option<[u8; 32]> = match balance {
+        Some(q) => match quantity_hash(q) {
+            Some(v) => Some(v),
+            None => {
+                return false;
+            }
+        },
+        None => None,
+    };
+    let accounts = b"world.accounts";
+    let assets = b"world.assets";
+    let mut pair = [0u8; 192];
+    let present = world_snapshot::present(&mut pair, 0, &accounts, account);
+    if !present {
+        return false;
+    }
+    let holding = world_snapshot::claim(&mut pair, 1, &assets, asset, value);
+    if !holding {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < pair.len()
+        decreases pair.len() - i
+    {
+        claims[index * 96 + i] = pair[i];
+        i += 1;
+    }
+    true
+}
+
+#[test]
+fn native_definition_and_balance_keys_bind_their_typed_preimages() {
+    // Original bare AssetDefinition, AccountId and AssetId from a four-validator Rust cut.
+    let id = [227u8, 93, 131, 158, 254, 164, 72, 157, 165, 95, 227, 119, 72, 164, 158, 14];
+    let mut definition = [
+        32u8,
+        1,
+        227,
+        1,
+        93,
+        1,
+        131,
+        1,
+        158,
+        1,
+        254,
+        1,
+        164,
+        1,
+        72,
+        1,
+        157,
+        1,
+        165,
+        1,
+        95,
+        1,
+        227,
+        1,
+        119,
+        1,
+        72,
+        1,
+        164,
+        1,
+        158,
+        1,
+        14,
+        7,
+        6,
+        115,
+        97,
+        109,
+        112,
+        108,
+        101,
+        1,
+        0,
+        1,
+        0,
+        1,
+        0,
+        4,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        8,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        4,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        79,
+        0,
+        0,
+        0,
+        0,
+        74,
+        33,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        1,
+        130,
+        1,
+        199,
+        1,
+        203,
+        1,
+        133,
+        1,
+        162,
+        1,
+        51,
+        1,
+        215,
+        1,
+        172,
+        1,
+        142,
+        1,
+        28,
+        1,
+        95,
+        1,
+        176,
+        1,
+        81,
+        1,
+        159,
+        1,
+        120,
+        1,
+        251,
+        1,
+        33,
+        1,
+        72,
+        1,
+        134,
+        1,
+        137,
+        1,
+        237,
+        1,
+        214,
+        1,
+        119,
+        1,
+        176,
+        1,
+        13,
+        1,
+        166,
+        1,
+        35,
+        1,
+        38,
+        1,
+        201,
+        1,
+        250,
+        1,
+        5,
+        1,
+        1,
+        11,
+        5,
+        1,
+        0,
+        0,
+        0,
+        100,
+        4,
+        0,
+        0,
+        0,
+        0,
+        13,
+        4,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        1,
+        0,
+        1,
+        0,
+        1,
+        0,
+    ];
+    let mut claims = [0u8; 288];
+    let own = definition_claim(&mut claims, 0, id, 28, &definition, definition.len());
+    let account = holding_claims(
+        &mut claims,
+        1,
+        id,
+        [
+            130u8,
+            199,
+            203,
+            133,
+            162,
+            51,
+            215,
+            172,
+            142,
+            28,
+            95,
+            176,
+            81,
+            159,
+            120,
+            251,
+            33,
+            72,
+            134,
+            137,
+            237,
+            214,
+            119,
+            176,
+            13,
+            166,
+            35,
+            38,
+            201,
+            250,
+            5,
+            1,
+        ],
+        Some(quantity::from_u64(100)),
+    );
+    let a = [
+        52u8,
+        65,
+        82,
+        19,
+        212,
+        31,
+        25,
+        42,
+        58,
+        22,
+        104,
+        156,
+        139,
+        231,
+        134,
+        248,
+        210,
+        20,
+        201,
+        170,
+        193,
+        85,
+        141,
+        94,
+        102,
+        236,
+        16,
+        4,
+        145,
+        97,
+        42,
+        247,
+    ];
+    let v = [
+        227u8,
+        71,
+        249,
+        126,
+        242,
+        6,
+        208,
+        173,
+        190,
+        205,
+        178,
+        142,
+        214,
+        224,
+        82,
+        138,
+        20,
+        37,
+        168,
+        202,
+        192,
+        17,
+        250,
+        104,
+        169,
+        130,
+        182,
+        50,
+        83,
+        101,
+        95,
+        41,
+    ];
+    let asset = [
+        3u8,
+        107,
+        60,
+        193,
+        47,
+        118,
+        6,
+        42,
+        229,
+        231,
+        124,
+        40,
+        64,
+        47,
+        88,
+        121,
+        2,
+        3,
+        165,
+        155,
+        198,
+        68,
+        79,
+        184,
+        189,
+        250,
+        232,
+        214,
+        111,
+        59,
+        86,
+        35,
+    ];
+    let mut i: usize = 0;
+    let mut equal = true;
+    while i < 32
+        decreases 32 - i
+    {
+        if claims[128 + i] != a[i] || claims[224 + i] != asset[i] || claims[256 + i] != v[i] {
+            equal = false;
+        }
+        i += 1;
+    }
+    assert own && account && equal;
+    let wrong = definition_claim(&mut claims, 0, id, 1, &definition, definition.len());
+    definition[definition.len() - 10] = 1;
+    let altered = definition_claim(&mut claims, 0, id, 28, &definition, definition.len());
+    assert !wrong && !altered;
+}
+#[test]
+fn scale_and_positive_mantissa_match_the_world_encoding() {
+    let some = [1u8, 4, 2, 0, 0, 0];
+    let span = Span { start: 0, end: 6 };
+    let scale = precision(&some, span, 2);
+    let wrong = precision(&some, span, 3);
+    let none = [0u8];
+    let all = precision(&none, Span { start: 0, end: 1 }, 28);
+    let padded = quantity_hash(quantity::from_u64(128));
+    let zero = quantity_hash(quantity::zero());
+    let z = [
+        124u8,
+        175,
+        162,
+        100,
+        230,
+        186,
+        98,
+        92,
+        216,
+        163,
+        26,
+        196,
+        76,
+        159,
+        52,
+        142,
+        58,
+        206,
+        226,
+        193,
+        134,
+        48,
+        232,
+        66,
+        247,
+        243,
+        34,
+        71,
+        16,
+        6,
+        154,
+        109,
+    ];
+    let pad = [
+        23u8,
+        141,
+        229,
+        31,
+        233,
+        144,
+        53,
+        239,
+        158,
+        156,
+        190,
+        255,
+        239,
+        189,
+        195,
+        52,
+        160,
+        65,
+        98,
+        150,
+        63,
+        187,
+        175,
+        140,
+        186,
+        16,
+        139,
+        178,
+        227,
+        117,
+        195,
+        195,
+    ];
+    assert scale && !wrong && all && padded == Some(pad) && zero == Some(z);
+}
+
+#[test]
+fn holding_claim_pair_requires_two_available_slots() {
+    let mut uuid = [0u8; 16];
+    uuid[6] = 64;
+    uuid[8] = 128;
+    let mut one = [41u8; 96];
+    let missing_second = holding_claims(&mut one, 0, uuid, [17u8; 32], None);
+    let mut excessive = [17u8; 49248];
+    let last = holding_claims(&mut excessive, 511, uuid, [17u8; 32], None);
+    assert !missing_second && one == [41u8; 96] && !last && excessive[49056] == 17;
+}

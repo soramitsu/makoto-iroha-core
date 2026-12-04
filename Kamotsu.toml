@@ -7,9 +7,13 @@ edition = "2027"
 makoto = "0.1.0"
 
 [library]
-modules = ["asset_balance", "kura"]
+modules = ["asset_balance", "asset_rows", "kura", "world_snapshot"]
 
 [dependencies]
 iroha_primitives = { path = "../iroha_primitives" }
 iroha_data_model = { path = "../iroha_data_model" }
 bytes = { path = "../bytes" }
+blake2 = { path = "../blake2" }
+blake3 = { path = "../blake3" }
+iroha_model_base = { path = "../iroha_model_base" }
+norito = { path = "../norito" }

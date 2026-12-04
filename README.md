@@ -26,12 +26,19 @@ Callers provide the admitted accounts, authorized source, resolved balance
 scope and active definition. Account admission, asset controls, reserved funds,
 fees, events and complete State publication belong to the surrounding executor.
 
+## Certified opening balances
+
+`world_snapshot::verify` authenticates a complete compact `WorldStateSnapshotV1` against a caller-pinned baseline schema and a certified post-execution World root. It checks the ordered field identities, native path hashes, every BLAKE3 derive-key element and the summed 1,024 LtHash lanes. Callers specify up to 512 exact value, membership, or absence claims across the selected tables. A World snapshot contains all ledger row hashes and requires the same access controls as a complete ledger read.
+
+`asset_rows` builds those claims for Ed25519 accounts, global asset quantities and the selected native asset definition. See the [World verifier](src/world_snapshot.spec.mkt) and [asset claims](src/asset_rows.spec.mkt) for the public interfaces.
+
 ## Use with Kamotsu
 
 This [Makoto](https://github.com/soramitsu/makoto) source library uses the package name `iroha_core`. With a matching Kamotsu toolchain on your path, run these commands from a directory for sibling checkouts.
 
 ```sh
 git clone https://github.com/soramitsu/makoto-blake2.git blake2
+git clone https://github.com/soramitsu/makoto-blake3.git blake3
 git clone https://github.com/soramitsu/makoto-blst.git blst
 git clone https://github.com/soramitsu/makoto-byteorder.git byteorder
 git clone https://github.com/soramitsu/makoto-bytes.git bytes
@@ -45,6 +52,7 @@ git clone https://github.com/soramitsu/makoto-iroha-model-base.git iroha_model_b
 git clone https://github.com/soramitsu/makoto-iroha-primitives.git iroha_primitives
 git clone https://github.com/soramitsu/makoto-num-bigint.git num_bigint
 git clone https://github.com/soramitsu/makoto-iroha-sumeragi.git iroha_sumeragi
+git clone https://github.com/soramitsu/makoto-iroha-version.git iroha_version
 git clone https://github.com/soramitsu/makoto-keccak.git keccak
 git clone https://github.com/soramitsu/makoto-norito.git norito
 git clone https://github.com/soramitsu/makoto-sha2.git sha2

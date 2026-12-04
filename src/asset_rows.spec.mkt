@@ -1,0 +1,23 @@
+use quantity::Quantity;
+
+/// Baseline World schema qualified for these field encodings.
+pub fn baseline_schema() -> [u8; 32];
+/// Check the definition UUID, precision, global balance policy and transparent policy
+/// in the original bare AssetDefinition and require its exact World table value.
+pub fn definition_claim(
+    claims: &mut [u8],
+    index: usize,
+    id: [u8; 16],
+    max_scale: u32,
+    definition: &[u8],
+    used: usize,
+) -> bool;
+/// Require account membership and exact global holding membership or absence.
+/// Writes two consecutive claims beginning at index.
+pub fn holding_claims(
+    claims: &mut [u8],
+    index: usize,
+    id: [u8; 16],
+    key: [u8; 32],
+    balance: Option<Quantity>,
+) -> bool;

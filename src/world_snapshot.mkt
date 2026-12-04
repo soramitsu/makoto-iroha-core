@@ -1,0 +1,571 @@
+use payload::Span;
+use payload::Layout;
+
+fn feed(h: &mut blake2::Stream, data: &[u8], at: usize, end: usize) {
+    let mut i = at;
+    while i < end
+        decreases end - i
+    {
+        let ok = blake2::push(&mut h, data[i]);
+        assert ok;
+        i += 1;
+    }
+}
+
+fn word(h: &mut blake2::Stream, n: u64) {
+    let mut i: usize = 0;
+    while i < 8
+        decreases 8 - i
+    {
+        let ok = blake2::push(&mut h, ((n >> ((i * 8) as u32)) & 255) as u8);
+        assert ok;
+        i += 1;
+    }
+}
+
+fn finish(h: &blake2::Stream) -> [u8; 32] {
+    let mut v = blake2::finish(&h);
+    v[31] |= 1;
+    v
+}
+
+pub fn value_hash(data: &[u8], start: usize, end: usize) -> Option<[u8; 32]> {
+    if start > end || end > data.len() {
+        return None;
+    }
+    let mut h = blake2::start();
+    let domain = b"iroha:world-net-delta:value:bare-v1\0";
+    feed(&mut h, &domain, 0, domain.len());
+    feed(&mut h, &data, start, end);
+    word(&mut h, (end - start) as u64);
+    Some(finish(&h))
+}
+
+fn any_value() -> [u8; 32] {
+    let mut sentinel = [0u8; 32];
+    sentinel[31] = 1;
+    sentinel
+}
+fn valid(v: [u8; 32]) -> bool {
+    (v[31] & 1) == 1 && v != any_value()
+}
+
+fn cmp(data: &[u8], a: Span, other: &[u8], b: Span) -> i32 {
+    let mut i: usize = 0;
+    let n = if a.end - a.start < b.end - b.start { a.end - a.start } else { b.end - b.start };
+    while i < n
+        decreases n - i
+    {
+        if data[a.start + i] != other[b.start + i] {
+            return if data[a.start + i] < other[b.start + i] { -1 } else { 1 };
+        }
+        i += 1;
+    }
+    if a.end - a.start == b.end - b.start {
+        0
+    } else {
+        if a.end - a.start < b.end - b.start { -1 } else { 1 }
+    }
+}
+fn equal(data: &[u8], s: Span, x: &[u8]) -> bool {
+    cmp(&data, s, &x, Span { start: 0, end: x.len() }) == 0
+}
+fn path(data: &[u8], s: Span, kind: u8) -> Option<[u8; 32]> {
+    let n = s.end - s.start;
+    if n < 7 || n > 192 {
+        return None;
+    }
+    let world = b"world.";
+    if equal(&data, Span { start: s.start, end: s.start + 6 }, &world) {
+        let mut i = s.start + 6;
+        let mut segment = false;
+        while i < s.end
+            decreases s.end - i
+        {
+            let b = data[i];
+            if b == 46 {
+                if !segment {
+                    return None;
+                }
+                segment = false;
+            } else {
+                if !(b == 95
+                    || (b >= 48 && b <= 57)
+                    || (b >= 65 && b <= 90)
+                    || (b >= 97 && b <= 122)) {
+                    return None;
+                }
+                segment = true;
+            }
+            i += 1;
+        }
+        if !segment {
+            return None;
+        }
+    } else {
+        let a = b"triggers.data";
+        let b = b"triggers.pipeline";
+        let c = b"triggers.time";
+        let d = b"triggers.by_call";
+        let e = b"triggers.contracts";
+        if !equal(&data, s, &a)
+            && !equal(&data, s, &b)
+            && !equal(&data, s, &c)
+            && !equal(&data, s, &d)
+            && !equal(&data, s, &e) {
+            return None;
+        }
+    }
+    let mut h = blake2::start();
+    let tag = b"iroha:world-state:path:v1\0";
+    feed(&mut h, &tag, 0, tag.len());
+    let ok = blake2::push(&mut h, kind);
+    assert ok;
+    word(&mut h, n as u64);
+    feed(&mut h, &data, s.start, s.end);
+    Some(finish(&h))
+}
+
+fn set(claims: &mut [u8], index: usize, field: &[u8], key: [u8; 32], expect: [u8; 32]) -> bool {
+    if index >= 512 || index >= claims.len() / 96 || !valid(key) {
+        return false;
+    }
+    let digest = match path(&field, Span { start: 0, end: field.len() }, 0) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let at = index * 96;
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        claims[at + i] = digest[i];
+        claims[at + 32 + i] = key[i];
+        claims[at + 64 + i] = expect[i];
+        i += 1;
+    }
+    true
+}
+pub fn claim(
+    claims: &mut [u8],
+    index: usize,
+    field: &[u8],
+    key: [u8; 32],
+    value: Option<[u8; 32]>,
+) -> bool {
+    let expect = match value {
+        Some(v) => {
+            if !valid(v) {
+                return false;
+            }
+            v
+        },
+        None => [0u8; 32],
+    };
+    let ok = set(&mut claims, index, &field, key, expect);
+    ok
+}
+pub fn present(claims: &mut [u8], index: usize, field: &[u8], key: [u8; 32]) -> bool {
+    let ok = set(&mut claims, index, &field, key, any_value());
+    ok
+}
+
+#[derive(Copy)]
+struct Reader {
+    at: usize,
+    end: usize,
+    ok: bool,
+}
+fn field(data: &[u8], r: &mut Reader) -> Span {
+    if r.ok {
+        match payload::read_field(&data, r.at, r.end, Layout::Compact) {
+            Some(s) => {
+                r.at = s.end;
+                return s;
+            },
+            None => {}
+        }
+    }
+    r.ok = false;
+    Span { start: 0, end: 0 }
+}
+fn done(r: &Reader) -> bool {
+    r.ok && r.at == r.end
+}
+fn hash_at(data: &[u8], at: usize) -> [u8; 32] {
+    let mut v = [0u8; 32];
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        v[i] = data[at + i];
+        i += 1;
+    }
+    v
+}
+
+#[derive(Copy)]
+struct Row {
+    name: Span,
+    kind: u8,
+    key: [u8; 32],
+    value: [u8; 32],
+}
+fn decode_row(data: &[u8], s: Span) -> Option<Row> {
+    let mut r = Reader { at: s.start, end: s.end, ok: true };
+    let name = field(&data, &mut r);
+    let category = field(&data, &mut r);
+    let option = field(&data, &mut r);
+    let value = field(&data, &mut r);
+    if !done(&r) || value.end - value.start != 32 {
+        return None;
+    }
+    let label = match payload::read_string(&data, name.start, name.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if label.end != name.end {
+        return None;
+    }
+    let k = match payload::read_tag(&data, category.start, category.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if k.next != category.end || k.value > 1 {
+        return None;
+    }
+    let opt = match payload::read_option(&data, option.start, option.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if opt.end != option.end || (opt.tag == 1) != (k.value == 0) {
+        return None;
+    }
+    let mut key = [0u8; 32];
+    if k.value == 0 {
+        if opt.end - opt.start != 32 {
+            return None;
+        }
+        key = hash_at(&data, opt.start);
+        if !valid(key) {
+            return None;
+        }
+    }
+    let v = hash_at(&data, value.start);
+    if !valid(v) {
+        return None;
+    }
+    Some(Row { name: label, kind: k.value as u8, key: key, value: v })
+}
+
+fn ordered(data: &[u8], before: &Row, row: &Row) -> bool {
+    let order = cmp(&data, before.name, &data, row.name);
+    if order != 0 {
+        return order < 0;
+    }
+    if before.kind != row.kind || row.kind != 0 {
+        return false;
+    }
+    let s = Span { start: 0, end: 32 };
+    cmp(&before.key, s, &row.key, s) < 0
+}
+
+fn add(lanes: &mut [u16; 1024], template: &blake3::Stream, digest: [u8; 32], row: &Row) {
+    let mut h: blake3::Stream = template;
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        let ok = blake3::push(&mut h, digest[i]);
+        assert ok;
+        i += 1;
+    }
+    let key_tag = if row.kind == 0 { 1u8 } else { 0u8 };
+    let added = blake3::push(&mut h, key_tag);
+    assert added;
+    i = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        let ok = blake3::push(&mut h, row.key[i]);
+        assert ok;
+        i += 1;
+    }
+    i = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        let ok = blake3::push(&mut h, row.value[i]);
+        assert ok;
+        i += 1;
+    }
+    let mut bytes = [0u8; 2048];
+    blake3::finish_xof(&h, &mut bytes);
+    i = 0;
+    while i < 1024
+        decreases 1024 - i
+    {
+        let lane = (bytes[2 * i] as u16) | ((bytes[2 * i + 1] as u16) << 8);
+        lanes[i] = lanes[i] +% lane;
+        i += 1;
+    }
+}
+fn world_root(schema: [u8; 32], count: u64, lanes: &[u16; 1024]) -> [u8; 32] {
+    let mut h = blake2::start();
+    let tag = b"iroha:world-state:root:v1\0";
+    feed(&mut h, &tag, 0, tag.len());
+    feed(&mut h, &schema, 0, 32);
+    word(&mut h, count);
+    let mut i: usize = 0;
+    while i < 1024
+        decreases 1024 - i
+    {
+        let lo = blake2::push(&mut h, (lanes[i] & 255) as u8);
+        let hi = blake2::push(&mut h, (lanes[i] >> 8) as u8);
+        assert lo && hi;
+        i += 1;
+    }
+    finish(&h)
+}
+
+fn observe(
+    claims: &[u8],
+    count: usize,
+    seen: &mut [bool; 512],
+    digest: [u8; 32],
+    row: &Row,
+) -> bool {
+    let mut i: usize = 0;
+    while i < count
+        decreases count - i
+    {
+        let at = 96 * i;
+        let field_match = equal(&claims, Span { start: at, end: at + 32 }, &digest);
+        if field_match && row.kind != 0 {
+            return false;
+        }
+        if field_match && equal(&claims, Span { start: at + 32, end: at + 64 }, &row.key) {
+            let requested = hash_at(&claims, at + 64);
+            if requested != any_value() && requested != row.value {
+                return false;
+            }
+            seen[i] = true;
+        }
+        i += 1;
+    }
+    true
+}
+
+pub fn verify(
+    wire: &[u8],
+    used: usize,
+    schema: [u8; 32],
+    root: [u8; 32],
+    claims: &[u8],
+    count: usize,
+) -> bool {
+    if used > 33554432
+        || count > 512
+        || count > claims.len() / 96
+        || !valid(schema)
+        || !valid(root) {
+        return false;
+    }
+    let name = b"iroha.sumeragi.world-state-snapshot.v1";
+    let frame_id = sha256::schema_hash(&name);
+    let view = match frame::open_frame(&wire, used, &frame_id, 8) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if view.layout != Layout::Compact {
+        return false;
+    }
+    let mut snap = Reader { at: view.start, end: used, ok: true };
+    let schema_span = field(&wire, &mut snap);
+    let seq = field(&wire, &mut snap);
+    if !done(&snap) || !equal(&wire, schema_span, &schema) {
+        return false;
+    }
+    let n = match payload::read_count(&wire, seq.start, seq.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if n.value > 262144 || n.value > (seq.end - n.next) as u64 {
+        return false;
+    }
+    let domain = b"iroha 2026-09-30 world-state lthash16 element v1";
+    let template = blake3::start_derive(&domain);
+    let mut lanes = [0u16; 1024];
+    let mut entries = Reader { at: n.next, end: seq.end, ok: true };
+    let mut seen = [false; 512];
+    let mut prior = Row {
+        name: Span { start: 0, end: 0 },
+        kind: 0,
+        key: [0u8; 32],
+        value: [0u8; 32],
+    };
+    let mut i: u64 = 0;
+    while i < n.value
+        decreases n.value - i
+    {
+        let s = field(&wire, &mut entries);
+        let row = match decode_row(&wire, s) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        if i > 0 && !ordered(&wire, &prior, &row) {
+            return false;
+        }
+        let digest = match path(&wire, row.name, row.kind) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        add(&mut lanes, &template, digest, &row);
+        // A cell with the same name cannot serve as an empty table.
+        let lookup_path = if row.kind == 0 {
+            digest
+        } else {
+            match path(&wire, row.name, 0) {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            }
+        };
+        let ok = observe(&claims, count, &mut seen, lookup_path, &row);
+        if !ok {
+            return false;
+        }
+        prior = row;
+        i += 1;
+    }
+    if !done(&entries) || world_root(schema, n.value, &lanes) != root {
+        return false;
+    }
+    let mut j: usize = 0;
+    while j < count
+        decreases count - j
+    {
+        let at = 96 * j;
+        if !valid(hash_at(&claims, at)) || !valid(hash_at(&claims, at + 32)) {
+            return false;
+        }
+        let expected = hash_at(&claims, at + 64);
+        if (!seen[j] && expected != [0u8; 32]) || (seen[j] && expected == [0u8; 32]) {
+            return false;
+        }
+        j += 1;
+    }
+    true
+}
+
+#[test]
+fn checked_claim_inputs() {
+    let mut slots = [0u8; 96];
+    let field = b"world.assets";
+    let malformed = b"world..assets";
+    let bogus = [0u8; 32];
+    let good = [17u8; 32];
+    let wrong = claim(&mut slots, 0, &field, bogus, None);
+    let reserved = claim(&mut slots, 0, &field, good, Some(any_value()));
+    let outside = present(&mut slots, 1, &field, good);
+    let invalid = claim(&mut slots, 0, &malformed, good, None);
+    let none = value_hash(&field, field.len(), 0);
+    assert !wrong && !reserved && !outside && !invalid && none == None && slots == [0u8; 96];
+}
+
+#[test]
+fn present_rows_reject_a_false_absence_or_an_incorrect_value() {
+    let name = b"world.assets";
+    let s = Span { start: 0, end: name.len() };
+    let digest = match path(&name, s, 0) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let key = [17u8; 32];
+    let row = Row { name: s, kind: 0, key: key, value: [33u8; 32] };
+    let mut claims = [0u8; 96];
+    let mut seen = [false; 512];
+    let absent = claim(&mut claims, 0, &name, key, None);
+    let refused_absence = observe(&claims, 1, &mut seen, digest, &row);
+    let incorrect = claim(&mut claims, 0, &name, key, Some([35u8; 32]));
+    let refused_value = observe(&claims, 1, &mut seen, digest, &row);
+    assert absent && incorrect && !refused_absence && !refused_value && !seen[0];
+}
+
+#[test]
+fn typed_rows_require_canonical_order_and_consistent_field_kind() {
+    let names = b"world.aworld.b";
+    let a = Span { start: 0, end: 7 };
+    let b = Span { start: 7, end: 14 };
+    let table = Row { name: a, kind: 0, key: [17u8; 32], value: [31u8; 32] };
+    let mut later = table;
+    later.key = [19u8; 32];
+    let mut cell = later;
+    cell.kind = 1;
+    cell.key = [0u8; 32];
+    let mut next = cell;
+    next.name = b;
+    let ascending = ordered(&names, &table, &later);
+    let descending = ordered(&names, &later, &table);
+    let equal = ordered(&names, &later, &later);
+    let mixed = ordered(&names, &later, &cell);
+    let dup_cell = ordered(&names, &cell, &cell);
+    let cross = ordered(&names, &cell, &next);
+    assert ascending && !descending && !equal && !mixed && !dup_cell && cross;
+}
+
+// Generated by the small canonical Rust reference in conformance/world_reference.rs.
+fn rust_fixture() -> [u8; 223] {
+    b"\x4e\x52\x54\x30\x00\x00\x99\x0f\xf3\x28\x16\x38\x4f\xc0\x8c\x3b\xb8\x42\x8b\xd4\x4b\xe6\x00\xb7\x00\x00\x00\x00\x00\x00\x00\x17\xd5\x38\xf3\x3f\xff\x8f\x89\x02\x20\x66\xdf\x08\x6e\xb0\x37\x01\x02\xcb\x99\x23\xbc\x04\xd6\x9a\x9b\x1c\x3f\x5d\xd4\x88\x00\x23\xb8\x91\x6f\x73\xc8\xe9\x07\xda\x3d\x94\x01\x02\x00\x00\x00\x00\x00\x00\x00\x57\x0d\x0c\x77\x6f\x72\x6c\x64\x2e\x61\x73\x73\x65\x74\x73\x04\x00\x00\x00\x00\x22\x01\x20\xe3\xd2\xde\x1a\x90\xce\x11\xb1\x94\x51\x9a\x80\x07\x6c\xea\xa3\x40\xba\xb9\x32\xbb\x2d\x49\xfd\x5e\x1f\x06\xf9\x49\x05\x14\x1b\x20\x0b\x51\x09\x69\x04\x99\x1f\xd3\x26\x6f\xda\x1a\x7d\xf3\xea\x77\x57\xce\xea\x06\x9f\x81\xe2\xa1\x18\x95\x30\x3e\x48\x7f\xae\x9f\x33\x0a\x09\x77\x6f\x72\x6c\x64\x2e\x74\x69\x70\x04\x01\x00\x00\x00\x01\x00\x20\x88\x03\xbb\xe3\x19\x90\xb3\xfb\xad\x50\xcd\x4f\x41\xb6\x15\x32\x8f\xf5\xc1\x91\x10\x65\x42\x5e\x59\x8f\xf9\xe3\xba\x4e\x65\x49"
+}
+
+#[test]
+fn rust_snapshot_authenticates_table_presence_value_and_absence() {
+    let wire = rust_fixture();
+    let schema = b"\x66\xdf\x08\x6e\xb0\x37\x01\x02\xcb\x99\x23\xbc\x04\xd6\x9a\x9b\x1c\x3f\x5d\xd4\x88\x00\x23\xb8\x91\x6f\x73\xc8\xe9\x07\xda\x3d";
+    let root = b"\xae\xf4\x31\x74\x8d\x9a\x80\x6f\x6d\x2e\x22\xd8\x8c\x5e\x9b\x86\x71\xe8\xf0\x2c\x4a\x3f\x29\x30\x2c\xe9\xf1\x8b\xf8\x08\x94\x77";
+    let key = b"\xe3\xd2\xde\x1a\x90\xce\x11\xb1\x94\x51\x9a\x80\x07\x6c\xea\xa3\x40\xba\xb9\x32\xbb\x2d\x49\xfd\x5e\x1f\x06\xf9\x49\x05\x14\x1b";
+    let value = b"\x0b\x51\x09\x69\x04\x99\x1f\xd3\x26\x6f\xda\x1a\x7d\xf3\xea\x77\x57\xce\xea\x06\x9f\x81\xe2\xa1\x18\x95\x30\x3e\x48\x7f\xae\x9f";
+    let missing = b"\xcc\x38\x31\xe8\xff\x00\x76\xea\x5b\x7e\x48\xbd\x0a\xe2\x9e\x6d\x66\x54\x5e\x00\x8b\xba\x1e\xb2\x43\x06\x8c\x93\x88\x18\xd2\xdb";
+    let field = b"world.assets";
+    let mut claims = [0u8; 288];
+    let exact = claim(&mut claims, 0, &field, key, Some(value));
+    let member = present(&mut claims, 1, &field, key);
+    let absent = claim(&mut claims, 2, &field, missing, None);
+    let ok = verify(&wire, wire.len(), schema, root, &claims, 3);
+    assert exact && member && absent && ok;
+}
+#[test]
+fn authenticated_cell_cannot_supply_absence_in_an_unrelated_table_kind() {
+    let wire = rust_fixture();
+    let schema = b"\x66\xdf\x08\x6e\xb0\x37\x01\x02\xcb\x99\x23\xbc\x04\xd6\x9a\x9b\x1c\x3f\x5d\xd4\x88\x00\x23\xb8\x91\x6f\x73\xc8\xe9\x07\xda\x3d";
+    let root = b"\xae\xf4\x31\x74\x8d\x9a\x80\x6f\x6d\x2e\x22\xd8\x8c\x5e\x9b\x86\x71\xe8\xf0\x2c\x4a\x3f\x29\x30\x2c\xe9\xf1\x8b\xf8\x08\x94\x77";
+    let key = b"\xe3\xd2\xde\x1a\x90\xce\x11\xb1\x94\x51\x9a\x80\x07\x6c\xea\xa3\x40\xba\xb9\x32\xbb\x2d\x49\xfd\x5e\x1f\x06\xf9\x49\x05\x14\x1b";
+    let cell = b"world.tip";
+    let mut claims = [0u8; 96];
+    let added = claim(&mut claims, 0, &cell, key, None);
+    let verified = verify(&wire, wire.len(), schema, root, &claims, 1);
+    let foreign = verify(&wire, wire.len(), schema, key, &claims, 0);
+    let truncated = verify(&wire, wire.len() - 1, schema, root, &claims, 0);
+    assert added && !verified && !foreign && !truncated;
+}
