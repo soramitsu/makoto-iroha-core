@@ -211,39 +211,32 @@ fn quantity_hash(q: Quantity) -> Option<[u8; 32]> {
     world_snapshot::value_hash(&bytes, 0, last)
 }
 
-pub fn holding_claims(
-    claims: &mut [u8],
-    index: usize,
-    id: [u8; 16],
-    key: [u8; 32],
-    balance: Option<Quantity>,
-) -> bool {
-    let slots = claims.len() / 96;
-    if !transfer_input::valid_definition(id)
-        || index >= 511
-        || index >= slots
-        || slots - index < 2 {
-        return false;
+fn global_asset_id(id: [u8; 16], key: [u8; 32]) -> Option<[u8; 118]> {
+    if !transfer_input::valid_definition(id) {
+        return None;
     }
     // Build the global AssetId from the same bare AccountId used by world.accounts.
     let mut holder = [0u8; 118];
     holder[0] = 79;
     let account_end = peer_id::write_ed25519(&mut holder, 5, &key);
     if account_end != Some(80usize) {
-        return false;
+        return None;
     }
-    let account = match world_snapshot::value_hash(&holder, 1, 80) {
-        Some(v) => v,
-        None => {
-            return false;
-        }
-    };
     holder[80] = 32;
     let id_end = payload::write_array(&mut holder, 81, Layout::Compact, &id);
     if id_end != Some(113usize) {
-        return false;
+        return None;
     }
     holder[113] = 4;
+    Some(holder)
+}
+
+fn write_balance(
+    claims: &mut [u8],
+    index: usize,
+    holder: &[u8; 118],
+    balance: Option<Quantity>,
+) -> bool {
     let asset = match world_snapshot::value_hash(&holder, 0, holder.len()) {
         Some(v) => v,
         None => {
@@ -259,15 +252,59 @@ pub fn holding_claims(
         },
         None => None,
     };
-    let accounts = b"world.accounts";
     let assets = b"world.assets";
-    let mut pair = [0u8; 192];
-    let present = world_snapshot::present(&mut pair, 0, &accounts, account);
-    if !present {
+    let placed = world_snapshot::claim(&mut claims, index, &assets, asset, value);
+    placed
+}
+
+pub fn balance_claim(
+    claims: &mut [u8],
+    index: usize,
+    id: [u8; 16],
+    key: [u8; 32],
+    balance: Option<Quantity>,
+) -> bool {
+    if index >= 512 || index >= claims.len() / 96 {
         return false;
     }
-    let holding = world_snapshot::claim(&mut pair, 1, &assets, asset, value);
-    if !holding {
+    let holder = match global_asset_id(id, key) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let placed = write_balance(&mut claims, index, &holder, balance);
+    placed
+}
+
+pub fn holding_claims(
+    claims: &mut [u8],
+    index: usize,
+    id: [u8; 16],
+    key: [u8; 32],
+    balance: Option<Quantity>,
+) -> bool {
+    let slots = claims.len() / 96;
+    if index >= 511 || index >= slots || slots - index < 2 {
+        return false;
+    }
+    let holder = match global_asset_id(id, key) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let account = match world_snapshot::value_hash(&holder, 1, 80) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let accounts = b"world.accounts";
+    let mut pair = [0u8; 192];
+    let present = world_snapshot::present(&mut pair, 0, &accounts, account);
+    let holding = write_balance(&mut pair, 1, &holder, balance);
+    if !present || !holding {
         return false;
     }
     let mut i: usize = 0;
@@ -713,4 +750,28 @@ fn holding_claim_pair_requires_two_available_slots() {
     let mut excessive = [17u8; 49248];
     let last = holding_claims(&mut excessive, 511, uuid, [17u8; 32], None);
     assert !missing_second && one == [41u8; 96] && !last && excessive[49056] == 17;
+}
+
+#[test]
+fn single_balance_claim_matches_the_ordinary_pair() {
+    let mut id = [17u8; 16];
+    id[6] = 64;
+    id[8] = 128;
+    let key = [3u8; 32];
+    let value = Some(quantity::from_u64(10));
+    let mut pair = [0u8; 192];
+    let mut one = [0u8; 96];
+    let both = holding_claims(&mut pair, 0, id, key, value);
+    let only = balance_claim(&mut one, 0, id, key, value);
+    let mut i: usize = 0;
+    while i < 96
+        decreases 96 - i
+    {
+        assert one[i] == pair[96 + i];
+        i += 1;
+    }
+    let previous = one;
+    let past = balance_claim(&mut one, 1, id, key, None);
+    let invalid = balance_claim(&mut one, 0, [0u8; 16], key, None);
+    assert both && only && !past && !invalid && previous == one;
 }

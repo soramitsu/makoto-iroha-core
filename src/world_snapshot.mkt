@@ -127,7 +127,7 @@ fn path(data: &[u8], s: Span, kind: u8) -> Option<[u8; 32]> {
 }
 
 fn set(claims: &mut [u8], index: usize, field: &[u8], key: [u8; 32], expect: [u8; 32]) -> bool {
-    if index >= 512 || index >= claims.len() / 96 || !valid(key) {
+    if index >= 512 || index >= claims.len() / 96 {
         return false;
     }
     let digest = match path(&field, Span { start: 0, end: field.len() }, 0) {
@@ -155,6 +155,9 @@ pub fn claim(
     key: [u8; 32],
     value: Option<[u8; 32]>,
 ) -> bool {
+    if !valid(key) {
+        return false;
+    }
     let expect = match value {
         Some(v) => {
             if !valid(v) {
@@ -168,7 +171,19 @@ pub fn claim(
     ok
 }
 pub fn present(claims: &mut [u8], index: usize, field: &[u8], key: [u8; 32]) -> bool {
+    if !valid(key) {
+        return false;
+    }
     let ok = set(&mut claims, index, &field, key, any_value());
+    ok
+}
+
+pub fn cell(claims: &mut [u8], index: usize, field: &[u8], value: [u8; 32]) -> bool {
+    if !valid(value) {
+        return false;
+    }
+    // Zero cannot be a table key. A cell must always have one exact value.
+    let ok = set(&mut claims, index, &field, [0u8; 32], value);
     ok
 }
 
@@ -349,7 +364,9 @@ fn observe(
     {
         let at = 96 * i;
         let field_match = equal(&claims, Span { start: at, end: at + 32 }, &digest);
-        if field_match && row.kind != 0 {
+        let selected_key = hash_at(&claims, at + 32);
+        let is_cell = selected_key == [0u8; 32];
+        if field_match && is_cell != (row.kind == 1) {
             return false;
         }
         if field_match && equal(&claims, Span { start: at + 32, end: at + 64 }, &row.key) {
@@ -437,7 +454,7 @@ pub fn verify(
             }
         };
         add(&mut lanes, &template, digest, &row);
-        // A cell with the same name cannot serve as an empty table.
+        // Compare names in a common domain, then require the claim and row kinds to match.
         let lookup_path = if row.kind == 0 {
             digest
         } else {
@@ -463,10 +480,13 @@ pub fn verify(
         decreases count - j
     {
         let at = 96 * j;
-        if !valid(hash_at(&claims, at)) || !valid(hash_at(&claims, at + 32)) {
+        let key = hash_at(&claims, at + 32);
+        let expected = hash_at(&claims, at + 64);
+        if !valid(hash_at(&claims, at))
+            || (key == [0u8; 32] && !valid(expected))
+            || (key != [0u8; 32] && !valid(key)) {
             return false;
         }
-        let expected = hash_at(&claims, at + 64);
         if (!seen[j] && expected != [0u8; 32]) || (seen[j] && expected == [0u8; 32]) {
             return false;
         }
@@ -568,4 +588,23 @@ fn authenticated_cell_cannot_supply_absence_in_an_unrelated_table_kind() {
     let foreign = verify(&wire, wire.len(), schema, key, &claims, 0);
     let truncated = verify(&wire, wire.len() - 1, schema, root, &claims, 0);
     assert added && !verified && !foreign && !truncated;
+}
+
+#[test]
+fn rust_cell_requires_its_original_value() {
+    let wire = rust_fixture();
+    let schema = hash_at(&wire, 41);
+    let expected_root = b"\xae\xf4\x31\x74\x8d\x9a\x80\x6f\x6d\x2e\x22\xd8\x8c\x5e\x9b\x86\x71\xe8\xf0\x2c\x4a\x3f\x29\x30\x2c\xe9\xf1\x8b\xf8\x08\x94\x77";
+    let label = b"world.tip";
+    let table = b"world.assets";
+    let value = hash_at(&wire, wire.len() - 32);
+    let mut claims = [0u8; 96];
+    let good = cell(&mut claims, 0, &label, value);
+    let matched = verify(&wire, wire.len(), schema, expected_root, &claims, 1);
+    let different = cell(&mut claims, 0, &label, schema);
+    let wrong = verify(&wire, wire.len(), schema, expected_root, &claims, 1);
+    let mixed = cell(&mut claims, 0, &table, value);
+    let table_refused = verify(&wire, wire.len(), schema, expected_root, &claims, 1);
+    let invalid = cell(&mut claims, 0, &label, any_value());
+    assert good && matched && different && !wrong && mixed && !table_refused && !invalid;
 }

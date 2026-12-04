@@ -41,6 +41,14 @@ network prefix and selected accounts. A neutral binding admits its named subject
 An unbound participant meets the issuer rule only when bindings are optional.
 Bindings requiring alias, domain or data space evidence stop the projection.
 
+`world_snapshot::cell` verifies the one exact value of a named singleton cell.
+The [root fee policy module](src/root_fee_policy.spec.mkt) extracts the ordinary
+transfer fee currency and four exact rates from the compact `Parameters` original.
+It stages the full original’s hash under `world.parameters`. Verify this claim
+against the predecessor World before using the schedule for a block. The Rust
+comparison fixture includes another custom parameter so its mutation also
+invalidates the cell proof.
+
 ## Use with Kamotsu
 
 This [Makoto](https://github.com/soramitsu/makoto) source library uses the package name `iroha_core`. With a matching Kamotsu toolchain on your path, run these commands from a directory for sibling checkouts.

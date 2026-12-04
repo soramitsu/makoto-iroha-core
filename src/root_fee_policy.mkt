@@ -1,0 +1,323 @@
+use quantity::Quantity;
+use payload::Span;
+use payload::Layout;
+use compact_record::Reader;
+
+fn same(data: &[u8], a: Span, other: &[u8], b: Span) -> bool {
+    if a.start > a.end
+        || b.start > b.end
+        || a.end > data.len()
+        || b.end > other.len()
+        || a.end - a.start != b.end - b.start {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < a.end - a.start
+        decreases a.end - a.start - i
+    {
+        if data[a.start + i] != other[b.start + i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn consume(data: &[u8], r: &mut Reader, expected: &[u8]) -> bool {
+    if !r.ok || expected.len() > r.end - r.at {
+        r.ok = false;
+        return false;
+    }
+    let end = r.at + expected.len();
+    if !same(
+        &data,
+        Span { start: r.at, end: end },
+        &expected,
+        Span { start: 0, end: expected.len() },
+    ) {
+        r.ok = false;
+        return false;
+    }
+    r.at = end;
+    true
+}
+
+// All selected monetary quantities and account/asset literals use plain JSON
+// strings. The committed Rust type excludes escapes and control characters here.
+fn quoted(data: &[u8], r: &mut Reader) -> Option<Span> {
+    if !r.ok || r.at >= r.end || data[r.at] != 34 {
+        return None;
+    }
+    let from = r.at + 1;
+    let mut at = from;
+    while at < r.end && data[at] != 34
+        decreases r.end - at
+    {
+        if data[at] < 32 || data[at] == 92 {
+            return None;
+        }
+        at += 1;
+    }
+    if at == from || at >= r.end {
+        return None;
+    }
+    r.at = at + 1;
+    Some(Span { start: from, end: at })
+}
+
+fn decimal(data: &[u8], r: &mut Reader, key: &[u8]) -> Option<Quantity> {
+    let named = consume(&data, &mut r, &key);
+    if !named {
+        return None;
+    }
+    let raw = quoted(&data, &mut r);
+    let s = match raw {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    quantity::parse_decimal(&data, s.start, s.end)
+}
+
+fn policy(data: &[u8], text: Span) -> Option<Schedule> {
+    let mut r = compact_record::reader(&data, text);
+    let a = b"{\"base_fee\":";
+    let b = b",\"fee_asset_id\":";
+    let c = b",\"fee_sink_account_id\":";
+    let d = b",\"per_byte_fee\":";
+    let e = b",\"per_gas_unit_fee\":";
+    let f = b",\"per_instruction_fee\":";
+    let g = b",\"sponsor_vault_custody_account_id\":";
+    let h = b",\"successful_claim_fee_exempt_authorities\":[";
+    let end = b"]}";
+    let v = decimal(&data, &mut r, &a);
+    let base = match v {
+        Some(q) => q,
+        None => {
+            return None;
+        }
+    };
+    let named = consume(&data, &mut r, &b);
+    let value = quoted(&data, &mut r);
+    let encoded = match value {
+        Some(s) => s,
+        None => {
+            return None;
+        }
+    };
+    let asset = match asset_literal::definition(&data, encoded) {
+        Some(id) => id,
+        None => {
+            return None;
+        }
+    };
+    let sink = consume(&data, &mut r, &c);
+    let account = quoted(&data, &mut r);
+    if !named || !sink || account == None {
+        return None;
+    }
+    let v1 = decimal(&data, &mut r, &d);
+    let v2 = decimal(&data, &mut r, &e);
+    let v3 = decimal(&data, &mut r, &f);
+    let per_byte = match v1 {
+        Some(q) => q,
+        None => {
+            return None;
+        }
+    };
+    let per_gas = match v2 {
+        Some(q) => q,
+        None => {
+            return None;
+        }
+    };
+    let per_instruction = match v3 {
+        Some(q) => q,
+        None => {
+            return None;
+        }
+    };
+    let custody = consume(&data, &mut r, &g);
+    let account2 = quoted(&data, &mut r);
+    let exemptions = consume(&data, &mut r, &h);
+    if !custody || account2 == None || !exemptions {
+        return None;
+    }
+    // Successful-claim exemptions never apply to an ordinary asset transfer.
+    if r.at < r.end && data[r.at] == 34 {
+        let first = quoted(&data, &mut r);
+        if first == None {
+            return None;
+        }
+        while r.at < r.end && data[r.at] == 44
+            decreases r.end - r.at
+        {
+            r.at += 1;
+            let next = quoted(&data, &mut r);
+            if next == None {
+                return None;
+            }
+        }
+    }
+    let done = consume(&data, &mut r, &end);
+    if !done || !compact_record::done(&r) {
+        return None;
+    }
+    Some(Schedule {
+        asset: asset,
+        base: base,
+        per_byte: per_byte,
+        per_gas: per_gas,
+        per_instruction: per_instruction,
+    })
+}
+
+fn text_value(data: &[u8], field: Span) -> Option<Span> {
+    let nested = match payload::read_field(&data, field.start, field.end, Layout::Compact) {
+        Some(s) => s,
+        None => {
+            return None;
+        }
+    };
+    let value = match payload::read_string(&data, nested.start, nested.end, Layout::Compact) {
+        Some(s) => s,
+        None => {
+            return None;
+        }
+    };
+    if nested.end != field.end || value.end != nested.end { None } else { Some(value) }
+}
+
+pub fn claim(parameters: &[u8], used: usize, claims: &mut [u8], index: usize) -> Option<Schedule> {
+    let mut r = compact_record::reader(&parameters, Span { start: 0, end: used });
+    let mut i: usize = 0;
+    while i < 5
+        decreases 5 - i
+    {
+        let f = compact_record::field(&parameters, &mut r);
+        i += 1;
+    }
+    let custom = compact_record::field(&parameters, &mut r);
+    if !compact_record::done(&r) {
+        return None;
+    }
+    let mut map = match collections::open_map(
+        &parameters,
+        custom.start,
+        custom.end,
+        Layout::Compact,
+    ) {
+        Some(m) => m,
+        None => {
+            return None;
+        }
+    };
+    let mut found: Option<Schedule> = None;
+    let name = b"root_fees_v1";
+    while map.left > 0
+        decreases map.left
+    {
+        let next = collections::next_entry(&parameters, &mut map);
+        let entry = match next {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let key = match text_value(&parameters, entry.key) {
+            Some(s) => s,
+            None => {
+                return None;
+            }
+        };
+        let mut row = compact_record::reader(&parameters, entry.value);
+        let id = compact_record::field(&parameters, &mut row);
+        let json = compact_record::field(&parameters, &mut row);
+        if !compact_record::done(&row) || !same(&parameters, entry.key, &parameters, id) {
+            return None;
+        }
+        if same(&parameters, key, &name, Span { start: 0, end: name.len() }) {
+            if found != None {
+                return None;
+            }
+            let raw = match text_value(&parameters, json) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            found = policy(&parameters, raw);
+            if found == None {
+                return None;
+            }
+        }
+    }
+    if found == None {
+        return None;
+    }
+    let field = b"world.parameters";
+    let digest = match world_snapshot::value_hash(&parameters, 0, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let staged = world_snapshot::cell(&mut claims, index, &field, digest);
+    if staged { found } else { None }
+}
+
+// Reproduce with conformance/fee_policy_reference.rs.
+#[test]
+fn predecessor_parameters_authenticate_the_four_rates_and_currency() {
+    let mut bare = b"\x76\x08\xe8\x03\x00\x00\x00\x00\x00\x00\x08\xe8\x03\x00\x00\x00\x00\x00\x00\x08\x60\xea\x00\x00\x00\x00\x00\x00\x08\x01\x00\x00\x00\x00\x00\x00\x00\x08\x08\x00\x00\x00\x00\x00\x00\x00\x08\x00\x00\x00\x00\x00\x00\x00\x00\x0d\x01\x00\x00\x00\x00\x00\x00\x00\x04\x02\x00\x00\x00\x08\x88\x13\x00\x00\x00\x00\x00\x00\x08\xa0\x0f\x00\x00\x00\x00\x00\x00\x08\xe8\x03\x00\x00\x00\x00\x00\x00\x04\x00\x00\x00\x01\x08\x10\x0e\x00\x00\x00\x00\x00\x00\x08\x80\x00\x00\x00\x00\x00\x00\x00\xcc\x01\x08\x00\x02\x00\x00\x00\x00\x00\x00\x04\x00\x02\x00\x00\x2f\x04\x00\x00\x01\x00\x08\x00\x00\x10\x00\x00\x00\x00\x00\x08\x00\x00\x00\x04\x00\x00\x00\x00\x08\x00\x00\x00\x10\x00\x00\x00\x00\x04\x00\x01\x00\x00\x04\x00\x10\x00\x00\x04\x00\x02\x00\x00\x8c\x01\x2a\x04\x01\x00\x00\x00\x04\x10\x00\x00\x00\x04\x10\x00\x00\x00\x08\xf0\x17\x02\x00\x00\x00\x00\x00\x08\x2f\x27\x04\x00\x00\x00\x00\x00\x08\x2f\x27\x04\x00\x00\x00\x00\x00\x2a\x04\x8b\x0e\x00\x00\x04\xf0\xe4\x00\x00\x04\xf0\xe4\x00\x00\x08\x90\x6f\x67\x1e\x00\x00\x00\x00\x08\x2f\x27\x04\x00\x00\x00\x00\x00\x08\x05\xbf\x52\x3c\x00\x00\x00\x00\x04\x40\x00\x00\x00\x30\x04\x40\x00\x00\x00\x2a\x04\x01\x00\x00\x00\x04\x01\x00\x00\x00\x04\x01\x00\x00\x00\x08\x31\xed\x01\x00\x00\x00\x00\x00\x08\xc9\xda\x03\x00\x00\x00\x00\x00\x08\xc9\xda\x03\x00\x00\x00\x00\x00\x3d\x08\x10\x00\x00\x00\x00\x00\x00\x00\x08\xa0\x86\x01\x00\x00\x00\x00\x00\x08\x00\x00\x40\x00\x00\x00\x00\x00\x08\x00\x00\xa0\x00\x00\x00\x00\x00\x08\x00\x00\xa0\x00\x00\x00\x00\x00\x02\x08\x00\x08\x00\x5c\x26\x05\x00\x00\x00\x00\x01\x00\x01\x00\x26\x08\xc0\x3b\x47\x03\x00\x00\x00\x00\x08\x00\x00\x10\x00\x00\x00\x00\x00\x01\x03\x08\x00\x10\x00\x00\x00\x00\x00\x00\x08\x00\x00\x80\x00\x00\x00\x00\x00\x26\x08\xc0\x3b\x47\x03\x00\x00\x00\x00\x08\x00\x00\x10\x00\x00\x00\x00\x00\x01\x03\x08\x00\x10\x00\x00\x00\x00\x00\x00\x08\x00\x00\x80\x00\x00\x00\x00\x00\xeb\x03\x02\x00\x00\x00\x00\x00\x00\x00\x04\x03\x02\x61\x61\x0d\x04\x03\x02\x61\x61\x07\x06\x05\x22\x78\x79\x7a\x22\x0e\x0d\x0c\x72\x6f\x6f\x74\x5f\x66\x65\x65\x73\x5f\x76\x31\xbf\x03\x0e\x0d\x0c\x72\x6f\x6f\x74\x5f\x66\x65\x65\x73\x5f\x76\x31\xae\x03\xac\x03\xaa\x03\x7b\x22\x62\x61\x73\x65\x5f\x66\x65\x65\x22\x3a\x22\x31\x22\x2c\x22\x66\x65\x65\x5f\x61\x73\x73\x65\x74\x5f\x69\x64\x22\x3a\x22\x36\x54\x45\x41\x4a\x71\x62\x62\x38\x6f\x45\x50\x6d\x4c\x6e\x63\x6f\x4e\x69\x4d\x52\x62\x4c\x45\x4b\x36\x74\x77\x22\x2c\x22\x66\x65\x65\x5f\x73\x69\x6e\x6b\x5f\x61\x63\x63\x6f\x75\x6e\x74\x5f\x69\x64\x22\x3a\x22\x73\x6f\x72\x61\x75\xef\xbe\x9b\x31\x50\x61\x51\xef\xbd\xbd\x47\x68\x31\xef\xbd\xb4\x36\x70\x41\xef\xbe\x9c\x6e\x71\xef\xbd\xb8\x66\x4a\x75\xef\xbd\xbf\x4d\xef\xbe\x91\x56\x71\xef\xbe\x8f\x76\x51\xef\xbe\x90\xef\xbe\x9a\xef\xbd\xbc\xef\xbd\xbe\xef\xbe\x8b\x61\xef\xbe\x88\xef\xbd\xb3\xef\xbe\x8a\x63\x31\xef\xbd\xba\xef\xbe\x8a\x31\x47\x47\x4d\x32\x44\x22\x2c\x22\x70\x65\x72\x5f\x62\x79\x74\x65\x5f\x66\x65\x65\x22\x3a\x22\x30\x2e\x31\x22\x2c\x22\x70\x65\x72\x5f\x67\x61\x73\x5f\x75\x6e\x69\x74\x5f\x66\x65\x65\x22\x3a\x22\x30\x2e\x30\x30\x30\x30\x35\x22\x2c\x22\x70\x65\x72\x5f\x69\x6e\x73\x74\x72\x75\x63\x74\x69\x6f\x6e\x5f\x66\x65\x65\x22\x3a\x22\x30\x2e\x30\x30\x31\x22\x2c\x22\x73\x70\x6f\x6e\x73\x6f\x72\x5f\x76\x61\x75\x6c\x74\x5f\x63\x75\x73\x74\x6f\x64\x79\x5f\x61\x63\x63\x6f\x75\x6e\x74\x5f\x69\x64\x22\x3a\x22\x73\x6f\x72\x61\x75\xef\xbe\x9b\x31\x50\x61\x51\xef\xbd\xbd\x47\x68\x31\xef\xbd\xb4\x36\x70\x41\xef\xbe\x9c\x6e\x71\xef\xbd\xb8\x66\x4a\x75\xef\xbd\xbf\x4d\xef\xbe\x91\x56\x71\xef\xbe\x8f\x76\x51\xef\xbe\x90\xef\xbe\x9a\xef\xbd\xbc\xef\xbd\xbe\xef\xbe\x8b\x61\xef\xbe\x88\xef\xbd\xb3\xef\xbe\x8a\x63\x31\xef\xbd\xba\xef\xbe\x8a\x31\x47\x47\x4d\x32\x44\x22\x2c\x22\x73\x75\x63\x63\x65\x73\x73\x66\x75\x6c\x5f\x63\x6c\x61\x69\x6d\x5f\x66\x65\x65\x5f\x65\x78\x65\x6d\x70\x74\x5f\x61\x75\x74\x68\x6f\x72\x69\x74\x69\x65\x73\x22\x3a\x5b\x5d\x7d";
+    let world = b"\x4e\x52\x54\x30\x00\x00\x99\x0f\xf3\x28\x16\x38\x4f\xc0\x8c\x3b\xb8\x42\x8b\xd4\x4b\xe6\x00\x65\x00\x00\x00\x00\x00\x00\x00\x2e\x23\xe2\x21\xae\xdf\x41\x32\x02\x20\xb6\xda\x27\xbf\x6b\x14\x89\x26\x34\x04\x38\x1f\x80\x8f\x7c\xa7\xc3\xf0\x4c\x45\x9a\x81\x87\x1e\xb9\x21\xc1\x99\xd2\xa8\x5d\xe9\x43\x01\x00\x00\x00\x00\x00\x00\x00\x3a\x11\x10\x77\x6f\x72\x6c\x64\x2e\x70\x61\x72\x61\x6d\x65\x74\x65\x72\x73\x04\x01\x00\x00\x00\x01\x00\x20\xb0\x24\xc7\x2f\x37\x4a\xe4\xb2\xd8\x4d\x5a\x3a\x76\x2c\x2f\x2f\xd2\xc6\x9c\x82\x1d\x42\xe2\x4f\x6a\xdb\xbc\xcf\xdf\xcd\xb5\xbf";
+    let root = b"\xf5\xfc\x5a\x91\x84\xd0\xf5\xed\xbc\x12\xb6\x0c\x82\xa0\x2b\xdf\x0b\xe6\x99\x9f\x2d\x4d\x70\xf3\xc7\x55\x33\xbb\x7a\x86\x89\x85";
+    let schema = b"\xb6\xda\x27\xbf\x6b\x14\x89\x26\x34\x04\x38\x1f\x80\x8f\x7c\xa7\xc3\xf0\x4c\x45\x9a\x81\x87\x1e\xb9\x21\xc1\x99\xd2\xa8\x5d\xe9";
+    let id = b"\x87\x5a\x0d\xfb\x59\x98\x41\x67\x92\xb1\x6e\x30\x82\x95\x37\x2d";
+    let mut claims = [0u8; 96];
+    let r = claim(&bare, bare.len(), &mut claims, 0);
+    let loaded = match r {
+        Some(p) => p,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let one = quantity::from_u64(1);
+    assert loaded.asset == id && loaded.base == one;
+    let tenth = b"0.1";
+    let gas = b"0.00005";
+    let inst = b"0.001";
+    let ref_per_byte = quantity::parse_decimal(&tenth, 0, tenth.len());
+    assert Some(loaded.per_byte) == ref_per_byte;
+    let ref_per_gas = quantity::parse_decimal(&gas, 0, gas.len());
+    assert Some(loaded.per_gas) == ref_per_gas;
+    let ref_per_instruction = quantity::parse_decimal(&inst, 0, inst.len());
+    assert Some(loaded.per_instruction) == ref_per_instruction;
+    let ok = world_snapshot::verify(&world, world.len(), schema, root, &claims, 1);
+    // Change an unrelated custom parameter. The selected rates still parse
+    // identically but the complete original no longer matches its World cell.
+    bare[490] ^= 1;
+    let edited = claim(&bare, bare.len(), &mut claims, 0);
+    let wrong = world_snapshot::verify(&world, world.len(), schema, root, &claims, 1);
+    assert ok && edited == Some(loaded) && !wrong;
+}
+
+#[test]
+fn rejects_noncanonical_currency_and_malformed_policy() {
+    let good = b"6TEAJqbb8oEPmLncoNiMRbLEK6tw";
+    let mut changed = good;
+    changed[27] = 117;
+    let s = Span { start: 0, end: good.len() };
+    let id = b"\x87\x5a\x0d\xfb\x59\x98\x41\x67\x92\xb1\x6e\x30\x82\x95\x37\x2d";
+    let parsed = asset_literal::definition(&good, s);
+    let invalid = asset_literal::definition(&changed, s);
+    assert parsed == Some(id) && invalid == None;
+    let no_policy = b"{}";
+    let empty = policy(&no_policy, Span { start: 0, end: no_policy.len() });
+    assert empty == None;
+    let mut claims = [0u8; 96];
+    let outside = claim(&no_policy, no_policy.len() + 1, &mut claims, 0);
+    assert outside == None && claims == [0u8; 96];
+}

@@ -21,3 +21,13 @@ pub fn holding_claims(
     key: [u8; 32],
     balance: Option<Quantity>,
 ) -> bool;
+
+/// Require the exact global asset holding or its absence when another selected claim
+/// already verifies the same account's membership. Writes one 96-byte claim.
+pub fn balance_claim(
+    claims: &mut [u8],
+    index: usize,
+    id: [u8; 16],
+    key: [u8; 32],
+    balance: Option<Quantity>,
+) -> bool;
