@@ -3,3 +3,6 @@ use fee_receipt::Schedule;
 /// Extract the ordinary rates and fee currency from the exact compact Parameters
 /// original. The caller must verify the staged cell claim against its predecessor World.
 pub fn claim(parameters: &[u8], used: usize, claims: &mut [u8], index: usize) -> Option<Schedule>;
+
+/// Stage the authenticated Parameters row only when no FX corridor or validation-fee custody registry is installed.
+pub fn ordinary_custody(parameters: &[u8], used: usize, claims: &mut [u8], index: usize) -> bool;

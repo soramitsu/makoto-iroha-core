@@ -1,0 +1,77 @@
+fn byte() -> u8
+    uses io
+{
+    match read_byte() {
+        Some(v) => v,
+        None => {
+            assert false;
+            return 0;
+        }
+    }
+}
+fn copy(data: &mut [u8], n: usize)
+    uses io
+{
+    assert n <= data.len();
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        let v = byte();
+        data[i] = v;
+        i += 1;
+    }
+}
+fn segment(data: &mut [u8]) -> usize
+    uses io
+{
+    let mut n: usize = 0;
+    let mut i: usize = 0;
+    while i < 4
+        decreases 4 - i
+    {
+        let v = byte();
+        n |= (v as usize) << (8 * i) as u32;
+        i += 1;
+    }
+    copy(&mut data, n);
+    n
+}
+fn run(world: &mut [u8], params: &mut [u8], keys: &mut [u8]) -> bool
+    uses io
+{
+    let expect = byte() == 1;
+    let mut root = [0u8; 32];
+    copy(&mut root, 32);
+    let n = segment(&mut world);
+    let p = segment(&mut params);
+    let k = segment(&mut keys);
+    supply_custody::verify(&world, n, root, &params, p, &keys, k) == expect
+}
+fn main() -> u8
+    uses io
+{
+    let mut i: usize = 0;
+    while i < 256
+        decreases 256 - i
+    {
+        let tag = byte();
+        if tag == 0 {
+            print_uint(i as u64);
+            println();
+            return 0;
+        }
+        let passed = run(
+            &mut scratch_bytes(1048576),
+            &mut scratch_bytes(65536),
+            &mut scratch_bytes(1048576),
+        );
+        if !passed {
+            print_uint(i as u64);
+            println();
+            return 1;
+        }
+        i += 1;
+    }
+    2
+}

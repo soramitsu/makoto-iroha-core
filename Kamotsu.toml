@@ -7,7 +7,7 @@ edition = "2027"
 makoto = "0.1.0"
 
 [library]
-modules = ["asset_balance", "asset_rows", "issuer_policy", "kura", "root_fee_policy", "fee_supply", "world_snapshot"]
+modules = ["asset_balance", "asset_rows", "issuer_policy", "kura", "root_fee_policy", "fee_supply", "world_snapshot", "supply_custody"]
 
 [dependencies]
 iroha_primitives = { path = "../iroha_primitives" }

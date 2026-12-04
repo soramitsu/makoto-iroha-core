@@ -30,9 +30,13 @@ fees, events and complete State publication belong to the surrounding executor.
 
 The `fee_supply` module reads the opening total from an original transparent Global fee asset definition. Its World claim deducts cumulative direct burns, encodes the resulting canonical Quantity and includes all stored metadata in the value hash. As in the Rust World verifier, the stored alias field is empty. The live query projects the active alias from a separate binding table. [Supply conformance](conformance/fee_supply/README.md) checks the original and closing query bytes and the certified World value.
 
+## Ordinary mint and burn custody
+
+`supply_custody::verify` proves the predecessor World has no registered custody obligations for the ordinary public supply path. It authenticates the complete smart-contract key vector, the exact Parameters row, the native AMX cell and the cardinality of the protocol custody tables. Mint and burn callers separately verify the asset, authority and account. [Rust comparison and supported profile](conformance/supply_custody/README.md)
+
 ## Certified opening balances
 
-`world_snapshot::verify` authenticates a complete compact `WorldStateSnapshotV1` against a caller-pinned baseline schema and a certified post-execution World root. It checks the ordered field identities, native path hashes, every BLAKE3 derive-key element and the summed 1,024 LtHash lanes. Callers specify up to 512 exact value, membership, or absence claims across the selected tables. A World snapshot contains all ledger row hashes and requires the same access controls as a complete ledger read.
+`world_snapshot::verify` authenticates a complete compact `WorldStateSnapshotV1` against a caller-pinned baseline schema and a certified post-execution World root. It checks the ordered field identities, native path hashes, every BLAKE3 derive-key element and the summed 1,024 LtHash lanes. Callers specify up to 512 exact value, membership, absence or table cardinality claims. A World snapshot contains all ledger row hashes and requires the same access controls as a complete ledger read.
 
 `asset_rows` builds those claims for Ed25519 accounts, global asset quantities and the selected native asset definition. See the [World verifier](src/world_snapshot.spec.mkt) and [asset claims](src/asset_rows.spec.mkt) for the public interfaces.
 

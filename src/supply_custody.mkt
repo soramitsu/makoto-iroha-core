@@ -1,0 +1,213 @@
+use payload::Layout;
+use payload::Span;
+
+fn matches_prefix(data: &[u8], text: Span, prefix: &[u8]) -> bool {
+    if prefix.len() > text.end - text.start {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < prefix.len()
+        decreases prefix.len() - i
+    {
+        if data[text.start + i] != prefix[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn controlled(data: &[u8], text: Span) -> bool {
+    let retail = b"retail_fee_v1/";
+    let activate = b"retail_day_activation_v1/";
+    let reserve = b"sorafs_reserve_";
+    let uid = b"asset_uid_";
+    let challenge = b"sorafs_moderation_challenge_v1_";
+    matches_prefix(&data, text, &retail)
+        || matches_prefix(&data, text, &activate)
+        || matches_prefix(&data, text, &uid)
+        || matches_prefix(&data, text, &reserve)
+        || matches_prefix(&data, text, &challenge)
+}
+
+fn increasing(data: &[u8], a: Span, b: Span) -> bool {
+    let na = a.end - a.start;
+    let nb = b.end - b.start;
+    let end = if na < nb { na } else { nb };
+    let mut i: usize = 0;
+    while i < end
+        decreases end - i
+    {
+        if data[a.start + i] != data[b.start + i] {
+            return data[a.start + i] < data[b.start + i];
+        }
+        i += 1;
+    }
+    na < nb
+}
+
+fn key_claims(claims: &mut [u8], keys: &[u8], used: usize, guarded: bool) -> Option<usize> {
+    if used > keys.len() || used > 1048576 {
+        return None;
+    }
+    let seq = match payload::read_count(&keys, 0, used, Layout::Compact) {
+        Some(s) => s,
+        None => {
+            return None;
+        }
+    };
+    if seq.value > 498 {
+        return None;
+    }
+    let table = b"world.smart_contract_state";
+    let count_ok = world_snapshot::table_count(&mut claims, 0, &table, seq.value as u32);
+    if !count_ok {
+        return None;
+    }
+    let mut at = seq.next;
+    let mut i: usize = 0;
+    let mut prior = Span { start: 0, end: 0 };
+    while i < seq.value as usize
+        decreases seq.value as usize - i
+    {
+        let original = match payload::read_field(&keys, at, used, Layout::Compact) {
+            Some(s) => s,
+            None => {
+                return None;
+            }
+        };
+        let name = match payload::read_string(
+            &keys,
+            original.start,
+            original.end,
+            Layout::Compact,
+        ) {
+            Some(s) => s,
+            None => {
+                return None;
+            }
+        };
+        if name.end != original.end
+            || name.end == name.start
+            || name.end - name.start > 16384
+            || (i > 0 && !increasing(&keys, prior, name))
+            || (guarded && controlled(&keys, name)) {
+            return None;
+        }
+        let hash = match world_snapshot::value_hash(&keys, original.start, original.end) {
+            Some(h) => h,
+            None => {
+                return None;
+            }
+        };
+        let member = world_snapshot::present(&mut claims, i + 1, &table, hash);
+        if !member {
+            return None;
+        }
+        prior = name;
+        at = original.end;
+        i += 1;
+    }
+    if at != used {
+        return None;
+    }
+    Some(i + 1)
+}
+
+pub fn keys_proven(
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+    keys: &[u8],
+    keys_used: usize,
+) -> bool {
+    let mut claims = [0u8; 49152];
+    let result_keys = key_claims(&mut claims, &keys, keys_used, false);
+    let n = match result_keys {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    world_snapshot::verify(&world, used, asset_rows::baseline_schema(), root, &claims, n)
+}
+
+pub fn verify(
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+    parameters: &[u8],
+    params_used: usize,
+    keys: &[u8],
+    keys_used: usize,
+) -> bool {
+    let mut claims = [0u8; 49152];
+    let result_keys = key_claims(&mut claims, &keys, keys_used, true);
+    let start = match result_keys {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let verified_policy = root_fee_policy::ordinary_custody(
+        &parameters,
+        params_used,
+        &mut claims,
+        start,
+    );
+    if !verified_policy {
+        return false;
+    }
+    let amx = b"world.sumeragi_amx_participant";
+    let none = b"\x00";
+    let digest = match world_snapshot::value_hash(&none, 0, 1) {
+        Some(h) => h,
+        None => {
+            return false;
+        }
+    };
+    let native = world_snapshot::cell(&mut claims, start + 1, &amx, digest);
+    if !native {
+        return false;
+    }
+    let bonds = b"world.bonds";
+    // Bond vaults and game custody indexes are rebuilt from their canonical records.
+    let validators = b"world.public_lane_validators";
+    let game = b"world.game_sessions";
+    let escrow = b"world.asset_escrows";
+    let vpn = b"world.vpn_leases";
+    let routes = b"world.sccp_routes";
+    let privacy = b"world.privacy_commitments";
+    let stake = b"world.public_lane_stake_custody";
+    let shares = b"world.public_lane_stake_shares";
+    let wallets = b"world.kagemusha_wallet_ledger";
+    let a = world_snapshot::table_count(&mut claims, start + 2, &bonds, 0);
+    let b = world_snapshot::table_count(&mut claims, start + 3, &validators, 0);
+    let c = world_snapshot::table_count(&mut claims, start + 4, &game, 0);
+    let d = world_snapshot::table_count(&mut claims, start + 5, &escrow, 0);
+    let e = world_snapshot::table_count(&mut claims, start + 6, &vpn, 0);
+    let f = world_snapshot::table_count(&mut claims, start + 7, &routes, 0);
+    let g = world_snapshot::table_count(&mut claims, start + 8, &privacy, 0);
+    let h = world_snapshot::table_count(&mut claims, start + 9, &stake, 0);
+    let j = world_snapshot::table_count(&mut claims, start + 10, &wallets, 0);
+    let k = world_snapshot::table_count(&mut claims, start + 11, &shares, 0);
+    if !(a && b && c && d && e && f && g && h && j && k) {
+        return false;
+    }
+    world_snapshot::verify(&world, used, asset_rows::baseline_schema(), root, &claims, start + 12)
+}
+
+#[test]
+fn contract_key_claims_require_order_and_check_protected_names() {
+    let mut claims = [0u8; 384];
+    let mut ordered = b"\x02\x00\x00\x00\x00\x00\x00\x00\x02\x01a\x02\x01b";
+    let original = key_claims(&mut claims, &ordered, ordered.len(), true);
+    assert original == Some(3usize);
+    ordered[13] = 97;
+    let duplicate = key_claims(&mut claims, &ordered, ordered.len(), false);
+    assert duplicate == None;
+    let reserved = b"\x01\x00\x00\x00\x00\x00\x00\x00\x10\x0fretail_fee_v1/a";
+    let visible = key_claims(&mut claims, &reserved, reserved.len(), false);
+    let restricted = key_claims(&mut claims, &reserved, reserved.len(), true);
+    assert visible == Some(2usize) && restricted == None;
+}

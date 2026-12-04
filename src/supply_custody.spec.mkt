@@ -1,0 +1,21 @@
+/// Authenticate the complete smart-contract key vector against the certified World.
+/// Limits bound the ordinary replay projection independently of the transport limit.
+pub fn keys_proven(
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+    keys: &[u8],
+    keys_used: usize,
+) -> bool;
+
+/// Require the ordinary public supply profile with no registered custody obligations.
+/// The caller separately authenticates the global route, holder, issuer and asset definition.
+pub fn verify(
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+    parameters: &[u8],
+    params_used: usize,
+    keys: &[u8],
+    keys_used: usize,
+) -> bool;

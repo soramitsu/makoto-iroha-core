@@ -13,6 +13,8 @@ pub fn claim(
 ) -> bool;
 /// Require membership of this key with any valid value at the certified cut.
 pub fn present(claims: &mut [u8], index: usize, field: &[u8], key: [u8; 32]) -> bool;
+/// Require precisely this number of rows in a known schema table, including an empty table.
+pub fn table_count(claims: &mut [u8], index: usize, field: &[u8], count: u32) -> bool;
 /// Require the exact canonical value of a singleton World cell.
 pub fn cell(claims: &mut [u8], index: usize, field: &[u8], value: [u8; 32]) -> bool;
 /// Authenticate one canonical, complete baseline WorldStateSnapshotV1 and every supplied claim.

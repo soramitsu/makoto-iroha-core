@@ -189,7 +189,13 @@ fn text_value(data: &[u8], field: Span) -> Option<Span> {
     if nested.end != field.end || value.end != nested.end { None } else { Some(value) }
 }
 
-pub fn claim(parameters: &[u8], used: usize, claims: &mut [u8], index: usize) -> Option<Schedule> {
+fn read(
+    parameters: &[u8],
+    used: usize,
+    claims: &mut [u8],
+    index: usize,
+    guard_custody: bool,
+) -> Option<Schedule> {
     let mut r = compact_record::reader(&parameters, Span { start: 0, end: used });
     let mut i: usize = 0;
     while i < 5
@@ -237,6 +243,14 @@ pub fn claim(parameters: &[u8], used: usize, claims: &mut [u8], index: usize) ->
         if !compact_record::done(&row) || !same(&parameters, entry.key, &parameters, id) {
             return None;
         }
+        if guard_custody {
+            let fx = b"iroha:fx_corridor_policies";
+            let payout = b"iroha:validation_fee_policy_registry_v1";
+            if same(&parameters, key, &fx, Span { start: 0, end: fx.len() })
+                || same(&parameters, key, &payout, Span { start: 0, end: payout.len() }) {
+                return None;
+            }
+        }
         if same(&parameters, key, &name, Span { start: 0, end: name.len() }) {
             if found != None {
                 return None;
@@ -265,6 +279,16 @@ pub fn claim(parameters: &[u8], used: usize, claims: &mut [u8], index: usize) ->
     };
     let staged = world_snapshot::cell(&mut claims, index, &field, digest);
     if staged { found } else { None }
+}
+
+pub fn claim(parameters: &[u8], used: usize, claims: &mut [u8], index: usize) -> Option<Schedule> {
+    let parsed = read(&parameters, used, &mut claims, index, false);
+    parsed
+}
+
+pub fn ordinary_custody(parameters: &[u8], used: usize, claims: &mut [u8], index: usize) -> bool {
+    let parsed = read(&parameters, used, &mut claims, index, true);
+    parsed != None
 }
 
 // Reproduce with conformance/fee_policy_reference.rs.
@@ -296,6 +320,9 @@ fn predecessor_parameters_authenticate_the_four_rates_and_currency() {
     let ref_per_instruction = quantity::parse_decimal(&inst, 0, inst.len());
     assert Some(loaded.per_instruction) == ref_per_instruction;
     let ok = world_snapshot::verify(&world, world.len(), schema, root, &claims, 1);
+    let ordinary = ordinary_custody(&bare, bare.len(), &mut claims, 0);
+    let confirmed = world_snapshot::verify(&world, world.len(), schema, root, &claims, 1);
+    assert ordinary && confirmed;
     // Change an unrelated custom parameter. The selected rates still parse
     // identically but the complete original no longer matches its World cell.
     bare[490] ^= 1;
