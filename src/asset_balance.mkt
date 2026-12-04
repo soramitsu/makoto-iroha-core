@@ -1,0 +1,91 @@
+pub fn transfer(
+    source: Option<Quantity>,
+    destination: Option<Quantity>,
+    amount: Quantity,
+    self_transfer: bool,
+    max_scale: u32,
+) -> Option<Balances> {
+    if max_scale > 28 || amount.scale > max_scale || amount == quantity::zero() {
+        return None;
+    }
+    let balance = match source {
+        Some(q) => q,
+        None => {
+            return None;
+        }
+    };
+    if balance.scale > max_scale {
+        return None;
+    }
+    let debited = match quantity::checked_sub(balance, amount) {
+        Some(q) => q,
+        None => {
+            return None;
+        }
+    };
+    // Rust checks source liquidity even when the two Ids designate the same
+    // balance. Credit starts from the post-debit amount in that case.
+    let before = if self_transfer {
+        debited
+    } else {
+        match destination {
+            Some(q) => q,
+            None => quantity::zero(),
+        }
+    };
+    if before.scale > max_scale {
+        return None;
+    }
+    let credited = match quantity::checked_add(before, amount) {
+        Some(q) => q,
+        None => {
+            return None;
+        }
+    };
+    let source_after = if self_transfer { credited } else { debited };
+    Some(Balances {
+        source_present: source_after != quantity::zero(),
+        source: source_after,
+        destination: credited,
+    })
+}
+
+#[test]
+fn existing_missing_exhausted_and_self_transfer() {
+    let eight = quantity::from_u64(8);
+    let three = quantity::from_u64(3);
+    let five = quantity::from_u64(5);
+    let moved = transfer(Some(eight), Some(three), five, false, 0);
+    let consumed = transfer(Some(eight), None, eight, false, 0);
+    let exact_self = transfer(Some(eight), Some(eight), eight, true, 0);
+    let self_short = transfer(Some(three), Some(three), five, true, 0);
+    assert moved == Some(Balances { source_present: true, source: three, destination: eight });
+    let empty = quantity::zero();
+    assert consumed == Some(Balances { source_present: false, source: empty, destination: eight });
+    assert exact_self == Some(Balances { source_present: true, source: eight, destination: eight });
+    assert self_short == None;
+}
+
+#[test]
+fn precision_overflow_and_invalid_balances() {
+    let one = quantity::from_u64(1);
+    let mut tenth = one;
+    tenth.scale = 1;
+    let mut max = Quantity { magnitude: [255u8; 64], scale: 0 };
+    max.magnitude[63] = 127;
+    let no_source = transfer(None, Some(one), one, false, 0);
+    let free = transfer(Some(one), None, quantity::zero(), false, 1);
+    let precision = transfer(Some(one), None, tenth, false, 0);
+    let malformed_source = transfer(Some(tenth), None, one, false, 0);
+    let malformed_destination = transfer(Some(one), Some(tenth), one, false, 0);
+    let excess = transfer(Some(one), Some(max), one, false, 0);
+    let invalid_policy = transfer(Some(one), Some(one), one, false, 29);
+    assert no_source == None && free == None && precision == None && malformed_source == None;
+    assert malformed_destination == None && excess == None && invalid_policy == None;
+    let mut scaled = quantity::from_u64(125);
+    scaled.scale = 2;
+    let mut quarters = quantity::from_u64(25);
+    quarters.scale = 2;
+    let split = transfer(Some(scaled), None, quarters, false, 2);
+    assert split == Some(Balances { source_present: true, source: one, destination: quarters });
+}

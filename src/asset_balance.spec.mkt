@@ -1,0 +1,22 @@
+use quantity::Quantity;
+
+/// Post-transfer records for the exact source and destination slots. An exhausted
+/// source record is absent. For a self-transfer both fields refer to the same slot.
+#[derive(Copy)]
+pub struct Balances {
+    pub source_present: bool,
+    pub source: Quantity,
+    pub destination: Quantity,
+}
+
+/// Compute both ordinary transparent balance mutations atomically. The caller
+/// resolves and authorizes the IDs and accounts, and supplies the asset's maximum
+/// decimal scale (28 for an unconstrained definition). A self-transfer uses the
+/// debited source balance as its credit input.
+pub fn transfer(
+    source: Option<Quantity>,
+    destination: Option<Quantity>,
+    amount: Quantity,
+    self_transfer: bool,
+    max_scale: u32,
+) -> Option<Balances>;

@@ -1,4 +1,4 @@
-# Read-only Kura primitives
+# Iroha core primitives
 
 The `kura` module decodes the compact V1 publication marker and resident
 little-endian index records from a Rust Iroha 3 block store. Use
@@ -10,6 +10,21 @@ and hash match the marker. A zero height denotes an empty store.
 The Iroha checkout has a running consumer in `makoto/iroha3_shadow`
 and a Rust writer comparison. These functions do not open files, authenticate
 consensus, execute transactions, restore checkpoints or write State.
+
+## Asset balance execution
+
+The [asset balance module](src/asset_balance.spec.mkt) computes the before-commit
+balance changes for a positive transfer of an ordinary transparent asset.
+`transfer` takes resolved source and destination balances, the quantity,
+a flag for identical balance IDs, and the definition's allowed scale. A missing
+destination starts at zero. It removes an exhausted source and checks liquidity
+and precision even when both IDs designate the same balance. A failure returns
+`None` before either record is published. A successful self-transfer returns
+the restored balance in both result fields.
+
+Callers provide the admitted accounts, authorized source, resolved balance
+scope and active definition. Account admission, asset controls, reserved funds,
+fees, events and complete State publication belong to the surrounding executor.
 
 ## Use with Kamotsu
 
