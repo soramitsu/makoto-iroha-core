@@ -1,0 +1,551 @@
+use compact_record::reader;
+use compact_record::field;
+use compact_record::done;
+use compact_record::count;
+use compact_record::variant;
+use payload::Layout;
+
+pub fn empty() -> Candidates {
+    Candidates { count: 0, bytes: 0, starts: [0usize; 512], ends: [0usize; 512] }
+}
+fn copy(data: &[u8], span: Span, out: &mut [u8], at: usize) -> Option<usize> {
+    if span.start > span.end
+        || span.end > data.len()
+        || at > out.len()
+        || span.end - span.start > out.len() - at {
+        return None;
+    }
+    let n = span.end - span.start;
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        out[at + i] = data[span.start + i];
+        i += 1;
+    }
+    Some(at + n)
+}
+fn put(data: &[u8], span: Span, out: &mut [u8], at: usize) -> Option<usize> {
+    if span.start > span.end {
+        return None;
+    }
+    let pos = payload::write_length(&mut out, at, Layout::Compact, (span.end - span.start) as u64);
+    match pos {
+        Some(p) => copy(&data, span, &mut out, p),
+        None => None,
+    }
+}
+fn compare(a: &[u8], left: Span, b: &[u8], right: Span) -> u8 {
+    let n = left.end - left.start;
+    let m = right.end - right.start;
+    let mut i: usize = 0;
+    while i < n && i < m
+        decreases n - i
+    {
+        if a[left.start + i] < b[right.start + i] {
+            return 0;
+        }
+        if a[left.start + i] > b[right.start + i] {
+            return 2;
+        }
+        i += 1;
+    }
+    if n < m { 0 } else if n > m { 2 } else { 1 }
+}
+fn same(data: &[u8], name: Span, value: &[u8]) -> bool {
+    name.start <= name.end
+        && name.end <= data.len()
+        && name.end - name.start == value.len()
+        && compare(&data, name, &value, Span { start: 0, end: value.len() }) == 1
+}
+
+// Permission keys are ordered by the Ident and the canonical JSON string. RoleId is a compact Name.
+fn order(data: &[u8], row: Span, roles: bool, other: &[u8], prior: Span) -> Option<u8> {
+    let mut a = reader(&data, row);
+    let mut b = reader(&other, prior);
+    let mut id = field(&data, &mut a);
+    let mut oid = field(&other, &mut b);
+    if roles {
+        let mut x = reader(&data, id);
+        let mut y = reader(&other, oid);
+        id = field(&data, &mut x);
+        oid = field(&other, &mut y);
+        if !done(&x) || !done(&y) {
+            return None;
+        }
+    }
+    let k = match payload::read_string(&data, id.start, id.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let l = match payload::read_string(&other, oid.start, oid.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if k.end != id.end || l.end != oid.end {
+        return None;
+    }
+    let cmp = compare(&data, k, &other, l);
+    if cmp != 1 || roles {
+        return Some(cmp);
+    }
+    let av = field(&data, &mut a);
+    let bv = field(&other, &mut b);
+    let mut x = reader(&data, av);
+    let mut y = reader(&other, bv);
+    let aa = field(&data, &mut x);
+    let bb = field(&other, &mut y);
+    let aj = match payload::read_string(&data, aa.start, aa.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let bj = match payload::read_string(&other, bb.start, bb.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !done(&a) || !done(&b) || !done(&x) || !done(&y) || aj.end != aa.end || bj.end != bb.end {
+        return None;
+    }
+    Some(compare(&data, aj, &other, bj))
+}
+fn item(
+    found: &mut Candidates,
+    arena: &mut [u8],
+    data: &[u8],
+    row: Span,
+    roles: bool,
+    remove: bool,
+) -> bool {
+    if found.count > 511 || row.start >= row.end || row.end > data.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    let mut equal = false;
+    let mut placed = false;
+    while i < found.count && !placed
+        decreases found.count - i + if placed { 0 } else { 1 }
+    {
+        let prior = Span { start: found.starts[i], end: found.ends[i] };
+        let cmp = order(&data, row, roles, &arena, prior);
+        if cmp == None {
+            return false;
+        }
+        if cmp != Some(2u8) {
+            equal = cmp == Some(1u8);
+            placed = true;
+        } else {
+            i += 1;
+        }
+    }
+    if remove {
+        if !equal {
+            return true;
+        }
+        let mut j = i + 1;
+        while j < found.count
+            decreases found.count - j
+        {
+            found.starts[j - 1] = found.starts[j];
+            found.ends[j - 1] = found.ends[j];
+            j += 1;
+        }
+        found.count -= 1;
+        return true;
+    }
+    if equal && !roles {
+        return true;
+    }
+    if !equal && found.count == 511 {
+        return false;
+    }
+    let copied = copy(&data, row, &mut arena, found.bytes);
+    let end = match copied {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if !equal {
+        let mut j = found.count;
+        while j > i
+            decreases j - i
+        {
+            found.starts[j] = found.starts[j - 1];
+            found.ends[j] = found.ends[j - 1];
+            j -= 1;
+        }
+        found.count += 1;
+    }
+    found.starts[i] = found.bytes;
+    found.ends[i] = end;
+    found.bytes = end;
+    true
+}
+fn stamped(
+    data: &[u8],
+    role: Span,
+    height: u64,
+    out: &mut [u8],
+    epoch: &mut [u8],
+) -> Option<usize> {
+    let mut r = reader(&data, role);
+    let id = field(&data, &mut r);
+    let permissions = field(&data, &mut r);
+    let epochs = field(&data, &mut r);
+    if !done(&r) || compact_record::word(&data, epochs, 8) != Some(0u64) {
+        return None;
+    }
+    let mut p = reader(&data, permissions);
+    let n = count(&data, &mut p);
+    if !p.ok || n > 511 {
+        return None;
+    }
+    let mut end = 8usize;
+    let mut i: usize = 0;
+    let header = payload::write_word(&mut epoch, 0, 8, n as u64);
+    if header != Some(8usize) {
+        return None;
+    }
+    while i < n
+        decreases n - i
+    {
+        let perm = field(&data, &mut p);
+        let wrote = put(&data, perm, &mut epoch, end);
+        end = match wrote {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if end >= epoch.len() {
+            return None;
+        }
+        epoch[end] = 8;
+        let wrote = payload::write_word(&mut epoch, end + 1, 8, height);
+        end = match wrote {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        i += 1;
+    }
+    if !done(&p) {
+        return None;
+    }
+    let wrote = put(&data, id, &mut out, 0);
+    let a = match wrote {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let wrote = put(&data, permissions, &mut out, a);
+    let b = match wrote {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    put(&epoch, Span { start: 0, end: end }, &mut out, b)
+}
+fn add_stamped(
+    data: &[u8],
+    role: Span,
+    height: u64,
+    found: &mut Candidates,
+    arena: &mut [u8],
+    original: &mut [u8],
+    epochs: &mut [u8],
+) -> bool {
+    let wrote = stamped(&data, role, height, &mut original, &mut epochs);
+    let used = match wrote {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    item(&mut found, &mut arena, &original, Span { start: 0, end: used }, true, false)
+}
+fn operation(
+    data: &[u8],
+    op: Span,
+    height: u64,
+    subject: Option<[u8; 32]>,
+    found: &mut Candidates,
+    arena: &mut [u8],
+    role_buf: &mut [u8],
+    epochs_buf: &mut [u8],
+) -> bool {
+    let mut r = reader(&data, op);
+    let name = field(&data, &mut r);
+    let revoke_id = b"\x0ciroha.revoke";
+    let grant_id = b"\x0biroha.grant";
+    let revoke_schema = b"iroha_data_model::isi::RevokeBox";
+    let grant_schema = b"iroha_data_model::isi::GrantBox";
+    let register_id = b"\x0eiroha.register";
+    let register_schema = b"iroha_data_model::isi::register::RegisterBox";
+    let removed = same(&data, name, &revoke_id);
+    match subject {
+        Some(key) => {
+            if !removed && !same(&data, name, &grant_id) {
+                return true;
+            }
+            let wrapped = if removed {
+                transfer_input::typed_box(&data, op, &revoke_id, &revoke_schema)
+            } else {
+                transfer_input::typed_box(&data, op, &grant_id, &grant_schema)
+            };
+            let body = match wrapped {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+            let isi = match variant(&data, body, 0) {
+                Some(v) => v,
+                None => {
+                    return true;
+                }
+            };
+            let mut g = reader(&data, isi);
+            let token = field(&data, &mut g);
+            let target = field(&data, &mut g);
+            if !done(&g) {
+                return false;
+            }
+            if account_id::ed25519_key_at(&data, target.start, target.end) != Some(key) {
+                return true;
+            }
+            item(&mut found, &mut arena, &data, token, false, removed)
+        },
+        None => {
+            if !same(&data, name, &register_id) {
+                return true;
+            }
+            let wrapped = match transfer_input::typed_box(
+                &data,
+                op,
+                &register_id,
+                &register_schema,
+            ) {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+            let reg = match variant(&data, wrapped, 5) {
+                Some(v) => v,
+                None => {
+                    return true;
+                }
+            };
+            let mut rr = reader(&data, reg);
+            let inner = field(&data, &mut rr);
+            let mut nr = reader(&data, inner);
+            let role = field(&data, &mut nr);
+            let owner = field(&data, &mut nr);
+            if !done(&rr) || !done(&nr) {
+                return false;
+            }
+            let added = add_stamped(
+                &data,
+                role,
+                height,
+                &mut found,
+                &mut arena,
+                &mut role_buf,
+                &mut epochs_buf,
+            );
+            added
+        }
+    }
+}
+pub fn ingest(
+    wire: &[u8],
+    used: usize,
+    height: u64,
+    subject: Option<[u8; 32]>,
+    found: &mut Candidates,
+    arena: &mut [u8],
+    role_buf: &mut [u8],
+    epochs_buf: &mut [u8],
+) -> bool {
+    let block = match compact_record::signed_block(&wire, used) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut b = reader(&wire, block);
+    let signatures = field(&wire, &mut b);
+    let payload_body = field(&wire, &mut b);
+    let mut p = reader(&wire, payload_body);
+    let header = field(&wire, &mut p);
+    let txs = field(&wire, &mut p);
+    let mut tx = reader(&wire, txs);
+    let n = count(&wire, &mut tx);
+    if !b.ok || !p.ok || !tx.ok || n > tx.end - tx.at {
+        return false;
+    }
+    let mut t: usize = 0;
+    while t < n
+        decreases n - t
+    {
+        let entry = field(&wire, &mut tx);
+        let ext = match transfer_input::envelope(&wire, entry) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let mut e = reader(&wire, ext);
+        let signature = field(&wire, &mut e);
+        let body = field(&wire, &mut e);
+        let mut tr = reader(&wire, body);
+        let chain = field(&wire, &mut tr);
+        let who = field(&wire, &mut tr);
+        let time = field(&wire, &mut tr);
+        let exec = field(&wire, &mut tr);
+        if !e.ok || !tr.ok {
+            return false;
+        }
+        match variant(&wire, exec, 0) {
+            Some(sequence) => {
+                let mut ops = reader(&wire, sequence);
+                let m = count(&wire, &mut ops);
+                if !ops.ok || m > ops.end - ops.at {
+                    return false;
+                }
+                let mut j: usize = 0;
+                while j < m
+                    decreases m - j
+                {
+                    let op = field(&wire, &mut ops);
+                    let valid = operation(
+                        &wire,
+                        op,
+                        height,
+                        subject,
+                        &mut found,
+                        &mut arena,
+                        &mut role_buf,
+                        &mut epochs_buf,
+                    );
+                    if !ops.ok || !valid {
+                        return false;
+                    }
+                    j += 1;
+                }
+                if !done(&ops) {
+                    return false;
+                }
+            },
+            None => {}
+        }
+        t += 1;
+    }
+    done(&tx)
+}
+pub fn finish(found: &Candidates, arena: &[u8], out: &mut [u8]) -> Option<usize> {
+    let header = payload::write_word(&mut out, 0, 8, found.count as u64);
+    if found.count > 511 || header != Some(8usize) {
+        return None;
+    }
+    let mut at: usize = 8;
+    let mut i: usize = 0;
+    while i < found.count
+        decreases found.count - i
+    {
+        let wrote = put(&arena, Span { start: found.starts[i], end: found.ends[i] }, &mut out, at);
+        at = match wrote {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        i += 1;
+    }
+    Some(at)
+}
+#[test]
+fn empty_or_incomplete_grant_history() {
+    let mut s = empty();
+    let mut out = [0u8; 8];
+    let no = [0u8; 0];
+    let empty_size = finish(&s, &no, &mut out);
+    assert empty_size == Some(8usize);
+    let bad = b"!";
+    let mut roles = [0u8; 0];
+    let mut epochs = [0u8; 0];
+    let invalid = ingest(&bad, 1, 1, None, &mut s, &mut out, &mut roles, &mut epochs);
+    assert !invalid;
+}
+
+#[test]
+fn sorted_direct_grants_deduplicate_and_revoke() {
+    // Typed records with names of different lengths prevent length-prefixed ordering.
+    let short = b"\x02\x01Z\x06\x05\x04null";
+    let longer = b"\x03\x02AA\x06\x05\x04null";
+    let mismatch = b"\x04\x07Z";
+    let mut set = empty();
+    let mut arena = [0u8; 128];
+    let mut out = [0u8; 128];
+    let add_short = item(
+        &mut set,
+        &mut arena,
+        &short,
+        Span { start: 0, end: short.len() },
+        false,
+        false,
+    );
+    let add_long = item(
+        &mut set,
+        &mut arena,
+        &longer,
+        Span { start: 0, end: longer.len() },
+        false,
+        false,
+    );
+    let repeated = item(
+        &mut set,
+        &mut arena,
+        &short,
+        Span { start: 0, end: short.len() },
+        false,
+        false,
+    );
+    let size = finish(&set, &arena, &mut out);
+    assert add_short
+        && add_long
+        && repeated
+        && size == Some(31usize)
+        && set.count == 2
+        && out[11] == 65;
+    let bad = item(
+        &mut set,
+        &mut arena,
+        &mismatch,
+        Span { start: 0, end: mismatch.len() },
+        false,
+        false,
+    );
+    let revoked = item(
+        &mut set,
+        &mut arena,
+        &longer,
+        Span { start: 0, end: longer.len() },
+        false,
+        true,
+    );
+    let remains = finish(&set, &arena, &mut out);
+    assert !bad && revoked && remains == Some(19usize) && out[11] == 90;
+}

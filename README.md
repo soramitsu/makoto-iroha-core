@@ -34,6 +34,8 @@ The `fee_supply` module reads the opening total from an original transparent Glo
 
 `supply_custody::verify` proves the predecessor World has no registered custody obligations for the ordinary public supply path. It authenticates the complete smart-contract key vector, the exact Parameters row, the native AMX cell and the cardinality of the protocol custody tables. Mint and burn callers separately verify the asset, authority and account. [Rust comparison and supported profile](conformance/supply_custody/README.md)
 
+The pure `grant_history` module reads signed block instructions to construct candidate originals for direct account permission grants, direct revocations and initially registered roles. The registration height supplies each initial permission epoch. It accepts caller-owned buffers. A caller checks each finished candidate against the certified World with `supply_authority::roles_original` or `supply_authority::permissions_original` before caching or using it. Changes involving other execution paths require independently supplied originals. [Interface](src/grant_history.spec.mkt)
+
 ## Certified opening balances
 
 `world_snapshot::verify` authenticates a complete compact `WorldStateSnapshotV1` against a caller-pinned baseline schema and a certified post-execution World root. It checks the ordered field identities, native path hashes, every BLAKE3 derive-key element and the summed 1,024 LtHash lanes. Callers specify up to 512 exact value, membership, absence or table cardinality claims. A World snapshot contains all ledger row hashes and requires the same access controls as a complete ledger read.

@@ -1,0 +1,27 @@
+use payload::Span;
+
+/// Candidate preimages of an exact direct-permission set or the complete registered-role table.
+/// Callers must verify the completed result against its certified World before use.
+pub struct Candidates {
+    count: usize,
+    bytes: usize,
+    starts: [usize; 512],
+    ends: [usize; 512],
+}
+/// Begin a new candidate sequence with an empty archive workspace.
+pub fn empty() -> Candidates;
+/// Read a full canonical SignedBlockWire and collect typed direct grant, direct revocation and
+/// role registration inputs. Candidate records remain untrusted until the caller checks the
+/// certified World. A failure discards the entire candidate sequence. Callers own all buffers.
+pub fn ingest(
+    wire: &[u8],
+    used: usize,
+    height: u64,
+    subject: Option<[u8; 32]>,
+    found: &mut Candidates,
+    arena: &mut [u8],
+    role_buf: &mut [u8],
+    epochs_buf: &mut [u8],
+) -> bool;
+/// Write the ordered compact Vec<Role> or direct Permissions candidate accumulated so far.
+pub fn finish(found: &Candidates, arena: &[u8], out: &mut [u8]) -> Option<usize>;
