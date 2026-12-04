@@ -32,6 +32,13 @@ fees, events and complete State publication belong to the surrounding executor.
 
 `asset_rows` builds those claims for Ed25519 accounts, global asset quantities and the selected native asset definition. See the [World verifier](src/world_snapshot.spec.mkt) and [asset claims](src/asset_rows.spec.mkt) for the public interfaces.
 
+The [issuer policy module](src/issuer_policy.spec.mkt) reads the original definition's
+compact metadata. A missing policy uses the Rust default. An explicit policy with an
+empty subject map admits ordinary transfers when bindings are optional and denies
+them when the issuer requires a binding. The caller authenticates the same original
+definition against the certified World. Policies with explicit subject entries
+require further domain or data space evaluation and return an unsupported result.
+
 ## Use with Kamotsu
 
 This [Makoto](https://github.com/soramitsu/makoto) source library uses the package name `iroha_core`. With a matching Kamotsu toolchain on your path, run these commands from a directory for sibling checkouts.

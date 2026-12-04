@@ -1,0 +1,178 @@
+use payload::Layout;
+use payload::Span;
+
+fn same(data: &[u8], s: Span, pattern: &[u8]) -> bool {
+    if s.start > s.end || s.end > data.len() || s.end - s.start != pattern.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < pattern.len()
+        decreases pattern.len() - i
+    {
+        if data[s.start + i] != pattern[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+// Json stores the canonical sorted, compact text. Both typed fields have defaults.
+fn unbound(data: &[u8], s: Span) -> Option<bool> {
+    let empty = b"{}";
+    let bindings = b"{\"subject_bindings\":{}}";
+    let optional = b"{\"require_subject_binding\":false}";
+    let open = b"{\"require_subject_binding\":false,\"subject_bindings\":{}}";
+    let required = b"{\"require_subject_binding\":true}";
+    let closed = b"{\"require_subject_binding\":true,\"subject_bindings\":{}}";
+    if same(&data, s, &empty)
+        || same(&data, s, &bindings)
+        || same(&data, s, &optional)
+        || same(&data, s, &open) {
+        return Some(true);
+    }
+    if same(&data, s, &required) || same(&data, s, &closed) {
+        return Some(false);
+    }
+    None
+}
+
+fn metadata_policy(data: &[u8], metadata: Span) -> Option<bool> {
+    let mut entries = match collections::open_sequence(
+        &data,
+        metadata.start,
+        metadata.end,
+        Layout::Compact,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let issuer = b"iroha:asset_issuer_usage_policy_v1";
+    let mut found = false;
+    let mut permitted = true;
+    while entries.left > 0
+        decreases entries.left
+    {
+        let next = collections::next_element(&data, &mut entries);
+        let pair = match next {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let key = match payload::read_field(&data, pair.start, pair.end, Layout::Compact) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let name = match payload::read_string(&data, key.start, key.end, Layout::Compact) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let value = match payload::read_field(&data, key.end, pair.end, Layout::Compact) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if name.end != key.end || value.end != pair.end {
+            return None;
+        }
+        if same(&data, name, &issuer) {
+            if found {
+                return None;
+            }
+            found = true;
+            let field = match payload::read_field(&data, value.start, value.end, Layout::Compact) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            let text = match payload::read_string(&data, field.start, field.end, Layout::Compact) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            if field.end != value.end || text.end != field.end {
+                return None;
+            }
+            permitted = match unbound(&data, text) {
+                Some(ok) => ok,
+                None => {
+                    return None;
+                }
+            };
+        }
+    }
+    Some(permitted)
+}
+
+pub fn permits_unbound_transfer(definition: &[u8], used: usize) -> Option<bool> {
+    if used > definition.len() {
+        return None;
+    }
+    let mut at: usize = 0;
+    let mut permitted: Option<bool> = None;
+    let mut i: usize = 0;
+    while i < 13
+        decreases 13 - i
+    {
+        let s = match payload::read_field(&definition, at, used, Layout::Compact) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if i == 7 {
+            permitted = metadata_policy(&definition, s);
+        }
+        at = s.end;
+        i += 1;
+    }
+    if at != used {
+        return None;
+    }
+    permitted
+}
+
+#[test]
+fn policy_from_canonical_metadata_matches_the_rust_issuer_record() {
+    // Exact Metadata field of the Rust definition after installing the issuer policy.
+    let mut stored = b"\x01\x00\x00\x00\x00\x00\x00\x00]#\"iroha:asset_issuer_usage_policy_v1876{\"require_subject_binding\":true,\"subject_bindings\":{}}";
+    let full = Span { start: 0, end: stored.len() };
+    let denied = metadata_policy(&stored, full);
+    assert denied == Some(false);
+    let truncated = metadata_policy(&stored, Span { start: 0, end: stored.len() - 1 });
+    assert truncated == None;
+    stored[11] = 120;
+    let other_name = metadata_policy(&stored, full);
+    assert other_name == Some(true);
+    let empty = [0u8; 8];
+    let missing = metadata_policy(&empty, Span { start: 0, end: empty.len() });
+    assert missing == Some(true);
+}
+
+#[test]
+fn unbound_requires_the_exact_supported_policy() {
+    let defaulted = b"{}";
+    let open = b"{\"require_subject_binding\":false,\"subject_bindings\":{}}";
+    let closed = b"{\"require_subject_binding\":true}";
+    let scoped = b"{\"require_subject_binding\":true,\"subject_bindings\":{\"some-id\":{}}}";
+    let absent = unbound(&defaulted, Span { start: 0, end: defaulted.len() });
+    let allow = unbound(&open, Span { start: 0, end: open.len() });
+    let deny = unbound(&closed, Span { start: 0, end: closed.len() });
+    let unknown = unbound(&scoped, Span { start: 0, end: scoped.len() });
+    let malformed = permits_unbound_transfer(&defaulted, defaulted.len());
+    assert absent == Some(true)
+        && allow == Some(true)
+        && deny == Some(false)
+        && unknown == None
+        && malformed == None;
+}

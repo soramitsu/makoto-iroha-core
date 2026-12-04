@@ -1,0 +1,5 @@
+/// Evaluate a baseline asset definition's issuer policy for ordinary transfers. With
+/// an empty subject map, allowing unbound subjects admits both participants and
+/// requiring a binding rejects the transfer. None denotes an unsupported policy
+/// or malformed definition. Authenticate the original definition before use.
+pub fn permits_unbound_transfer(definition: &[u8], used: usize) -> Option<bool>;
