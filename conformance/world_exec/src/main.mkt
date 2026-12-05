@@ -1,0 +1,146 @@
+// Differential driver for the World commitment and independent block execution.
+// Inputs are files named on the command line; every result goes to standard output.
+
+fn file_arg(index: usize, out: &mut [u8]) -> Option<usize>
+    uses io
+{
+    let mut path = [0u8; 1024];
+    let n = os_arg(index, &mut path);
+    if n <= 0 {
+        return None;
+    }
+    let fd = os_open(&path, n as usize, 0);
+    if fd < 0 {
+        return None;
+    }
+    let mut used: usize = 0;
+    let mut ok = true;
+    let mut more = true;
+    while more && used < out.len()
+        decreases out.len() - used
+    {
+        let remaining = out.len() - used;
+        let got = os_read(fd, &mut out, used, remaining);
+        if got < 0 || got as usize > remaining {
+            ok = false;
+            more = false;
+        } else if got == 0 {
+            more = false;
+        } else {
+            used += got as usize;
+        }
+    }
+    if ok && used == out.len() {
+        let mut extra = [0u8; 1];
+        let tail = os_read(fd, &mut extra, 0, 1);
+        if tail != 0 {
+            ok = false;
+        }
+    }
+    let closed = os_close(fd);
+    if closed != 0 || !ok {
+        return None;
+    }
+    Some(used)
+}
+
+fn hex_digit(n: u8)
+    uses io
+{
+    if n < 10 {
+        print_uint(n as u64);
+    } else {
+        match n {
+            10 => print_str("a"),
+            11 => print_str("b"),
+            12 => print_str("c"),
+            13 => print_str("d"),
+            14 => print_str("e"),
+            _ => print_str("f"),
+        }
+    }
+}
+
+fn print_hash(h: [u8; 32])
+    uses io
+{
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        hex_digit(h[i] >> 4);
+        hex_digit(h[i] & 15);
+        i += 1;
+    }
+}
+
+fn mode_is(name: &[u8]) -> bool
+    uses io
+{
+    let mut text = [0u8; 32];
+    let n = os_arg(1, &mut text);
+    if n <= 0 || n as usize != name.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < name.len()
+        decreases name.len() - i
+    {
+        if text[i] != name[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+// Print `root <entries> <hex>` for each snapshot argument, or `refused <index>`.
+fn roots(buffer: &mut [u8]) -> u8
+    uses io
+{
+    let mut index: usize = 2;
+    let mut status = 0u8;
+    while index < 4096
+        decreases 4096 - index
+    {
+        let mut probe = [0u8; 1024];
+        let present = os_arg(index, &mut probe);
+        if present <= 0 {
+            return status;
+        }
+        let loaded = file_arg(index, &mut buffer);
+        let lattice = match loaded {
+            Some(n) => world_snapshot::commitment(&buffer, n, asset_rows::baseline_schema()),
+            None => None,
+        };
+        match lattice {
+            Some(l) => {
+                print_str("root ");
+                print_uint(l.count);
+                print_str(" ");
+                print_hash(world_snapshot::root(&l));
+            },
+            None => {
+                print_str("refused ");
+                print_uint(index as u64);
+                status = 1;
+            }
+        }
+        println();
+        index += 1;
+    }
+    status
+}
+
+fn main() -> u8
+    uses io
+{
+    let roots_mode = b"roots";
+    if mode_is(&roots_mode) {
+        let status = roots(&mut scratch_bytes(33554432));
+        return status;
+    }
+    print_str("usage: world_exec roots SNAPSHOT...");
+    println();
+    2
+}

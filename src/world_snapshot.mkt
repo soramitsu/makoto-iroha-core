@@ -449,41 +449,166 @@ pub fn verify(
     claims: &[u8],
     count: usize,
 ) -> bool {
-    if used > 33554432
-        || count > 512
-        || count > claims.len() / 96
-        || !valid(schema)
-        || !valid(root) {
+    if !valid(root) {
         return false;
+    }
+    match open(&wire, used, schema, &claims, count) {
+        Some(l) => world_root(l.schema, l.count, &l.lanes) == root,
+        None => false,
+    }
+}
+
+pub fn commitment(wire: &[u8], used: usize, schema: [u8; 32]) -> Option<Lattice> {
+    let none = [0u8; 0];
+    open(&wire, used, schema, &none, 0)
+}
+
+pub fn root(lattice: &Lattice) -> [u8; 32] {
+    world_root(lattice.schema, lattice.count, &lattice.lanes)
+}
+
+fn template() -> blake3::Stream {
+    let domain = b"iroha 2026-09-30 world-state lthash16 element v1";
+    blake3::start_derive(&domain)
+}
+
+// Remove an authenticated element, then add its replacement, as the Rust LtHash does.
+fn change(
+    lattice: &mut Lattice,
+    field: &[u8],
+    kind: u8,
+    key: [u8; 32],
+    before: Option<[u8; 32]>,
+    after: Option<[u8; 32]>,
+) -> bool {
+    let named = path(&field, Span { start: 0, end: field.len() }, kind);
+    let digest = match named {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if kind == 0 && !valid(key) {
+        return false;
+    }
+    let old_ok = match before {
+        Some(v) => valid(v),
+        None => kind == 0,
+    };
+    let new_ok = match after {
+        Some(v) => valid(v),
+        None => kind == 0,
+    };
+    if !old_ok || !new_ok {
+        return false;
+    }
+    if before == after {
+        return true;
+    }
+    let row_kind = kind;
+    let t = template();
+    let mut delta = [0u16; 1024];
+    let mut removed = false;
+    let mut added = false;
+    match before {
+        Some(v) => {
+            let row = Row { name: Span { start: 0, end: 0 }, kind: row_kind, key: key, value: v };
+            add(&mut delta, &t, digest, &row);
+            removed = true;
+        },
+        None => {}
+    }
+    if removed && lattice.count == 0 {
+        return false;
+    }
+    let mut i: usize = 0;
+    while removed && i < 1024
+        decreases 1024 - i
+    {
+        lattice.lanes[i] = lattice.lanes[i] -% delta[i];
+        i += 1;
+    }
+    let mut addition = [0u16; 1024];
+    match after {
+        Some(v) => {
+            let row = Row { name: Span { start: 0, end: 0 }, kind: row_kind, key: key, value: v };
+            add(&mut addition, &t, digest, &row);
+            added = true;
+        },
+        None => {}
+    }
+    if added && !removed && lattice.count >= 262144 {
+        return false;
+    }
+    i = 0;
+    while added && i < 1024
+        decreases 1024 - i
+    {
+        lattice.lanes[i] = lattice.lanes[i] +% addition[i];
+        i += 1;
+    }
+    if removed && !added {
+        lattice.count -= 1;
+    }
+    if added && !removed {
+        lattice.count += 1;
+    }
+    true
+}
+
+pub fn update_row(
+    lattice: &mut Lattice,
+    field: &[u8],
+    key: [u8; 32],
+    before: Option<[u8; 32]>,
+    after: Option<[u8; 32]>,
+) -> bool {
+    let ok = change(&mut lattice, &field, 0, key, before, after);
+    ok
+}
+
+pub fn update_cell(lattice: &mut Lattice, field: &[u8], before: [u8; 32], after: [u8; 32]) -> bool {
+    let ok = change(&mut lattice, &field, 1, [0u8; 32], Some(before), Some(after));
+    ok
+}
+
+pub fn open(
+    wire: &[u8],
+    used: usize,
+    schema: [u8; 32],
+    claims: &[u8],
+    count: usize,
+) -> Option<Lattice> {
+    if used > 33554432 || count > 512 || count > claims.len() / 96 || !valid(schema) {
+        return None;
     }
     let name = b"iroha.sumeragi.world-state-snapshot.v1";
     let frame_id = sha256::schema_hash(&name);
     let view = match frame::open_frame(&wire, used, &frame_id, 8) {
         Some(v) => v,
         None => {
-            return false;
+            return None;
         }
     };
     if view.layout != Layout::Compact {
-        return false;
+        return None;
     }
     let mut snap = Reader { at: view.start, end: used, ok: true };
     let schema_span = field(&wire, &mut snap);
     let seq = field(&wire, &mut snap);
     if !done(&snap) || !equal(&wire, schema_span, &schema) {
-        return false;
+        return None;
     }
     let n = match payload::read_count(&wire, seq.start, seq.end, Layout::Compact) {
         Some(v) => v,
         None => {
-            return false;
+            return None;
         }
     };
     if n.value > 262144 || n.value > (seq.end - n.next) as u64 {
-        return false;
+        return None;
     }
-    let domain = b"iroha 2026-09-30 world-state lthash16 element v1";
-    let template = blake3::start_derive(&domain);
+    let template = template();
     let mut lanes = [0u16; 1024];
     let mut entries = Reader { at: n.next, end: seq.end, ok: true };
     let mut seen = [0u32; 512];
@@ -501,16 +626,16 @@ pub fn verify(
         let row = match decode_row(&wire, s) {
             Some(v) => v,
             None => {
-                return false;
+                return None;
             }
         };
         if i > 0 && !ordered(&wire, &prior, &row) {
-            return false;
+            return None;
         }
         let digest = match path(&wire, row.name, row.kind) {
             Some(v) => v,
             None => {
-                return false;
+                return None;
             }
         };
         add(&mut lanes, &template, digest, &row);
@@ -521,19 +646,19 @@ pub fn verify(
             match path(&wire, row.name, 0) {
                 Some(v) => v,
                 None => {
-                    return false;
+                    return None;
                 }
             }
         };
         let ok = observe(&claims, count, &mut seen, lookup_path, &row);
         if !ok {
-            return false;
+            return None;
         }
         prior = row;
         i += 1;
     }
-    if !done(&entries) || world_root(schema, n.value, &lanes) != root {
-        return false;
+    if !done(&entries) {
+        return None;
     }
     let mut j: usize = 0;
     while j < count
@@ -543,22 +668,22 @@ pub fn verify(
         let key = hash_at(&claims, at + 32);
         let expected = hash_at(&claims, at + 64);
         if !valid(hash_at(&claims, at)) {
-            return false;
+            return None;
         }
         if key == any_value() {
             if expected != cardinality(seen[j]) {
-                return false;
+                return None;
             }
         } else {
             if (key == [0u8; 32] && !valid(expected))
                 || (key != [0u8; 32] && !valid(key))
                 || ((seen[j] == 0) != (expected == [0u8; 32])) {
-                return false;
+                return None;
             }
         }
         j += 1;
     }
-    true
+    Some(Lattice { schema: schema, count: n.value, lanes: lanes })
 }
 
 #[test]
@@ -708,4 +833,60 @@ fn substituted_value_hashes_match_the_exact_canonical_byte_ranges() {
     let backwards = replaced_hash(&source, 5, second, &a, 1, first, &bb, 3);
     let truncated = replaced_hash(&source, 4, first, &a, 1, second, &bb, 3);
     assert actual == expected && actual != None && backwards == None && truncated == None;
+}
+
+#[test]
+fn rust_snapshot_commitment_is_computed_without_a_supplied_root() {
+    let wire = rust_fixture();
+    let schema = hash_at(&wire, 41);
+    let expected = b"\xae\xf4\x31\x74\x8d\x9a\x80\x6f\x6d\x2e\x22\xd8\x8c\x5e\x9b\x86\x71\xe8\xf0\x2c\x4a\x3f\x29\x30\x2c\xe9\xf1\x8b\xf8\x08\x94\x77";
+    let computed = commitment(&wire, wire.len(), schema);
+    let other = commitment(&wire, wire.len(), [17u8; 32]);
+    let truncated = commitment(&wire, wire.len() - 1, schema);
+    match computed {
+        Some(l) => {
+            let r = root(&l);
+            assert r == expected && l.count == 2 && other == None && truncated == None;
+        },
+        None => {
+            assert false;
+        }
+    }
+}
+
+#[test]
+fn row_and_cell_updates_are_exact_inverses() {
+    let wire = rust_fixture();
+    let schema = hash_at(&wire, 41);
+    let mut l = match commitment(&wire, wire.len(), schema) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let original = root(&l);
+    let table = b"world.assets";
+    let cell_name = b"world.tip";
+    let key = hash_at(&wire, 106);
+    let value = hash_at(&wire, 139);
+    let mut fresh = [35u8; 32];
+    fresh[31] = 35;
+    let mut other_key = [21u8; 32];
+    other_key[31] = 21;
+    let changed = update_row(&mut l, &table, key, Some(value), Some(fresh));
+    let moved = root(&l);
+    let restored = update_row(&mut l, &table, key, Some(fresh), Some(value));
+    let back = root(&l);
+    let inserted = update_row(&mut l, &table, other_key, None, Some(fresh));
+    let grown = l.count;
+    let removed = update_row(&mut l, &table, other_key, Some(fresh), None);
+    let tip = hash_at(&wire, wire.len() - 32);
+    let cell_changed = update_cell(&mut l, &cell_name, tip, fresh);
+    let cell_back = update_cell(&mut l, &cell_name, fresh, tip);
+    let invalid = update_row(&mut l, &table, [0u8; 32], None, Some(fresh));
+    assert changed && restored && inserted && removed && cell_changed && cell_back;
+    assert moved != original && back == original && grown == 3 && l.count == 2;
+    let last = root(&l);
+    assert last == original && !invalid;
 }

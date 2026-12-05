@@ -1,0 +1,16 @@
+[package]
+name = "world_exec"
+version = "0.1.0"
+edition = "2027"
+
+[toolchain]
+makoto = "0.1.0"
+
+[dependencies]
+iroha_core = { path = "../.." }
+iroha_data_model = { path = "../../../iroha_data_model" }
+iroha_primitives = { path = "../../../iroha_primitives" }
+norito = { path = "../../../norito" }
+
+[capabilities]
+io = true

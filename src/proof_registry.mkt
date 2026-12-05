@@ -152,7 +152,9 @@ fn packed_id(data: &[u8], backend: Span, hash: [u8; 32]) -> Option<[u8; 32]> {
 pub fn read(data: &[u8], used: usize) -> Option<Attachment> {
     let fields = match proof_attachment::read(&data, Span { start: 0, end: used }) {
         Some(v) => v,
-        None => { return None; }
+        None => {
+            return None;
+        }
     };
     let domain = b"iroha:zk:v1:proof";
     let hash = zk_hash(&domain, &data, fields.backend, fields.envelope);
@@ -242,18 +244,28 @@ fn content_uri(data: &[u8], value: Span) -> bool {
     let mut at = value.start;
     let ipfs = b"ipfs://";
     let cid = b"cid:";
-    if value.end - at >= 7 && same(&data, Span { start: at, end: at + 7 }, &ipfs, Span { start: 0, end: 7 }) {
+    if value.end - at >= 7
+        && same(&data, Span { start: at, end: at + 7 }, &ipfs, Span { start: 0, end: 7 }) {
         at += 7;
-    } else if value.end - at >= 4 && same(&data, Span { start: at, end: at + 4 }, &cid, Span { start: 0, end: 4 }) {
+    } else if value.end - at >= 4
+        && same(&data, Span { start: at, end: at + 4 }, &cid, Span { start: 0, end: 4 }) {
         at += 4;
     }
-    if at == value.end || data[at] == 47 || data[value.end - 1] == 47 { return false; }
+    if at == value.end || data[at] == 47 || data[value.end - 1] == 47 {
+        return false;
+    }
     let mut previous: u8 = 0;
-    while at < value.end decreases value.end - at {
+    while at < value.end
+        decreases value.end - at
+    {
         let c = data[at];
         let alnum = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
-        if !alnum && c != 45 && c != 95 && c != 46 && c != 47 { return false; }
-        if (c == 47 || c == 46) && c == previous { return false; }
+        if !alnum && c != 45 && c != 95 && c != 46 && c != 47 {
+            return false;
+        }
+        if (c == 47 || c == 46) && c == previous {
+            return false;
+        }
         previous = c;
         at += 1;
     }
@@ -261,9 +273,21 @@ fn content_uri(data: &[u8], value: Span) -> bool {
 }
 
 fn metadata_option(data: &[u8], field: Span, uri: bool, required: bool) -> bool {
-    let inner = match optional(&data, field) { Some(v) => v, None => { return false; } };
-    if inner.start == inner.end { return !required; }
-    let value = match text(&data, inner) { Some(v) => v, None => { return false; } };
+    let inner = match optional(&data, field) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if inner.start == inner.end {
+        return !required;
+    }
+    let value = match text(&data, inner) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
     if uri { content_uri(&data, value) } else { proof_attachment::portable_id_field(&data, value) }
 }
 
@@ -295,10 +319,16 @@ fn choose(
         return None;
     }
     let namespace = match text(&registry, Span { start: starts[3], end: ends[3] }) {
-        Some(v) => v, None => { return None; }
+        Some(v) => v,
+        None => {
+            return None;
+        }
     };
     let curve = match text(&registry, Span { start: starts[5], end: ends[5] }) {
-        Some(v) => v, None => { return None; }
+        Some(v) => v,
+        None => {
+            return None;
+        }
     };
     let vesta = b"vesta";
     if !same(&registry, curve, &vesta, Span { start: 0, end: 5 })
@@ -335,7 +365,8 @@ fn choose(
     };
     if !compact_record::done(&k)
         || !same(&source, a.backend, &registry, backend)
-        || key.start == key.end || key.end - key.start > 65536 {
+        || key.start == key.end
+        || key.end - key.start > 65536 {
         return None;
     }
     let original_len = compact_record::word(&registry, Span { start: starts[8], end: ends[8] }, 4);
@@ -363,7 +394,9 @@ fn choose(
         }
     };
     let domain = b"iroha:zk:v1:vk";
-    if schema == [0u8; 32] || commitment == [0u8; 32] || zk_hash(&domain, &registry, backend, key) != commitment {
+    if schema == [0u8; 32]
+        || commitment == [0u8; 32]
+        || zk_hash(&domain, &registry, backend, key) != commitment {
         return None;
     }
     Some(Selected {

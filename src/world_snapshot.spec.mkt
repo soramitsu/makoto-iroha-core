@@ -1,4 +1,13 @@
 use payload::Span;
+
+/// Additive commitment of a complete World: its pinned schema, row count and the
+/// 1,024 wrapping 16-bit LtHash lanes summed over every row element.
+#[derive(Copy)]
+pub struct Lattice {
+    pub schema: [u8; 32],
+    pub count: u64,
+    lanes: [u16; 1024],
+}
 /// Hash the native bare Norito value bytes, including the World semantic-value domain and length.
 pub fn value_hash(data: &[u8], start: usize, end: usize) -> Option<[u8; 32]>;
 /// Write a table claim at index into a caller-owned buffer (96 bytes per claim).
@@ -40,3 +49,28 @@ pub fn replaced_hash(
     b: &[u8],
     m: usize,
 ) -> Option<[u8; 32]>;
+
+/// Compute the commitment of one canonical, complete baseline WorldStateSnapshotV1.
+/// The caller pins the schema; no root is taken as input.
+pub fn commitment(wire: &[u8], used: usize, schema: [u8; 32]) -> Option<Lattice>;
+/// Compute the commitment and authenticate every supplied claim against the same snapshot.
+pub fn open(
+    wire: &[u8],
+    used: usize,
+    schema: [u8; 32],
+    claims: &[u8],
+    count: usize,
+) -> Option<Lattice>;
+/// The World root committed by a lattice.
+pub fn root(lattice: &Lattice) -> [u8; 32];
+/// Replace one table row. None denotes an absent row on either side. The caller must know the
+/// exact authenticated previous value: removing an element the World does not hold corrupts it.
+pub fn update_row(
+    lattice: &mut Lattice,
+    field: &[u8],
+    key: [u8; 32],
+    before: Option<[u8; 32]>,
+    after: Option<[u8; 32]>,
+) -> bool;
+/// Replace the value of one singleton World cell.
+pub fn update_cell(lattice: &mut Lattice, field: &[u8], before: [u8; 32], after: [u8; 32]) -> bool;
