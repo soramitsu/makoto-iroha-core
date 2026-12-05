@@ -28,7 +28,15 @@ discriminant (u32), the opening height (u64), the account keys, the original ass
 definitions, the opening holdings as decimal text, the `Parameters` original, the
 opening executed wire (source of the original schedule), the opening World snapshot and
 the later executed wires; counts are one byte and blobs carry a u32 length. The supported execution profile is Global
-transparent numeric assets with owner or holder authority, ordinary transaction fees
+transparent numeric assets with owner or holder authority, mint and burn under a direct
+permission or a held role (the plan carries the opening `H.permissions-KEY.bare` sets and
+`H.roles.bare` table, which `authenticate` proves), ordinary transaction fees
 paid in a Global fee asset and whole-transaction rollback, up to 16 accounts and 4
 definitions, in blocks that change neither `Parameters` nor the validator epoch. Any
-other instruction, authority or boundary refuses the block instead of guessing.
+other instruction, authority or boundary refuses the block instead of guessing. One gap
+remains inside the profile: selected accounts are proven present but their metadata is
+not read, so account-level transfer controls and holding limits are not checked.
+
+After the positive runs, two negative cases use the delegated capture: a direct
+permission set with one altered byte must fail authentication, and a plan without the
+role table must execute the direct-grant mint and then refuse the role-authorized burn.

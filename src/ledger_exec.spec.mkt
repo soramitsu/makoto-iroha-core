@@ -43,6 +43,21 @@ pub struct Ledger {
     tables: Tables,
     schedule: [u8; 16384],
     schedule_len: usize,
+    /// Complete direct permission sets and the registered role table, proven by authenticate.
+    authority: [u8; 4096],
+    authority_used: usize,
+    direct_starts: [usize; 4],
+    direct_ends: [usize; 4],
+    direct_signers: [usize; 4],
+    directs: usize,
+    roles_start: usize,
+    roles_end: usize,
+    has_roles: bool,
+    /// Role rows that a selected signer holds, proven by its world.account_roles row.
+    assigned_starts: [usize; 16],
+    assigned_ends: [usize; 16],
+    assigned_signers: [usize; 16],
+    assignments: usize,
 }
 
 /// Result of one executed block.
@@ -71,6 +86,12 @@ pub fn set_holding(
 pub fn set_parameters(ledger: &mut Ledger, parameters: &[u8], used: usize) -> bool;
 /// Select the exact bare ConsensusSchedule World value of the applied cut.
 pub fn set_schedule(ledger: &mut Ledger, value: &[u8], used: usize) -> bool;
+/// Select a selected account's complete bare direct permission set. Mint and burn grants in it
+/// authorize the account once authenticate proves the set.
+pub fn add_permissions(ledger: &mut Ledger, original: &[u8], used: usize, key: [u8; 32]) -> bool;
+/// Select the complete bare registered role table. Authenticate proves the table and each role
+/// a selected account holds; mint and burn grants of those roles then authorize it.
+pub fn add_roles(ledger: &mut Ledger, original: &[u8], used: usize) -> bool;
 /// Compute the complete World commitment from the snapshot and authenticate every selected
 /// original against it. The returned state carries no externally supplied root.
 pub fn authenticate(ledger: &mut Ledger, world: &[u8], used: usize) -> bool;

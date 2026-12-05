@@ -335,8 +335,8 @@ fn report(ledger: &ledger_exec::Ledger, chosen: &Selection) -> bool
 }
 
 // Plan: "LEX1", network[32], chain u32, opening height u64, accounts, definitions, holdings,
-// Parameters, the opening executed block (schedule source), the opening World and the
-// executed blocks to replay. Only resultless proposals reach the executor.
+// Parameters, the opening executed block (schedule source), direct permission sets (key and
+// original), an optional role table, the opening World and the executed blocks to replay. Only resultless proposals reach the executor.
 fn execute(plan: &[u8], used: usize, world: &mut [u8], wire: &mut [u8], proposal: &mut [u8]) -> u8
     uses io
 {
@@ -433,6 +433,30 @@ fn execute(plan: &[u8], used: usize, world: &mut [u8], wire: &mut [u8], proposal
     let scheduled = ledger_exec::set_schedule(&mut ledger, &schedule, schedule_size);
     if !c.ok || !scheduled {
         return refuse(6);
+    }
+    let directs_word = take_word(&plan, &mut c, 1);
+    let directs = directs_word as usize;
+    i = 0;
+    while i < directs && i < 4
+        decreases 4 - i
+    {
+        let key = take_hash(&plan, &mut c);
+        let mut original = [0u8; 4096];
+        let n = take_blob(&plan, &mut c, &mut original);
+        let added = ledger_exec::add_permissions(&mut ledger, &original, n, key);
+        if !c.ok || !added {
+            return refuse(12);
+        }
+        i += 1;
+    }
+    let roles_word = take_word(&plan, &mut c, 1);
+    if roles_word == 1 {
+        let mut original = [0u8; 4096];
+        let n = take_blob(&plan, &mut c, &mut original);
+        let added = ledger_exec::add_roles(&mut ledger, &original, n);
+        if !c.ok || !added {
+            return refuse(12);
+        }
     }
     let world_size = take_blob(&plan, &mut c, &mut world);
     let authenticated = ledger_exec::authenticate(&mut ledger, &world, world_size);

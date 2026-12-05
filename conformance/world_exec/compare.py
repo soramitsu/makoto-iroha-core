@@ -159,7 +159,7 @@ def blob(data):
     return u32(len(data)) + data
 
 
-def plan(capture):
+def plan(capture, alter_direct=False, drop_roles=False):
     """Build the driver input from the opening originals and the executed blocks."""
     opening = json.loads((capture / "opening.json").read_text())
     height = opening["parent_height"]
@@ -179,7 +179,11 @@ def plan(capture):
         raise ValueError("shared-currency opening holdings disagree")
     wires = sorted((int(p.name.split(".")[0]) for p in capture.glob("*.wire")))
     blocks = [h for h in wires if h > height]
-    out = bytearray(b"LEX1" + network + u32(65536) + height.to_bytes(8, "little"))
+    chain = 65536
+    for name in ("checkpoint.json", f"checkpoint-H{height}.json"):
+        if (capture / name).is_file():
+            chain = json.loads((capture / name).read_text()).get("chain_discriminant", chain)
+    out = bytearray(b"LEX1" + network + u32(chain) + height.to_bytes(8, "little"))
     out += bytes([len(keys)]) + b"".join(keys)
     out += bytes([len(originals)]) + b"".join(i + blob(o) for i, o in originals)
     out += bytes([len(holdings)])
@@ -187,6 +191,13 @@ def plan(capture):
         out += ident + key + bytes([balance is not None]) + blob((balance or "").encode())
     out += blob((capture / "parameters.bare").read_bytes())
     out += blob((capture / f"{height}.wire").read_bytes())
+    directs = [(k, capture / f"{height}.permissions-{k.hex()}.bare") for k in keys]
+    directs = [(k, p.read_bytes()) for k, p in directs if p.is_file()]
+    if alter_direct:
+        directs = [(k, o[:-1] + bytes([o[-1] ^ 1])) for k, o in directs]
+    out += bytes([len(directs)]) + b"".join(k + blob(o) for k, o in directs)
+    roles = capture / f"{height}.roles.bare"
+    out += bytes([1]) + blob(roles.read_bytes()) if roles.is_file() and not drop_roles else bytes([0])
     out += blob((capture / f"{height}.world.nrt").read_bytes())
     out += bytes([len(blocks)]) + b"".join(blob((capture / f"{h}.wire").read_bytes()) for h in blocks)
     return bytes(out), height, blocks, selected, fee_id, keys
@@ -277,6 +288,28 @@ def compare_execution(driver, capture, report, scratch):
     return counts
 
 
+def negative(driver, evidence, report, scratch):
+    """Altered or missing authority originals must stop execution instead of changing the result."""
+    capture = evidence / "makoto-delegated-history-supply-20261204"
+    cases = (
+        ("altered direct permission set", dict(alter_direct=True), ["refused 7"], 0),
+        ("role table omitted", dict(drop_roles=True), ["refused 10"], 1),
+    )
+    passed = 0
+    for name, options, expected, executed in cases:
+        data = plan(capture, **options)[0]
+        path = scratch / "negative.plan"
+        path.write_bytes(data)
+        run = subprocess.run([driver, "execute", path], capture_output=True, text=True)
+        path.unlink()
+        lines = run.stdout.splitlines()
+        blocks = [l for l in lines if l.startswith("block ")]
+        ok = run.returncode != 0 and lines[-1:] == expected and len(blocks) == executed
+        passed += ok
+        report.append(f"negative {'ok' if ok else 'FAILED'} {name}: {lines[-1:]} after {len(blocks)} blocks")
+    return passed, len(cases)
+
+
 EXECUTED = ("makoto-native-fee-accounting-20261203", "makoto-native-asset-supply-20261204",
             "makoto-governed-fee-supply-qualified-20261204", "makoto-governed-fee-supply-20261204",
             "makoto-shared-fee-qualified-20261204", "makoto-shared-fee-asset-20261204",
@@ -312,6 +345,9 @@ def main():
                 totals[k] = totals.get(k, 0) + v
         report.append(f"Block execution totals: {totals}")
         mismatched += sum(v for k, v in totals.items() if k.endswith("mismatch") or k == "refused")
+        passed, cases = negative(driver, args.evidence.resolve(), report, scratch)
+        report.append(f"Negative execution cases: {passed} of {cases} refused as required")
+        mismatched += cases - passed
     text = "\n".join(report) + "\n"
     if args.report:
         args.report.write_text(text)
