@@ -142,19 +142,176 @@ def compare_roots(driver, evidence, report):
     return matched, mismatched, unmatched
 
 
+def definition_id(original):
+    """The canonical UUID inside an AssetDefinition's element-framed ID field."""
+    start, end = field(original, 0)
+    body = original[start:end]
+    if len(body) != 32 or any(body[i] != 1 for i in range(0, 32, 2)):
+        raise ValueError("unexpected definition ID field")
+    return body[1::2]
+
+
+def u32(n):
+    return n.to_bytes(4, "little")
+
+
+def blob(data):
+    return u32(len(data)) + data
+
+
+def plan(capture):
+    """Build the driver input from the opening originals and the executed blocks."""
+    opening = json.loads((capture / "opening.json").read_text())
+    height = opening["parent_height"]
+    network = bytes.fromhex((capture / "genesis.expected_hash").read_text().split(":")[1].split("#")[0])
+    keys = [bytes.fromhex(a["key"]) for a in opening["accounts"]]
+    selected = bytes.fromhex(opening["definition"])
+    originals = [(selected, (capture / "definition.bare").read_bytes())]
+    fee_original = (capture / "fee-definition.bare").read_bytes()
+    fee_id = definition_id(fee_original)
+    if fee_id != selected:
+        originals.append((fee_id, fee_original))
+    holdings = [(selected, k, a["balance"]) for k, a in zip(keys, opening["accounts"], strict=True)]
+    fees = json.loads((capture / "fee-holdings.json").read_text())
+    if fee_id != selected:
+        holdings += [(fee_id, k, b) for k, b in zip(keys, fees, strict=True)]
+    elif fees != [a["balance"] for a in opening["accounts"]]:
+        raise ValueError("shared-currency opening holdings disagree")
+    wires = sorted((int(p.name.split(".")[0]) for p in capture.glob("*.wire")))
+    blocks = [h for h in wires if h > height]
+    out = bytearray(b"LEX1" + network + u32(65536) + height.to_bytes(8, "little"))
+    out += bytes([len(keys)]) + b"".join(keys)
+    out += bytes([len(originals)]) + b"".join(i + blob(o) for i, o in originals)
+    out += bytes([len(holdings)])
+    for ident, key, balance in holdings:
+        out += ident + key + bytes([balance is not None]) + blob((balance or "").encode())
+    out += blob((capture / "parameters.bare").read_bytes())
+    out += blob((capture / f"{height}.wire").read_bytes())
+    out += blob((capture / f"{height}.world.nrt").read_bytes())
+    out += bytes([len(blocks)]) + b"".join(blob((capture / f"{h}.wire").read_bytes()) for h in blocks)
+    return bytes(out), height, blocks, selected, fee_id, keys
+
+
+def compare_execution(driver, capture, report, scratch):
+    data, opening_height, blocks, selected, fee_id, keys = plan(capture)
+    path = scratch / f"{capture.name}.plan"
+    path.write_bytes(data)
+    run = subprocess.run([driver, "execute", path], capture_output=True, text=True)
+    path.unlink()
+    lines = run.stdout.splitlines()
+    expected = rust_roots(capture)
+    results = {}
+    for name in ("rust-finality.json", "certified-cuts.json"):
+        if (capture / name).is_file():
+            results.update({i["height"]: i["result"] for i in json.loads((capture / name).read_text())})
+    effects = {}
+    if (capture / "rust-effects.json").is_file():
+        effects = {i["height"]: i for i in json.loads((capture / "rust-effects.json").read_text())}
+    roots = {}
+    outcomes = {}
+    holdings = {}
+    supplies = {}
+    for line in lines:
+        words = line.split()
+        if words[0] in ("opening", "block"):
+            roots[int(words[1])] = words[-1]
+        elif words[0] == "outcome":
+            outcomes.setdefault(int(words[1]), []).append(int(words[3]))
+        elif words[0] == "holding":
+            holdings[(int(words[1]), words[2], words[3])] = None if words[4] == "absent" else words[4]
+        elif words[0] == "supply":
+            supplies[(int(words[1]), words[2])] = words[3]
+    counts = {"roots": 0, "root_mismatch": 0, "decisions": 0, "decision_mismatch": 0,
+              "effects": 0, "effect_mismatch": 0}
+    if run.returncode != 0:
+        report.append(f"REFUSED {capture.name}: {run.stdout.strip()} {run.stderr.strip()[:300]}")
+        counts["refused"] = 1
+    for height in [opening_height, *blocks]:
+        if height not in roots:
+            continue
+        sources = expected.get(height, {})
+        wrong = {k: v for k, v in sources.items() if v != roots[height]}
+        if not sources or wrong:
+            counts["root_mismatch"] += 1
+            report.append(f"MISMATCH {capture.name} H{height}: Makoto {roots[height]} Rust {sources}")
+        else:
+            counts["roots"] += 1
+            kind = "opening" if height == opening_height else "executed"
+            report.append(f"match {capture.name} H{height} {kind} root={roots[height]} "
+                          f"sources={','.join(sorted(sources))}")
+        if height == opening_height:
+            continue
+        ours = outcomes.get(height, [])
+        if height in results:
+            certified = subprocess.check_output(
+                [driver, "decisions", capture / f"{height}.wire", str(height), results[height]], text=True)
+            theirs = [int(l.split()[3]) for l in certified.splitlines() if l.startswith("decision ")]
+            if [int(o == 1) for o in ours] == theirs:
+                counts["decisions"] += len(theirs)
+            else:
+                counts["decision_mismatch"] += 1
+                report.append(f"MISMATCH {capture.name} H{height}: outcomes {ours} certified {theirs}")
+        effect = effects.get(height)
+        if effect:
+            observed = []
+            want = []
+            for key, account in zip(keys, effect["accounts"], strict=True):
+                observed.append(holdings.get((height, selected.hex(), key.hex())))
+                want.append(account["balance"])
+            if "fee_holdings" in effect and fee_id != selected:
+                observed += [holdings.get((height, fee_id.hex(), k.hex())) for k in keys]
+                want += effect["fee_holdings"]
+            if "fee_supply" in effect:
+                observed.append(supplies.get((height, fee_id.hex())))
+                want.append(effect["fee_supply"])
+            if "asset_supply" in effect:
+                observed.append(supplies.get((height, selected.hex())))
+                want.append(effect["asset_supply"])
+            outcome_ok = effect["outcome"] == ("applied" if ours == [1] else "rejected") or len(ours) != 1
+            if observed == want and outcome_ok:
+                counts["effects"] += 1
+            else:
+                counts["effect_mismatch"] += 1
+                report.append(f"MISMATCH {capture.name} H{height}: effects {observed} {ours} Rust {want} "
+                              f"{effect['outcome']}")
+    return counts
+
+
+EXECUTED = ("makoto-native-fee-accounting-20261203", "makoto-native-asset-supply-20261204",
+            "makoto-governed-fee-supply-qualified-20261204", "makoto-governed-fee-supply-20261204",
+            "makoto-shared-fee-qualified-20261204", "makoto-shared-fee-asset-20261204",
+            "makoto-delegated-history-supply-20261204")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--kamotsu", type=Path, required=True)
     parser.add_argument("--evidence", type=Path, required=True,
                         help="directory holding the makoto-* captures (the Rust checkout's dist/)")
     parser.add_argument("--report", type=Path)
+    parser.add_argument("--execute", nargs="*", default=None,
+                        help="captures to execute from their opening cut (default: the supported set)")
+    parser.add_argument("--scratch", type=Path, default=HERE / "target/plans")
     args = parser.parse_args()
+    if args.execute is not None and not args.execute:
+        args.execute = list(EXECUTED)
     driver = build(args.kamotsu.resolve())
     report = []
     matched, mismatched, unmatched = compare_roots(driver, args.evidence.resolve(), report)
     summary = (f"World commitment: {matched} snapshots match every Rust root, {mismatched} differ, "
                f"{unmatched} have no Rust root to compare.")
     report.append(summary)
+    if args.execute:
+        totals = {}
+        scratch = args.scratch.resolve()
+        scratch.mkdir(parents=True, exist_ok=True)
+        for name in args.execute:
+            counts = compare_execution(driver, args.evidence.resolve() / name, report, scratch)
+            report.append(f"{name}: {counts}")
+            for k, v in counts.items():
+                totals[k] = totals.get(k, 0) + v
+        report.append(f"Block execution totals: {totals}")
+        mismatched += sum(v for k, v in totals.items() if k.endswith("mismatch") or k == "refused")
     text = "\n".join(report) + "\n"
     if args.report:
         args.report.write_text(text)

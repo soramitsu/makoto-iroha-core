@@ -56,3 +56,10 @@ pub fn default_account(claims: &mut [u8], index: usize, key: [u8; 32]) -> bool;
 
 /// Require the baseline World executor singleton to be the native Initial executor.
 pub fn initial_executor(claims: &mut [u8], index: usize) -> bool;
+
+/// World value hash of a canonical bare Quantity, as stored in world.assets.
+pub fn quantity_value(q: Quantity) -> Option<[u8; 32]>;
+/// world.assets key hash of the Global AssetId for an Ed25519 holder.
+pub fn asset_key(id: [u8; 16], key: [u8; 32]) -> Option<[u8; 32]>;
+/// world.accounts key hash of the domainless Ed25519 AccountId.
+pub fn account_key(key: [u8; 32]) -> Option<[u8; 32]>;

@@ -61,6 +61,8 @@ pub fn open(
     claims: &[u8],
     count: usize,
 ) -> Option<Lattice>;
+/// The commitment of a World with no rows under the schema.
+pub fn empty(schema: [u8; 32]) -> Lattice;
 /// The World root committed by a lattice.
 pub fn root(lattice: &Lattice) -> [u8; 32];
 /// Replace one table row. None denotes an absent row on either side. The caller must know the

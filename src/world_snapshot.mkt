@@ -463,6 +463,10 @@ pub fn commitment(wire: &[u8], used: usize, schema: [u8; 32]) -> Option<Lattice>
     open(&wire, used, schema, &none, 0)
 }
 
+pub fn empty(schema: [u8; 32]) -> Lattice {
+    Lattice { schema: schema, count: 0, lanes: [0u16; 1024] }
+}
+
 pub fn root(lattice: &Lattice) -> [u8; 32] {
     world_root(lattice.schema, lattice.count, &lattice.lanes)
 }

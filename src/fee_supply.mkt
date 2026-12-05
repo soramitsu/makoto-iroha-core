@@ -73,20 +73,43 @@ pub fn claim_total(
     with_total(&mut claims, index, &definition, used, fields, total)
 }
 
-fn with_total(
-    claims: &mut [u8],
-    index: usize,
+pub fn stored_value(
+    definition: &[u8],
+    used: usize,
+    id: [u8; 16],
+    total: Quantity,
+) -> Option<[u8; 32]> {
+    let fields = match asset_rows::definition_fields(&definition, used, id) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if total.scale > fields.scale || original(&definition, fields) == None {
+        return None;
+    }
+    stored_hash(&definition, used, fields, total)
+}
+
+pub fn definition_key(definition: &[u8], used: usize, id: [u8; 16]) -> Option<[u8; 32]> {
+    match asset_rows::definition_fields(&definition, used, id) {
+        Some(fields) => world_snapshot::value_hash(&definition, fields.key.start, fields.key.end),
+        None => None,
+    }
+}
+
+fn stored_hash(
     definition: &[u8],
     used: usize,
     fields: DefinitionFields,
     after: Quantity,
-) -> bool {
+) -> Option<[u8; 32]> {
     let mut encoded = [0u8; 75];
     let written = asset_rows::write_quantity(after, &mut encoded);
     let n = match written {
         Some(v) => v,
         None => {
-            return false;
+            return None;
         }
     };
     // The bare Quantity and its compact field are shorter than the two-byte ULEB threshold.
@@ -101,7 +124,7 @@ fn with_total(
     }
     let replaced = Span { start: fields.prefix, end: fields.supply.end };
     let none = [1u8, 0];
-    let digest = match world_snapshot::replaced_hash(
+    world_snapshot::replaced_hash(
         &definition,
         used,
         fields.alias,
@@ -110,7 +133,18 @@ fn with_total(
         replaced,
         &field,
         n + 1,
-    ) {
+    )
+}
+
+fn with_total(
+    claims: &mut [u8],
+    index: usize,
+    definition: &[u8],
+    used: usize,
+    fields: DefinitionFields,
+    after: Quantity,
+) -> bool {
+    let digest = match stored_hash(&definition, used, fields, after) {
         Some(v) => v,
         None => {
             return false;

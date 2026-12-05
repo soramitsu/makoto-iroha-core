@@ -1,0 +1,1733 @@
+use payload::Span;
+use payload::Layout;
+use transfer_input::Batch;
+use asset_amount_isi::Kind;
+use compact_record::Reader;
+
+// Capacity of the selected tables: 16 accounts and 4 definitions, so 64 balance slots.
+fn slot(definition: usize, account: usize) -> usize {
+    definition * 16 + account
+}
+
+fn empty_tables() -> Tables {
+    Tables {
+        known: [false; 64],
+        present: [false; 64],
+        magnitudes: [0u8; 4096],
+        scales: [0u32; 64],
+        totals: [0u8; 256],
+        total_scales: [0u32; 4],
+    }
+}
+
+fn zero_schedule() -> fee_receipt::Schedule {
+    let z = quantity::zero();
+    fee_receipt::Schedule { asset: [0u8; 16], base: z, per_byte: z, per_instruction: z, per_gas: z }
+}
+
+pub fn new(network: [u8; 32], height: u64, chain: u32) -> Ledger {
+    Ledger {
+        lattice: world_snapshot::empty(asset_rows::baseline_schema()),
+        height: height,
+        network: network,
+        chain: chain,
+        ready: false,
+        fees: zero_schedule(),
+        has_parameters: false,
+        parameters_claim: [0u8; 96],
+        keys: [0u8; 512],
+        accounts: 0,
+        ids: [0u8; 64],
+        definitions: 0,
+        originals: [0u8; 8192],
+        lengths: [0usize; 4],
+        max_scales: [0u32; 4],
+        infinite: [false; 4],
+        owners: [0u8; 128],
+        owned: [false; 4],
+        required: [false; 4],
+        bound: [false; 64],
+        tables: empty_tables(),
+        schedule: [0u8; 16384],
+        schedule_len: 0,
+    }
+}
+
+fn key_at(ledger: &Ledger, index: usize) -> [u8; 32] {
+    let mut k = [0u8; 32];
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        k[i] = ledger.keys[index * 32 + i];
+        i += 1;
+    }
+    k
+}
+
+fn id_at(ledger: &Ledger, index: usize) -> [u8; 16] {
+    let mut v = [0u8; 16];
+    let mut i: usize = 0;
+    while i < 16
+        decreases 16 - i
+    {
+        v[i] = ledger.ids[index * 16 + i];
+        i += 1;
+    }
+    v
+}
+
+fn owner_at(ledger: &Ledger, index: usize) -> [u8; 32] {
+    let mut k = [0u8; 32];
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        k[i] = ledger.owners[index * 32 + i];
+        i += 1;
+    }
+    k
+}
+
+fn account_index(ledger: &Ledger, key: [u8; 32]) -> Option<usize> {
+    let mut i: usize = 0;
+    while i < ledger.accounts && i < 16
+        decreases 16 - i
+    {
+        if key_at(&ledger, i) == key {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn definition_index(ledger: &Ledger, id: [u8; 16]) -> Option<usize> {
+    let mut i: usize = 0;
+    while i < ledger.definitions && i < 4
+        decreases 4 - i
+    {
+        if id_at(&ledger, i) == id {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn get(t: &Tables, s: usize) -> Option<Quantity> {
+    if s >= 64 || !t.present[s] {
+        return None;
+    }
+    let mut q = quantity::zero();
+    q.scale = t.scales[s];
+    let mut i: usize = 0;
+    while i < 64
+        decreases 64 - i
+    {
+        q.magnitude[i] = t.magnitudes[s * 64 + i];
+        i += 1;
+    }
+    Some(q)
+}
+
+fn put(t: &mut Tables, s: usize, present: bool, amount: Quantity) {
+    if s >= 64 {
+        return;
+    }
+    let value = if present { amount } else { quantity::zero() };
+    t.present[s] = present;
+    t.scales[s] = value.scale;
+    let mut i: usize = 0;
+    while i < 64
+        decreases 64 - i
+    {
+        t.magnitudes[s * 64 + i] = value.magnitude[i];
+        i += 1;
+    }
+}
+
+fn total(t: &Tables, d: usize) -> Quantity {
+    let mut q = quantity::zero();
+    if d >= 4 {
+        return q;
+    }
+    q.scale = t.total_scales[d];
+    let mut i: usize = 0;
+    while i < 64
+        decreases 64 - i
+    {
+        q.magnitude[i] = t.totals[d * 64 + i];
+        i += 1;
+    }
+    q
+}
+
+fn set_total(t: &mut Tables, d: usize, amount: Quantity) {
+    if d >= 4 {
+        return;
+    }
+    t.total_scales[d] = amount.scale;
+    let mut i: usize = 0;
+    while i < 64
+        decreases 64 - i
+    {
+        t.totals[d * 64 + i] = amount.magnitude[i];
+        i += 1;
+    }
+}
+
+pub fn add_account(ledger: &mut Ledger, key: [u8; 32]) -> bool {
+    if ledger.ready || ledger.accounts >= 16 || account_index(&ledger, key) != None {
+        return false;
+    }
+    if asset_rows::account_key(key) == None {
+        return false;
+    }
+    let at = ledger.accounts;
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        ledger.keys[at * 32 + i] = key[i];
+        i += 1;
+    }
+    ledger.accounts = at + 1;
+    true
+}
+
+// Copy the original definition into its fixed slot of the ledger.
+fn original_into(ledger: &mut Ledger, d: usize, original: &[u8], used: usize) {
+    let mut i: usize = 0;
+    while i < used && i < 2048
+        decreases 2048 - i
+    {
+        ledger.originals[d * 2048 + i] = original[i];
+        i += 1;
+    }
+    ledger.lengths[d] = used;
+}
+
+fn original_of(ledger: &Ledger, d: usize, out: &mut [u8; 2048]) -> usize {
+    let n = ledger.lengths[d];
+    let mut i: usize = 0;
+    while i < n && i < 2048
+        decreases 2048 - i
+    {
+        out[i] = ledger.originals[d * 2048 + i];
+        i += 1;
+    }
+    n
+}
+
+pub fn add_definition(ledger: &mut Ledger, original: &[u8], used: usize, id: [u8; 16]) -> bool {
+    if ledger.ready
+        || ledger.definitions >= 4
+        || used > 2048
+        || used > original.len()
+        || definition_index(&ledger, id) != None {
+        return false;
+    }
+    let fields = match asset_rows::definition_fields(&original, used, id) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let opening = match fee_supply::opening(&original, used, id) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let d = ledger.definitions;
+    original_into(&mut ledger, d, &original, used);
+    let mut i: usize = 0;
+    while i < 16
+        decreases 16 - i
+    {
+        ledger.ids[d * 16 + i] = id[i];
+        i += 1;
+    }
+    ledger.max_scales[d] = fields.scale;
+    ledger.infinite[d] = compact_record::word(&original, fields.mintable, 4) == Some(0u64);
+    match account_id::ed25519_key_at(&original, fields.owner.start, fields.owner.end) {
+        Some(owner) => {
+            ledger.owned[d] = true;
+            i = 0;
+            while i < 32
+                decreases 32 - i
+            {
+                ledger.owners[d * 32 + i] = owner[i];
+                i += 1;
+            }
+        },
+        None => {
+            ledger.owned[d] = false;
+        }
+    }
+    set_total(&mut ledger.tables, d, opening);
+    ledger.definitions = d + 1;
+    true
+}
+
+pub fn set_holding(
+    ledger: &mut Ledger,
+    id: [u8; 16],
+    key: [u8; 32],
+    balance: Option<Quantity>,
+) -> bool {
+    if ledger.ready {
+        return false;
+    }
+    let d = match definition_index(&ledger, id) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let a = match account_index(&ledger, key) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let s = slot(d, a);
+    if ledger.tables.known[s] {
+        return false;
+    }
+    match balance {
+        Some(q) => {
+            if q == quantity::zero() || !quantity::valid(q) || q.scale > ledger.max_scales[d] {
+                return false;
+            }
+            put(&mut ledger.tables, s, true, q);
+        },
+        None => {
+            put(&mut ledger.tables, s, false, quantity::zero());
+        }
+    }
+    ledger.tables.known[s] = true;
+    true
+}
+
+pub fn set_parameters(ledger: &mut Ledger, parameters: &[u8], used: usize) -> bool {
+    if ledger.ready || ledger.has_parameters {
+        return false;
+    }
+    let mut claim = [0u8; 96];
+    let decoded = root_fee_policy::claim(&parameters, used, &mut claim, 0);
+    match decoded {
+        Some(policy) => {
+            ledger.fees = policy;
+            ledger.parameters_claim = claim;
+            ledger.has_parameters = true;
+            true
+        },
+        None => false,
+    }
+}
+
+#[derive(Copy)]
+struct Slot {
+    // Element including its length prefix, and its exact content.
+    whole: Span,
+    content: Span,
+    height: u64,
+    // Position of the 8 height bytes, the epoch context and the parameters.
+    height_at: usize,
+    context: Span,
+    params: Span,
+}
+
+#[derive(Copy)]
+struct Window {
+    base: usize,
+    first: Slot,
+    second: Slot,
+    third: Slot,
+}
+
+fn same(d: &[u8], a: Span, b: Span) -> bool {
+    if a.end - a.start != b.end - b.start {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < a.end - a.start
+        decreases a.end - a.start - i
+    {
+        if d[a.start + i] != d[b.start + i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn ready_slot(d: &[u8], r: &mut Reader) -> Option<Slot> {
+    let start = r.at;
+    let content = compact_record::field(&d, &mut r);
+    if !r.ok {
+        return None;
+    }
+    let tag = match payload::read_tag(&d, content.start, content.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if tag.value != 0 {
+        return None;
+    }
+    let mut outer = compact_record::reader(&d, Span { start: tag.next, end: content.end });
+    let config = compact_record::field(&d, &mut outer);
+    if !compact_record::done(&outer) {
+        return None;
+    }
+    let mut c = compact_record::reader(&d, config);
+    let height = compact_record::field(&d, &mut c);
+    let context = compact_record::field(&d, &mut c);
+    let params = compact_record::field(&d, &mut c);
+    if !compact_record::done(&c) || height.end - height.start != 8 {
+        return None;
+    }
+    let h = match compact_record::word(&d, height, 8) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    Some(Slot {
+        whole: Span { start: start, end: content.end },
+        content: content,
+        height: h,
+        height_at: height.start,
+        context: context,
+        params: params,
+    })
+}
+
+fn window(d: &[u8], used: usize) -> Option<Window> {
+    let mut r = compact_record::reader(&d, Span { start: 0, end: used });
+    let entries = compact_record::field(&d, &mut r);
+    if !compact_record::done(&r) {
+        return None;
+    }
+    let n = match payload::read_count(&d, entries.start, entries.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if n.value != 3 {
+        return None;
+    }
+    let mut e = compact_record::reader(&d, Span { start: n.next, end: entries.end });
+    let first_call = ready_slot(&d, &mut e);
+    let first = match first_call {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let second_call = ready_slot(&d, &mut e);
+    let second = match second_call {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let third_call = ready_slot(&d, &mut e);
+    let third = match third_call {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !compact_record::done(&e)
+        || first.height == u64::MAX
+        || second.height != first.height + 1
+        || third.height != first.height + 2
+        || !same(&d, first.context, second.context)
+        || !same(&d, first.context, third.context)
+        || first.whole.end - first.whole.start != third.whole.end - third.whole.start
+        || second.whole.end - second.whole.start != third.whole.end - third.whole.start {
+        return None;
+    }
+    Some(Window { base: n.next, first: first, second: second, third: third })
+}
+
+// The last height authorized by the epoch context, from ValidatorEpochContextV1.authorization.
+fn epoch_last(d: &[u8], context: Span) -> Option<u64> {
+    let mut r = compact_record::reader(&d, context);
+    let _layout = compact_record::field(&d, &mut r);
+    let _version = compact_record::field(&d, &mut r);
+    let _network = compact_record::field(&d, &mut r);
+    let _mode = compact_record::field(&d, &mut r);
+    let authorization = compact_record::field(&d, &mut r);
+    if !r.ok {
+        return None;
+    }
+    let mut a = compact_record::reader(&d, authorization);
+    let _auth_version = compact_record::field(&d, &mut a);
+    let _auth_network = compact_record::field(&d, &mut a);
+    let _epoch = compact_record::field(&d, &mut a);
+    let first = compact_record::field(&d, &mut a);
+    let last = compact_record::field(&d, &mut a);
+    if !a.ok {
+        return None;
+    }
+    let lo = match compact_record::word(&d, first, 8) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let hi = match compact_record::word(&d, last, 8) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if lo > hi { None } else { Some(hi) }
+}
+
+pub fn set_schedule(ledger: &mut Ledger, value: &[u8], used: usize) -> bool {
+    if ledger.ready || used > 16384 || used > value.len() {
+        return false;
+    }
+    let w = match window(&value, used) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if w.first.height != ledger.height {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < used
+        decreases used - i
+    {
+        ledger.schedule[i] = value[i];
+        i += 1;
+    }
+    ledger.schedule_len = used;
+    true
+}
+
+fn schedule_hash(ledger: &Ledger) -> Option<[u8; 32]> {
+    world_snapshot::value_hash(&ledger.schedule, 0, ledger.schedule_len)
+}
+
+// Advance the retained window by one applied height without a boundary. The new last slot
+// keeps the epoch context and takes the lag-two parameters of the unchanged Parameters cell,
+// which equal those the previous execution assigned to the current last slot.
+fn advance_schedule(ledger: &mut Ledger, height: u64) -> bool {
+    let n = ledger.schedule_len;
+    let w = match window(&ledger.schedule, n) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if w.first.height + 1 != height || height > u64::MAX - 2 {
+        return false;
+    }
+    let last = match epoch_last(&ledger.schedule, w.third.context) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if height + 2 > last {
+        return false;
+    }
+    let size = w.first.whole.end - w.first.whole.start;
+    let mut next = ledger.schedule;
+    let mut i: usize = 0;
+    while i < 2 * size
+        decreases 2 * size - i
+    {
+        next[w.base + i] = ledger.schedule[w.second.whole.start + i];
+        i += 1;
+    }
+    i = 0;
+    while i < size
+        decreases size - i
+    {
+        next[w.base + 2 * size + i] = ledger.schedule[w.third.whole.start + i];
+        i += 1;
+    }
+    let at = w.base + 2 * size + (w.third.height_at - w.third.whole.start);
+    let written = payload::write_word(&mut next, at, 8, height + 2);
+    if written != Some(at + 8) {
+        return false;
+    }
+    let check = window(&next, n);
+    match check {
+        Some(v) => {
+            if v.first.height != height {
+                return false;
+            }
+        },
+        None => {
+            return false;
+        }
+    }
+    ledger.schedule = next;
+    true
+}
+
+pub fn authenticate(ledger: &mut Ledger, world: &[u8], used: usize) -> bool {
+    if ledger.ready || !ledger.has_parameters || ledger.schedule_len == 0 || ledger.accounts == 0 {
+        return false;
+    }
+    let mut claims = [0u8; 8448];
+    let mut n: usize = 0;
+    let accounts = b"world.accounts";
+    let mut a: usize = 0;
+    while a < ledger.accounts && a < 16
+        decreases 16 - a
+    {
+        let key = match asset_rows::account_key(key_at(&ledger, a)) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let ok = world_snapshot::present(&mut claims, n, &accounts, key);
+        if !ok {
+            return false;
+        }
+        n += 1;
+        a += 1;
+    }
+    let definitions = b"world.asset_definitions";
+    let mut buffer = [0u8; 2048];
+    let mut d: usize = 0;
+    while d < ledger.definitions && d < 4
+        decreases 4 - d
+    {
+        let id = id_at(&ledger, d);
+        let size = original_of(&ledger, d, &mut buffer);
+        let key = fee_supply::definition_key(&buffer, size, id);
+        let value = fee_supply::stored_value(&buffer, size, id, total(&ledger.tables, d));
+        let staged = match key {
+            Some(k) => world_snapshot::claim(&mut claims, n, &definitions, k, value),
+            None => false,
+        };
+        if !staged || value == None {
+            return false;
+        }
+        n += 1;
+        let policy = issuer_policy::subjects(
+            &buffer,
+            size,
+            ledger.chain,
+            &ledger.keys,
+            ledger.accounts,
+        );
+        match policy {
+            Some(p) => {
+                ledger.required[d] = p.required;
+                a = 0;
+                while a < 16
+                    decreases 16 - a
+                {
+                    ledger.bound[slot(d, a)] = p.bound[a];
+                    a += 1;
+                }
+            },
+            None => {
+                return false;
+            }
+        }
+        a = 0;
+        while a < ledger.accounts && a < 16
+            decreases 16 - a
+        {
+            let s = slot(d, a);
+            if ledger.tables.known[s] {
+                let ok = asset_rows::balance_claim(
+                    &mut claims,
+                    n,
+                    id,
+                    key_at(&ledger, a),
+                    get(&ledger.tables, s),
+                );
+                if !ok {
+                    return false;
+                }
+                n += 1;
+            }
+            a += 1;
+        }
+        d += 1;
+    }
+    let mut i: usize = 0;
+    while i < 96
+        decreases 96 - i
+    {
+        claims[n * 96 + i] = ledger.parameters_claim[i];
+        i += 1;
+    }
+    n += 1;
+    let cell = b"world.consensus_schedule";
+    let digest = match schedule_hash(&ledger) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let staged = world_snapshot::cell(&mut claims, n, &cell, digest);
+    if !staged {
+        return false;
+    }
+    n += 1;
+    let opened = world_snapshot::open(&world, used, asset_rows::baseline_schema(), &claims, n);
+    match opened {
+        Some(l) => {
+            ledger.lattice = l;
+            ledger.ready = true;
+            true
+        },
+        None => false,
+    }
+}
+
+pub fn root(ledger: &Ledger) -> [u8; 32] {
+    world_snapshot::root(&ledger.lattice)
+}
+
+pub fn holding(ledger: &Ledger, id: [u8; 16], key: [u8; 32]) -> Option<Option<Quantity>> {
+    let d = match definition_index(&ledger, id) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let a = match account_index(&ledger, key) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let s = slot(d, a);
+    if !ledger.tables.known[s] {
+        return None;
+    }
+    Some(get(&ledger.tables, s))
+}
+
+pub fn supply(ledger: &Ledger, id: [u8; 16]) -> Option<Quantity> {
+    match definition_index(&ledger, id) {
+        Some(d) => Some(total(&ledger.tables, d)),
+        None => None,
+    }
+}
+
+// The definition owner may mint; a holder may transfer or burn its own balance and the owner
+// may burn any holding. Delegated permissions are outside this projection.
+fn authorized(
+    ledger: &Ledger,
+    d: usize,
+    signer: [u8; 32],
+    leg: asset_amount_isi::Instruction,
+) -> bool {
+    let owner = ledger.owned[d] && owner_at(&ledger, d) == signer;
+    if leg.kind == Kind::Mint {
+        owner
+    } else {
+        leg.asset.holder == signer || (leg.kind == Kind::Burn && owner)
+    }
+}
+
+fn change_supply(
+    ledger: &Ledger,
+    d: usize,
+    leg: asset_amount_isi::Instruction,
+    holder: usize,
+    state: &mut Tables,
+) -> Option<u8> {
+    let zero = quantity::zero();
+    let s = slot(d, holder);
+    if !state.known[s] {
+        return None;
+    }
+    let mint = leg.kind == Kind::Mint;
+    let held = match get(&state, s) {
+        Some(q) => q,
+        None => zero,
+    };
+    if mint && leg.amount == zero {
+        return Some(131u8);
+    }
+    // The Rust fee-custody guard runs for any ordinary burn before quantity and issuer checks.
+    if !mint && !quantity::at_most(leg.amount, held) {
+        return Some(130u8);
+    }
+    if leg.amount.scale > ledger.max_scales[d] || (!mint && leg.amount == zero) {
+        return None;
+    }
+    if ledger.required[d] && !ledger.bound[s] {
+        return Some(2u8 + holder as u8);
+    }
+    if mint && !ledger.infinite[d] {
+        return None;
+    }
+    let changed = if mint {
+        quantity::checked_add(held, leg.amount)
+    } else {
+        quantity::checked_sub(held, leg.amount)
+    };
+    let after = match changed {
+        Some(q) => q,
+        None => {
+            return None;
+        }
+    };
+    let supply = total(&state, d);
+    let moved = if mint {
+        quantity::checked_add(supply, leg.amount)
+    } else {
+        quantity::checked_sub(supply, leg.amount)
+    };
+    let supply_after = match moved {
+        Some(q) => q,
+        None => {
+            return None;
+        }
+    };
+    put(&mut state, s, after != zero, after);
+    set_total(&mut state, d, supply_after);
+    Some(1u8)
+}
+
+#[derive(Copy)]
+struct Local {
+    code: u8,
+    gas: u64,
+}
+
+// Decode and authorize every signed instruction, keeping the first handler refusal.
+// The staged effects become visible only if all instructions apply.
+fn transaction(
+    ledger: &Ledger,
+    data: &[u8],
+    batch: &mut Batch,
+    state: &mut Tables,
+) -> Option<Local> {
+    if batch.count == 0 {
+        return None;
+    }
+    let mut staged: Tables = state;
+    let mut outcome = 1u8;
+    let mut gas = 0u64;
+    while batch.remaining > 0
+        decreases batch.remaining
+    {
+        let decoded = asset_amount_isi::next(&data, &mut batch);
+        let leg = match decoded {
+            Some(t) => t,
+            None => {
+                return None;
+            }
+        };
+        let cost = asset_amount_isi::gas(leg);
+        if cost > u64::MAX - gas {
+            return None;
+        }
+        gas += cost;
+        let d = match definition_index(&ledger, leg.asset.definition) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let from = match account_index(&ledger, leg.asset.holder) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if !authorized(&ledger, d, batch.authority, leg) {
+            return None;
+        }
+        if leg.kind != Kind::Transfer {
+            if outcome == 1 {
+                let changed = change_supply(&ledger, d, leg, from, &mut staged);
+                outcome = match changed {
+                    Some(v) => v,
+                    None => {
+                        return None;
+                    }
+                };
+            }
+        } else {
+            let to = match account_index(&ledger, leg.recipient) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            let source = slot(d, from);
+            let target = slot(d, to);
+            if !staged.known[source] || !staged.known[target] {
+                return None;
+            }
+            if outcome == 1 && ledger.required[d] {
+                if !ledger.bound[source] {
+                    outcome = 2u8 + from as u8;
+                } else if !ledger.bound[target] {
+                    outcome = 2u8 + to as u8;
+                }
+            }
+            if outcome == 1 {
+                let next = asset_balance::transfer(
+                    get(&staged, source),
+                    get(&staged, target),
+                    leg.amount,
+                    from == to,
+                    ledger.max_scales[d],
+                );
+                match next {
+                    Some(v) => {
+                        put(&mut staged, source, v.source_present, v.source);
+                        put(&mut staged, target, true, v.destination);
+                    },
+                    None => {
+                        // Rust distinguishes a missing holding, invalid scale and overflow from an overdraft.
+                        let held = match get(&staged, source) {
+                            Some(q) => q,
+                            None => {
+                                return None;
+                            }
+                        };
+                        if leg.amount.scale > ledger.max_scales[d]
+                            || quantity::at_most(leg.amount, held) {
+                            return None;
+                        }
+                        outcome = 0;
+                    }
+                }
+            }
+        }
+    }
+    if outcome == 1 {
+        state = staged;
+    }
+    Some(Local { code: outcome, gas: gas })
+}
+
+// Burn the measured fee after the transaction's effects, or after their complete rollback.
+fn settle(
+    ledger: &Ledger,
+    batch: &Batch,
+    gas: u64,
+    code: u8,
+    before: &Tables,
+    state: &mut Tables,
+) -> Option<u8> {
+    let zero = quantity::zero();
+    let fee = match fee_receipt::charge_metered(
+        ledger.fees,
+        batch.payload_bytes,
+        batch.count as u64,
+        gas,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if fee == zero {
+        return Some(code);
+    }
+    if batch.fee_asset != ledger.fees.asset || !quantity::at_most(fee, batch.fee_limit) {
+        return None;
+    }
+    let fd = match definition_index(&ledger, ledger.fees.asset) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let payer = match account_index(&ledger, batch.authority) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let s = slot(fd, payer);
+    if !before.known[s] {
+        return None;
+    }
+    // Admission checks the original funds before the transaction runs.
+    let available = match get(&before, s) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !quantity::at_most(fee, available) || (ledger.required[fd] && !ledger.bound[s]) {
+        return None;
+    }
+    let mut verdict = code;
+    let remaining = match get(&state, s) {
+        Some(q) => quantity::checked_sub(q, fee),
+        None => None,
+    };
+    let after = match remaining {
+        Some(q) => q,
+        None => {
+            if code != 1 {
+                return None;
+            }
+            // A completed business overlay that leaves too little for the burn is discarded;
+            // Rust settles the same measured charge from the original balance.
+            verdict = 130;
+            state = before;
+            match quantity::checked_sub(available, fee) {
+                Some(q) => q,
+                None => {
+                    return None;
+                }
+            }
+        }
+    };
+    put(&mut state, s, after != zero, after);
+    let burned = quantity::checked_sub(total(&state, fd), fee);
+    match burned {
+        Some(q) => {
+            set_total(&mut state, fd, q);
+        },
+        None => {
+            return None;
+        }
+    }
+    Some(verdict)
+}
+
+fn proposal_height(data: &[u8], used: usize) -> Option<u64> {
+    let body = match compact_record::signed_block(&data, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut block = compact_record::reader(&data, body);
+    let _signatures = compact_record::field(&data, &mut block);
+    let p = compact_record::field(&data, &mut block);
+    if !block.ok {
+        return None;
+    }
+    let mut original = compact_record::reader(&data, p);
+    let header = compact_record::field(&data, &mut original);
+    if !original.ok || header.end - header.start > 512 {
+        return None;
+    }
+    let mut bytes = [0u8; 512];
+    let n = header.end - header.start;
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        bytes[i] = data[header.start + i];
+        i += 1;
+    }
+    match block_header::decode(&bytes, n) {
+        Some(h) => Some(h.height),
+        None => None,
+    }
+}
+
+// Apply the final tables and schedule to the World commitment, removing each changed
+// element of the applied cut and adding its successor.
+fn commit(ledger: &mut Ledger, next: &Tables, height: u64) -> bool {
+    let mut lattice = ledger.lattice;
+    let assets = b"world.assets";
+    let definitions = b"world.asset_definitions";
+    let mut d: usize = 0;
+    let mut buffer = [0u8; 2048];
+    while d < ledger.definitions && d < 4
+        decreases 4 - d
+    {
+        let id = id_at(&ledger, d);
+        let mut a: usize = 0;
+        while a < ledger.accounts && a < 16
+            decreases 16 - a
+        {
+            let s = slot(d, a);
+            let before = get(&ledger.tables, s);
+            let after = get(&next, s);
+            if ledger.tables.known[s] && before != after {
+                let key = match asset_rows::asset_key(id, key_at(&ledger, a)) {
+                    Some(v) => v,
+                    None => {
+                        return false;
+                    }
+                };
+                let old_value = match before {
+                    Some(q) => asset_rows::quantity_value(q),
+                    None => None,
+                };
+                let new_value = match after {
+                    Some(q) => asset_rows::quantity_value(q),
+                    None => None,
+                };
+                if (before != None && old_value == None) || (after != None && new_value == None) {
+                    return false;
+                }
+                let ok = world_snapshot::update_row(
+                    &mut lattice,
+                    &assets,
+                    key,
+                    old_value,
+                    new_value,
+                );
+                if !ok {
+                    return false;
+                }
+            }
+            a += 1;
+        }
+        let old_total = total(&ledger.tables, d);
+        let new_total = total(&next, d);
+        if old_total != new_total {
+            let size = original_of(&ledger, d, &mut buffer);
+            let key = fee_supply::definition_key(&buffer, size, id);
+            let old_value = fee_supply::stored_value(&buffer, size, id, old_total);
+            let new_value = fee_supply::stored_value(&buffer, size, id, new_total);
+            let k = match key {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+            if old_value == None || new_value == None {
+                return false;
+            }
+            let ok = world_snapshot::update_row(
+                &mut lattice,
+                &definitions,
+                k,
+                old_value,
+                new_value,
+            );
+            if !ok {
+                return false;
+            }
+        }
+        d += 1;
+    }
+    let previous = match schedule_hash(&ledger) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut advanced: Ledger = ledger;
+    let moved = advance_schedule(&mut advanced, height);
+    if !moved {
+        return false;
+    }
+    let successor = match schedule_hash(&advanced) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let cell = b"world.consensus_schedule";
+    let ok = world_snapshot::update_cell(&mut lattice, &cell, previous, successor);
+    if !ok {
+        return false;
+    }
+    ledger.schedule = advanced.schedule;
+    ledger.lattice = lattice;
+    ledger.tables = next;
+    ledger.height = height;
+    true
+}
+
+pub fn execute(
+    ledger: &mut Ledger,
+    proposal: &[u8],
+    used: usize,
+    outcomes: &mut [u8],
+) -> Option<Block> {
+    if !ledger.ready || ledger.height == u64::MAX {
+        return None;
+    }
+    let height = match proposal_height(&proposal, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if height != ledger.height + 1 {
+        return None;
+    }
+    let entries = match transfer_input::entries(&proposal, used) {
+        Some(s) => s,
+        None => {
+            return None;
+        }
+    };
+    let count = match payload::read_count(&proposal, entries.start, entries.end, Layout::Compact) {
+        Some(n) => n,
+        None => {
+            return None;
+        }
+    };
+    if count.value > outcomes.len() as u64 || count.value > 65536 {
+        return None;
+    }
+    let mut verdicts = [0u8; 4096];
+    if count.value > 4096 {
+        return None;
+    }
+    let mut staged: Tables = ledger.tables;
+    let mut at = count.next;
+    let mut i: usize = 0;
+    while i < count.value as usize
+        decreases count.value as usize - i
+    {
+        let entry = match payload::read_field(&proposal, at, entries.end, Layout::Compact) {
+            Some(s) => s,
+            None => {
+                return None;
+            }
+        };
+        let envelope = match transfer_input::envelope(&proposal, entry) {
+            Some(s) => s,
+            None => {
+                return None;
+            }
+        };
+        let mut batch = match transfer_input::open(&proposal, envelope, ledger.network) {
+            Some(b) => b,
+            None => {
+                return None;
+            }
+        };
+        let signed: Batch = batch;
+        let before: Tables = staged;
+        let local_call = transaction(&ledger, &proposal, &mut batch, &mut staged);
+        let local = match local_call {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let settled = settle(&ledger, &signed, local.gas, local.code, &before, &mut staged);
+        verdicts[i] = match settled {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        at = entry.end;
+        i += 1;
+    }
+    if at != entries.end {
+        return None;
+    }
+    let mut next: Ledger = ledger;
+    let committed = commit(&mut next, &staged, height);
+    if !committed {
+        return None;
+    }
+    i = 0;
+    while i < count.value as usize
+        decreases count.value as usize - i
+    {
+        outcomes[i] = verdicts[i];
+        i += 1;
+    }
+    ledger = next;
+    Some(Block {
+        height: height,
+        count: count.value as usize,
+        root: world_snapshot::root(&ledger.lattice),
+    })
+}
+
+pub fn proposal(wire: &[u8], used: usize, out: &mut [u8]) -> Option<usize> {
+    let body = match compact_record::signed_block(&wire, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut block = compact_record::reader(&wire, body);
+    let signatures = compact_record::field(&wire, &mut block);
+    let p = compact_record::field(&wire, &mut block);
+    let _result = compact_record::field(&wire, &mut block);
+    let _certificate = compact_record::field(&wire, &mut block);
+    if !compact_record::done(&block) || body.start != 41 {
+        return None;
+    }
+    let start = signatures.end;
+    let size = 41 + 9 + (p.end - start) + 4;
+    if size > out.len() {
+        return None;
+    }
+    let mut i: usize = 0;
+    while i < 41
+        decreases 41 - i
+    {
+        out[i] = wire[i];
+        i += 1;
+    }
+    out[41] = 8;
+    i = 0;
+    while i < 8
+        decreases 8 - i
+    {
+        out[42 + i] = 0;
+        i += 1;
+    }
+    let mut at: usize = 50;
+    i = start;
+    while i < p.end
+        decreases p.end - i
+    {
+        out[at] = wire[i];
+        at += 1;
+        i += 1;
+    }
+    out[at] = 1;
+    out[at + 1] = 0;
+    out[at + 2] = 1;
+    out[at + 3] = 0;
+    at += 4;
+    let mut crc: u64 = 0;
+    i = 41;
+    while i < at
+        decreases at - i
+    {
+        crc = frame::extend_crc(crc, out[i]);
+        i += 1;
+    }
+    let length = payload::write_word(&mut out, 24, 8, (at - 41) as u64);
+    let checksum = payload::write_word(&mut out, 32, 8, crc);
+    if length != Some(32) || checksum != Some(40) {
+        return None;
+    }
+    match compact_record::signed_block(&out, at) {
+        Some(_) => Some(at),
+        None => None,
+    }
+}
+
+fn copy_field(out: &mut [u8], at: usize, src: &[u8], s: Span) -> Option<usize> {
+    let begun = payload::begin_field(&mut out, at, Layout::Compact);
+    let c = match begun {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let n = s.end - s.start;
+    if c + n > out.len() || s.end > src.len() || s.start > s.end {
+        return None;
+    }
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        out[c + i] = src[s.start + i];
+        i += 1;
+    }
+    let finished = payload::finish_field(&mut out, at, c + n, Layout::Compact);
+    finished
+}
+
+// One Ready ScheduledSlot: tag 0, then the ScheduledConfig {height, epoch, params} field.
+fn write_slot(
+    out: &mut [u8],
+    at: usize,
+    height: u64,
+    src: &[u8],
+    context: Span,
+    params: Span,
+) -> Option<usize> {
+    let begun = payload::begin_field(&mut out, at, Layout::Compact);
+    let element = match begun {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let tagged = payload::write_tag(&mut out, element, Layout::Compact, 0);
+    let c = match tagged {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let opened = payload::begin_field(&mut out, c, Layout::Compact);
+    let config = match opened {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut word = [0u8; 8];
+    let encoded = payload::write_word(&mut word, 0, 8, height);
+    if encoded != Some(8) {
+        return None;
+    }
+    let after_height = payload::write_field(&mut out, config, Layout::Compact, &word);
+    let h = match after_height {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let after_context = copy_field(&mut out, h, &src, context);
+    let e = match after_context {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let after_params = copy_field(&mut out, e, &src, params);
+    let q = match after_params {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let config_end = payload::finish_field(&mut out, c, q, Layout::Compact);
+    let ce = match config_end {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let finished = payload::finish_field(&mut out, at, ce, Layout::Compact);
+    finished
+}
+
+#[derive(Copy)]
+struct Successor {
+    height: u64,
+    params: Span,
+}
+
+fn result_slot(d: &[u8], s: Span) -> Option<Successor> {
+    let tag = match payload::read_tag(&d, s.start, s.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if tag.value != 0 {
+        return None;
+    }
+    let mut r = compact_record::reader(&d, Span { start: tag.next, end: s.end });
+    let height = compact_record::field(&d, &mut r);
+    let params = compact_record::field(&d, &mut r);
+    if !compact_record::done(&r) {
+        return None;
+    }
+    match compact_record::word(&d, height, 8) {
+        Some(h) => Some(Successor { height: h, params: params }),
+        None => None,
+    }
+}
+
+pub fn schedule_original(wire: &[u8], used: usize, out: &mut [u8]) -> Option<usize> {
+    let body = match compact_record::signed_block(&wire, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut block = compact_record::reader(&wire, body);
+    let _signatures = compact_record::field(&wire, &mut block);
+    let _proposal = compact_record::field(&wire, &mut block);
+    let _result = compact_record::field(&wire, &mut block);
+    let certificate = compact_record::field(&wire, &mut block);
+    if !compact_record::done(&block) {
+        return None;
+    }
+    let object = match payload::read_option(
+        &wire,
+        certificate.start,
+        certificate.end,
+        Layout::Compact,
+    ) {
+        Some(v) => if v.tag == 1 && v.end == certificate.end {
+            Span { start: v.start, end: v.end }
+        } else {
+            return None;
+        },
+        None => {
+            return None;
+        }
+    };
+    let mut c = compact_record::reader(&wire, object);
+    let _header = compact_record::field(&wire, &mut c);
+    let _qc = compact_record::field(&wire, &mut c);
+    let preimage = compact_record::field(&wire, &mut c);
+    let _rows = compact_record::field(&wire, &mut c);
+    if !compact_record::done(&c) {
+        return None;
+    }
+    let bytes = match payload::read_bytes(&wire, preimage.start, preimage.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if bytes.end != preimage.end || bytes.end - bytes.start < 261 {
+        return None;
+    }
+    let name = b"iroha_data_model::sumeragi_finality::ExecutionResultCommitment";
+    let schema = sha256::schema_hash(&name);
+    let frame = compact_record::compact_frame(
+        &wire,
+        Span { start: bytes.start + 221, end: bytes.end },
+        &schema,
+    );
+    let payload_span = match frame {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut outer = compact_record::reader(&wire, payload_span);
+    let _height = compact_record::field(&wire, &mut outer);
+    let _execution = compact_record::field(&wire, &mut outer);
+    let schedule = compact_record::field(&wire, &mut outer);
+    if !outer.ok {
+        return None;
+    }
+    let mut s = compact_record::reader(&wire, schedule);
+    let at = compact_record::field(&wire, &mut s);
+    let current = compact_record::field(&wire, &mut s);
+    let bound = compact_record::field(&wire, &mut s);
+    let one = compact_record::field(&wire, &mut s);
+    let two = compact_record::field(&wire, &mut s);
+    if !compact_record::done(&s) || compact_record::word(&wire, bound, 1) != Some(0u64) {
+        return None;
+    }
+    let tip = match compact_record::word(&wire, at, 8) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let next = match result_slot(&wire, one) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let after = match result_slot(&wire, two) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if tip > u64::MAX - 2 || next.height != tip + 1 || after.height != tip + 2 {
+        return None;
+    }
+    let begun = payload::begin_field(&mut out, 0, Layout::Compact);
+    let vector = match begun {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let counted = payload::write_count(&mut out, vector, Layout::Compact, 3);
+    let mut cursor = match counted {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let first = write_slot(&mut out, cursor, tip, &wire, current, next.params);
+    cursor = match first {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let second = write_slot(&mut out, cursor, next.height, &wire, current, next.params);
+    cursor = match second {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let third = write_slot(&mut out, cursor, after.height, &wire, current, after.params);
+    cursor = match third {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let finished = payload::finish_field(&mut out, 0, cursor, Layout::Compact);
+    finished
+}
+
+// A Ready slot with a minimal epoch context: [50][tag 0][45][8][height][33][context][1][params].
+// The context authorization is [version][network][epoch][first 1][last].
+fn test_slot(out: &mut [u8; 256], at: usize, height: u64, last: u64) -> usize {
+    out[at] = 50;
+    out[at + 5] = 45;
+    out[at + 6] = 8;
+    let _height = payload::write_word(&mut out, at + 7, 8, height);
+    out[at + 15] = 33;
+    out[at + 16] = 1;
+    out[at + 18] = 1;
+    out[at + 19] = 1;
+    out[at + 20] = 1;
+    out[at + 22] = 1;
+    out[at + 24] = 24;
+    out[at + 25] = 1;
+    out[at + 26] = 1;
+    out[at + 27] = 1;
+    out[at + 29] = 1;
+    out[at + 31] = 8;
+    let _first = payload::write_word(&mut out, at + 32, 8, 1);
+    out[at + 40] = 8;
+    let _last = payload::write_word(&mut out, at + 41, 8, last);
+    out[at + 49] = 1;
+    out[at + 50] = 7;
+    at + 51
+}
+
+fn test_schedule(base: u64, last: u64, out: &mut [u8; 256]) -> usize {
+    // A 161-byte vector needs the two-byte compact length 0xa1 0x01.
+    out[0] = 161;
+    out[1] = 1;
+    let _count = payload::write_word(&mut out, 2, 8, 3);
+    let mut at: usize = 10;
+    at = test_slot(&mut out, at, base, last);
+    at = test_slot(&mut out, at, base + 1, last);
+    at = test_slot(&mut out, at, base + 2, last);
+    at
+}
+
+#[test]
+fn ledger_setup_refuses_duplicates_overflow_and_unbound_slots() {
+    let definition = b"\x20\x01\x87\x01\x5a\x01\x0d\x01\xfb\x01\x59\x01\x98\x01\x41\x01\x67\x01\x92\x01\xb1\x01\x6e\x01\x30\x01\x82\x01\x95\x01\x37\x01\x2d\x04\x03\x58\x4f\x52\x01\x00\x11\x01\x0f\x0e\x0d\x78\x6f\x72\x23\x75\x6e\x69\x76\x65\x72\x73\x61\x6c\x06\x01\x04\x09\x00\x00\x00\x04\x00\x00\x00\x00\x01\x00\x08\x00\x00\x00\x00\x00\x00\x00\x00\x04\x00\x00\x00\x00\x01\x00\x4f\x00\x00\x00\x00\x4a\x21\x00\x00\x00\x00\x00\x00\x00\x01\x00\x01\xaa\x01\x26\x01\x19\x01\xc7\x01\x82\x01\x44\x01\xe7\x01\x7c\x01\x79\x01\x47\x01\xa7\x01\xe7\x01\x8a\x01\x96\x01\xa6\x01\x1b\x01\x39\x01\x7a\x01\x17\x01\x69\x01\xd4\x01\x06\x01\xbf\x01\x71\x01\x79\x01\x6d\x01\x73\x01\x8e\x01\xf6\x01\x70\x01\xbd\x01\x90\x10\x0a\x06\x00\x00\x00\xc7\xf8\x86\x10\xf3\x5a\x04\x05\x00\x00\x00\x0d\x04\x00\x00\x00\x00\x01\x00\x01\x00\x01\x00\x01\x00";
+    let id = [135u8, 90, 13, 251, 89, 152, 65, 103, 146, 177, 110, 48, 130, 149, 55, 45];
+    let mut ledger = new([7u8; 32], 2, 0);
+    let mut key = [0u8; 32];
+    key[0] = 1;
+    let first = add_account(&mut ledger, key);
+    let again = add_account(&mut ledger, key);
+    assert first && !again;
+    let mut filled = true;
+    let mut k: usize = 2;
+    while k <= 16
+        decreases 17 - k
+    {
+        let mut other = [0u8; 32];
+        other[0] = k as u8;
+        let added = add_account(&mut ledger, other);
+        if !added {
+            filled = false;
+        }
+        k += 1;
+    }
+    let mut extra = [0u8; 32];
+    extra[0] = 17;
+    let overflow = add_account(&mut ledger, extra);
+    assert filled && !overflow && ledger.accounts == 16;
+    let truncated = add_definition(&mut ledger, &definition, definition.len() - 1, id);
+    let wrong = add_definition(&mut ledger, &definition, definition.len(), [0u8; 16]);
+    let added = add_definition(&mut ledger, &definition, definition.len(), id);
+    let duplicate = add_definition(&mut ledger, &definition, definition.len(), id);
+    assert !truncated && !wrong && added && !duplicate && ledger.definitions == 1;
+    let opening_text = b"1000000008.33735";
+    let opening = quantity::parse_decimal(&opening_text, 0, opening_text.len());
+    let total_supply = supply(&ledger, id);
+    let unknown_supply = supply(&ledger, [0u8; 16]);
+    assert opening != None && total_supply == opening && unknown_supply == None;
+    let amount = quantity::from_u64(5);
+    let fine = b"0.0000000001";
+    let too_fine = match quantity::parse_decimal(&fine, 0, fine.len()) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let unknown_account = set_holding(&mut ledger, id, extra, Some(amount));
+    let unknown_definition = set_holding(&mut ledger, [0u8; 16], key, Some(amount));
+    let zero = set_holding(&mut ledger, id, key, Some(quantity::zero()));
+    let excess_scale = set_holding(&mut ledger, id, key, Some(too_fine));
+    assert !unknown_account && !unknown_definition && !zero && !excess_scale;
+    let unset = holding(&ledger, id, key);
+    let set = set_holding(&mut ledger, id, key, Some(amount));
+    let twice = set_holding(&mut ledger, id, key, None);
+    let held = holding(&ledger, id, key);
+    assert unset == None && set && !twice && held == Some(Some(amount));
+    let mut empty_key = [0u8; 32];
+    empty_key[0] = 2;
+    let absent = set_holding(&mut ledger, id, empty_key, None);
+    let empty = holding(&ledger, id, empty_key);
+    assert absent && empty == Some(None);
+    // Execution and authentication need parameters, the schedule and an authenticated World.
+    let mut outcomes = [0u8; 4];
+    let executed = execute(&mut ledger, &definition, definition.len(), &mut outcomes);
+    let world = [0u8; 64];
+    let authenticated = authenticate(&mut ledger, &world, world.len());
+    let mut parameters = [0u8; 16];
+    parameters[0] = 1;
+    let accepted_parameters = set_parameters(&mut ledger, &parameters, parameters.len());
+    assert executed == None && !authenticated && !accepted_parameters && !ledger.ready;
+}
+
+#[test]
+fn schedule_window_advances_inside_the_epoch_and_refuses_its_boundary() {
+    let mut value = [0u8; 256];
+    let used = test_schedule(5, 9, &mut value);
+    assert used == 163;
+    let mut early = new([7u8; 32], 4, 0);
+    let mismatched = set_schedule(&mut early, &value, used);
+    let mut uneven = value;
+    uneven[112 + 30] = 1;
+    let mut ledger = new([7u8; 32], 5, 0);
+    let unequal_contexts = set_schedule(&mut ledger, &uneven, used);
+    let accepted = set_schedule(&mut ledger, &value, used);
+    let truncated = set_schedule(&mut ledger, &value, used - 1);
+    assert !mismatched && !unequal_contexts && accepted && !truncated;
+    let restored = set_schedule(&mut ledger, &value, used);
+    let skipped = advance_schedule(&mut ledger, 7);
+    let advanced = advance_schedule(&mut ledger, 6);
+    assert restored && !skipped && advanced;
+    let mut expected = [0u8; 256];
+    let n = test_schedule(6, 9, &mut expected);
+    let mut equal = n == used;
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        if ledger.schedule[i] != expected[i] {
+            equal = false;
+        }
+        i += 1;
+    }
+    assert equal;
+    // Height 7 keeps 9 in the epoch; height 8 would need 10.
+    let seventh = advance_schedule(&mut ledger, 7);
+    let eighth = advance_schedule(&mut ledger, 8);
+    assert seventh && !eighth;
+}
+
+#[test]
+fn malformed_wires_yield_no_proposal_and_no_schedule() {
+    let junk = [0u8; 128];
+    let mut out = [0u8; 4096];
+    let rebuilt = proposal(&junk, junk.len(), &mut out);
+    let schedule = schedule_original(&junk, junk.len(), &mut out);
+    assert rebuilt == None && schedule == None;
+}

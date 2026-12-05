@@ -1,0 +1,102 @@
+use quantity::Quantity;
+use world_snapshot::Lattice;
+use fee_receipt::Schedule;
+
+/// Balances and supplies of the selected rows: 4 definitions by 16 accounts.
+/// A slot is `definition * 16 + account`. Unknown slots cannot be executed.
+#[derive(Copy)]
+pub struct Tables {
+    known: [bool; 64],
+    present: [bool; 64],
+    magnitudes: [u8; 4096],
+    scales: [u32; 64],
+    totals: [u8; 256],
+    total_scales: [u32; 4],
+}
+
+/// Independent execution state: the complete World commitment of the applied cut and
+/// the authenticated originals of every row the supported instructions can change.
+#[derive(Copy)]
+pub struct Ledger {
+    pub lattice: Lattice,
+    /// Applied height of the lattice.
+    pub height: u64,
+    /// Pinned genesis hash that signed transactions bind.
+    pub network: [u8; 32],
+    chain: u32,
+    ready: bool,
+    fees: Schedule,
+    has_parameters: bool,
+    parameters_claim: [u8; 96],
+    keys: [u8; 512],
+    accounts: usize,
+    ids: [u8; 64],
+    definitions: usize,
+    originals: [u8; 8192],
+    lengths: [usize; 4],
+    max_scales: [u32; 4],
+    infinite: [bool; 4],
+    owners: [u8; 128],
+    owned: [bool; 4],
+    required: [bool; 4],
+    bound: [bool; 64],
+    tables: Tables,
+    schedule: [u8; 16384],
+    schedule_len: usize,
+}
+
+/// Result of one executed block.
+#[derive(Copy)]
+pub struct Block {
+    pub height: u64,
+    pub count: usize,
+    pub root: [u8; 32],
+}
+
+/// Start an empty execution state for the applied cut at `height`. The chain is the
+/// trusted I105 discriminant, or 65536 when unknown (empty issuer subject tables only).
+pub fn new(network: [u8; 32], height: u64, chain: u32) -> Ledger;
+/// Select one Ed25519 account. Its World membership is authenticated later.
+pub fn add_account(ledger: &mut Ledger, key: [u8; 32]) -> bool;
+/// Select one original transparent Global asset definition (stored or query form).
+pub fn add_definition(ledger: &mut Ledger, original: &[u8], used: usize, id: [u8; 16]) -> bool;
+/// Declare the opening balance of a selected definition and account. None is absence.
+pub fn set_holding(
+    ledger: &mut Ledger,
+    id: [u8; 16],
+    key: [u8; 32],
+    balance: Option<Quantity>,
+) -> bool;
+/// Select the exact compact Parameters original and its ordinary fee schedule.
+pub fn set_parameters(ledger: &mut Ledger, parameters: &[u8], used: usize) -> bool;
+/// Select the exact bare ConsensusSchedule World value of the applied cut.
+pub fn set_schedule(ledger: &mut Ledger, value: &[u8], used: usize) -> bool;
+/// Compute the complete World commitment from the snapshot and authenticate every selected
+/// original against it. The returned state carries no externally supplied root.
+pub fn authenticate(ledger: &mut Ledger, world: &[u8], used: usize) -> bool;
+/// The World root of the applied cut.
+pub fn root(ledger: &Ledger) -> [u8; 32];
+/// Read a selected balance. The outer None means the slot is not selected.
+pub fn holding(ledger: &Ledger, id: [u8; 16], key: [u8; 32]) -> Option<Option<Quantity>>;
+/// Read a selected definition's total supply.
+pub fn supply(ledger: &Ledger, id: [u8; 16]) -> Option<Quantity>;
+
+/// Execute the next certified resultless proposal at height + 1. Each transaction is applied
+/// whole or rolled back whole, then its fee is burned. outcomes[i] is 1 for applied, 0 for an
+/// insufficient transfer, 130 for a fee-custody or burn shortfall, 131 for a zero mint and
+/// 2 plus the account index for an issuer-binding refusal. None means the block is outside
+/// the supported projection or malformed; the state is then unchanged.
+pub fn execute(
+    ledger: &mut Ledger,
+    proposal: &[u8],
+    used: usize,
+    outcomes: &mut [u8],
+) -> Option<Block>;
+
+/// Rebuild the certified resultless proposal (no signatures, result or certificate) carried
+/// by a canonical executed SignedBlockWire. Returns the proposal length in out.
+pub fn proposal(wire: &[u8], used: usize, out: &mut [u8]) -> Option<usize>;
+/// Candidate ConsensusSchedule World value for the executed block's height, rebuilt from its
+/// certified result schedule. The current slot copies the next slot's parameters. The caller
+/// must authenticate it against the World of that height before use.
+pub fn schedule_original(wire: &[u8], used: usize, out: &mut [u8]) -> Option<usize>;

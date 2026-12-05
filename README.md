@@ -51,6 +51,12 @@ network prefix and selected accounts. A neutral binding admits its named subject
 An unbound participant meets the issuer rule only when bindings are optional.
 Bindings requiring alias, domain or data space evidence stop the projection.
 
+`world_snapshot::commitment` computes the World root of a complete snapshot without a supplied root, and `update_row` and `update_cell` change the summed lattice by exact element subtraction and addition.
+
+## Independent block execution
+
+The [ledger execution module](src/ledger_exec.spec.mkt) holds the World lattice of an applied cut together with the authenticated originals of the rows its instructions change. `authenticate` proves the selected accounts, asset definitions, balances, `Parameters` and the consensus schedule against the complete predecessor snapshot. `execute` applies a resultless signed proposal: it verifies each transaction signature, applies numeric transfer, mint and burn with whole-transaction rollback, settles the ordinary fee, advances the schedule window and returns the ordered outcomes and successor root. [World execution conformance](conformance/world_exec/README.md) compares the roots, decisions and post-states with Rust. Coverage of the full executor surface is in [instruction coverage](docs/instruction-coverage.md).
+
 `world_snapshot::cell` verifies the one exact value of a named singleton cell.
 The [root fee policy module](src/root_fee_policy.spec.mkt) extracts the ordinary
 transfer fee currency and four exact rates from the compact `Parameters` original.

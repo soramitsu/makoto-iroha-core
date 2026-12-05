@@ -245,6 +245,26 @@ pub fn write_quantity(q: Quantity, bytes: &mut [u8; 75]) -> Option<usize> {
     written
 }
 
+pub fn quantity_value(q: Quantity) -> Option<[u8; 32]> {
+    quantity_hash(q)
+}
+
+pub fn asset_key(id: [u8; 16], key: [u8; 32]) -> Option<[u8; 32]> {
+    match global_asset_id(id, key) {
+        Some(holder) => world_snapshot::value_hash(&holder, 0, holder.len()),
+        None => None,
+    }
+}
+
+pub fn account_key(key: [u8; 32]) -> Option<[u8; 32]> {
+    // Any valid UUIDv4 selects the same embedded AccountId bytes.
+    let id = [0u8, 0, 0, 0, 0, 0, 64, 0, 128, 0, 0, 0, 0, 0, 0, 0];
+    match global_asset_id(id, key) {
+        Some(holder) => world_snapshot::value_hash(&holder, 1, 80),
+        None => None,
+    }
+}
+
 fn quantity_hash(q: Quantity) -> Option<[u8; 32]> {
     let mut bytes = [0u8; 75];
     let written = write_quantity(q, &mut bytes);

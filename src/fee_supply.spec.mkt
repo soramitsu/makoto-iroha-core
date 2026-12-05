@@ -24,3 +24,14 @@ pub fn claim_total(
     id: [u8; 16],
     total: Quantity,
 ) -> bool;
+
+/// Stored World value hash of the definition with only total_quantity replaced.
+/// The query-materialized alias is normalized to the stored form.
+pub fn stored_value(
+    definition: &[u8],
+    used: usize,
+    id: [u8; 16],
+    total: Quantity,
+) -> Option<[u8; 32]>;
+/// world.asset_definitions key hash of the definition's canonical ID field.
+pub fn definition_key(definition: &[u8], used: usize, id: [u8; 16]) -> Option<[u8; 32]>;

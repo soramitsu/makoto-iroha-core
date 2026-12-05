@@ -1,3 +1,5 @@
+use quantity::Quantity;
+
 // Differential driver for the World commitment and independent block execution.
 // Inputs are files named on the command line; every result goes to standard output.
 
@@ -132,15 +134,528 @@ fn roots(buffer: &mut [u8]) -> u8
     status
 }
 
+#[derive(Copy)]
+struct Cursor {
+    at: usize,
+    end: usize,
+    ok: bool,
+}
+
+fn take_word(plan: &[u8], c: &mut Cursor, width: usize) -> u64 {
+    if !c.ok || width > 8 || c.at + width > c.end || c.end > plan.len() {
+        c.ok = false;
+        return 0;
+    }
+    let mut v: u64 = 0;
+    let mut i: usize = 0;
+    while i < width
+        decreases width - i
+    {
+        v |= (plan[c.at + i] as u64) << ((8 * i) as u32);
+        i += 1;
+    }
+    c.at += width;
+    v
+}
+
+fn take_hash(plan: &[u8], c: &mut Cursor) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    if !c.ok || c.at + 32 > c.end || c.end > plan.len() {
+        c.ok = false;
+        return out;
+    }
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        out[i] = plan[c.at + i];
+        i += 1;
+    }
+    c.at += 32;
+    out
+}
+
+fn take_id(plan: &[u8], c: &mut Cursor) -> [u8; 16] {
+    let mut out = [0u8; 16];
+    if !c.ok || c.at + 16 > c.end || c.end > plan.len() {
+        c.ok = false;
+        return out;
+    }
+    let mut i: usize = 0;
+    while i < 16
+        decreases 16 - i
+    {
+        out[i] = plan[c.at + i];
+        i += 1;
+    }
+    c.at += 16;
+    out
+}
+
+// Copy one u32-length-prefixed record into out and return its length.
+fn take_blob(plan: &[u8], c: &mut Cursor, out: &mut [u8]) -> usize {
+    let n_word = take_word(&plan, &mut c, 4);
+    let n = n_word as usize;
+    if !c.ok || n > out.len() || c.at + n > c.end {
+        c.ok = false;
+        return 0;
+    }
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        out[i] = plan[c.at + i];
+        i += 1;
+    }
+    c.at += n;
+    n
+}
+
+fn print_id(id: [u8; 16])
+    uses io
+{
+    let mut i: usize = 0;
+    while i < 16
+        decreases 16 - i
+    {
+        hex_digit(id[i] >> 4);
+        hex_digit(id[i] & 15);
+        i += 1;
+    }
+}
+
+fn print_quantity(q: Option<Quantity>) -> bool
+    uses io
+{
+    let amount = match q {
+        Some(v) => v,
+        None => {
+            print_str("absent");
+            return true;
+        }
+    };
+    let mut decimal = [0u8; 160];
+    let written = quantity::write_decimal(amount, &mut decimal);
+    let n = match written {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut j: usize = 0;
+    while j < n
+        decreases n - j
+    {
+        if decimal[j] == 46 {
+            print_str(".");
+        } else {
+            print_uint((decimal[j] - 48) as u64);
+        }
+        j += 1;
+    }
+    true
+}
+
+fn refuse(stage: u64) -> u8
+    uses io
+{
+    print_str("refused ");
+    print_uint(stage);
+    println();
+    1
+}
+
+#[derive(Copy)]
+struct Selection {
+    keys: [u8; 512],
+    accounts: usize,
+    ids: [u8; 64],
+    definitions: usize,
+}
+
+fn report(ledger: &ledger_exec::Ledger, chosen: &Selection) -> bool
+    uses io
+{
+    let mut d: usize = 0;
+    while d < chosen.definitions && d < 4
+        decreases 4 - d
+    {
+        let mut id = [0u8; 16];
+        let mut i: usize = 0;
+        while i < 16
+            decreases 16 - i
+        {
+            id[i] = chosen.ids[d * 16 + i];
+            i += 1;
+        }
+        let mut a: usize = 0;
+        while a < chosen.accounts && a < 16
+            decreases 16 - a
+        {
+            let mut key = [0u8; 32];
+            i = 0;
+            while i < 32
+                decreases 32 - i
+            {
+                key[i] = chosen.keys[a * 32 + i];
+                i += 1;
+            }
+            match ledger_exec::holding(&ledger, id, key) {
+                Some(q) => {
+                    print_str("holding ");
+                    print_uint(ledger.height);
+                    print_str(" ");
+                    print_id(id);
+                    print_str(" ");
+                    print_hash(key);
+                    print_str(" ");
+                    let ok = print_quantity(q);
+                    println();
+                    if !ok {
+                        return false;
+                    }
+                },
+                None => {}
+            }
+            a += 1;
+        }
+        print_str("supply ");
+        print_uint(ledger.height);
+        print_str(" ");
+        print_id(id);
+        print_str(" ");
+        let ok = print_quantity(ledger_exec::supply(&ledger, id));
+        println();
+        if !ok {
+            return false;
+        }
+        d += 1;
+    }
+    true
+}
+
+// Plan: "LEX1", network[32], chain u32, opening height u64, accounts, definitions, holdings,
+// Parameters, the opening executed block (schedule source), the opening World and the
+// executed blocks to replay. Only resultless proposals reach the executor.
+fn execute(plan: &[u8], used: usize, world: &mut [u8], wire: &mut [u8], proposal: &mut [u8]) -> u8
+    uses io
+{
+    let mut c = Cursor { at: 0, end: used, ok: used <= plan.len() };
+    let magic = take_word(&plan, &mut c, 4);
+    if magic != 0x3158454cu64 {
+        return refuse(1);
+    }
+    let network = take_hash(&plan, &mut c);
+    let chain_word = take_word(&plan, &mut c, 4);
+    let chain = chain_word as u32;
+    let height = take_word(&plan, &mut c, 8);
+    let mut ledger = ledger_exec::new(network, height, chain);
+    let mut chosen = Selection { keys: [0u8; 512], accounts: 0, ids: [0u8; 64], definitions: 0 };
+    let accounts_word = take_word(&plan, &mut c, 1);
+    let accounts = accounts_word as usize;
+    let mut i: usize = 0;
+    while i < accounts && i < 16
+        decreases 16 - i
+    {
+        let key = take_hash(&plan, &mut c);
+        let added = ledger_exec::add_account(&mut ledger, key);
+        if !c.ok || !added {
+            return refuse(2);
+        }
+        let mut j: usize = 0;
+        while j < 32
+            decreases 32 - j
+        {
+            chosen.keys[i * 32 + j] = key[j];
+            j += 1;
+        }
+        chosen.accounts = i + 1;
+        i += 1;
+    }
+    let definitions_word = take_word(&plan, &mut c, 1);
+    let definitions = definitions_word as usize;
+    i = 0;
+    while i < definitions && i < 4
+        decreases 4 - i
+    {
+        let id = take_id(&plan, &mut c);
+        let mut original = [0u8; 2048];
+        let n = take_blob(&plan, &mut c, &mut original);
+        let added = ledger_exec::add_definition(&mut ledger, &original, n, id);
+        if !c.ok || !added {
+            return refuse(3);
+        }
+        let mut j: usize = 0;
+        while j < 16
+            decreases 16 - j
+        {
+            chosen.ids[i * 16 + j] = id[j];
+            j += 1;
+        }
+        chosen.definitions = i + 1;
+        i += 1;
+    }
+    let holdings_word = take_word(&plan, &mut c, 1);
+    let holdings = holdings_word as usize;
+    i = 0;
+    while i < holdings && i < 64
+        decreases 64 - i
+    {
+        let id = take_id(&plan, &mut c);
+        let key = take_hash(&plan, &mut c);
+        let present = take_word(&plan, &mut c, 1);
+        let mut text = [0u8; 160];
+        let n = take_blob(&plan, &mut c, &mut text);
+        let balance = if present == 1 { quantity::parse_decimal(&text, 0, n) } else { None };
+        if !c.ok || (present == 1 && balance == None) {
+            return refuse(4);
+        }
+        let set = ledger_exec::set_holding(&mut ledger, id, key, balance);
+        if !set {
+            return refuse(4);
+        }
+        i += 1;
+    }
+    let size = take_blob(&plan, &mut c, &mut proposal);
+    let parameters = ledger_exec::set_parameters(&mut ledger, &proposal, size);
+    if !c.ok || !parameters {
+        return refuse(5);
+    }
+    let opening = take_blob(&plan, &mut c, &mut wire);
+    let mut schedule = [0u8; 16384];
+    let rebuilt = ledger_exec::schedule_original(&wire, opening, &mut schedule);
+    let schedule_size = match rebuilt {
+        Some(v) => v,
+        None => {
+            return refuse(6);
+        }
+    };
+    let scheduled = ledger_exec::set_schedule(&mut ledger, &schedule, schedule_size);
+    if !c.ok || !scheduled {
+        return refuse(6);
+    }
+    let world_size = take_blob(&plan, &mut c, &mut world);
+    let authenticated = ledger_exec::authenticate(&mut ledger, &world, world_size);
+    if !c.ok || !authenticated {
+        return refuse(7);
+    }
+    print_str("opening ");
+    print_uint(ledger.height);
+    print_str(" ");
+    print_uint(ledger.lattice.count);
+    print_str(" ");
+    print_hash(ledger_exec::root(&ledger));
+    println();
+    let shown = report(&ledger, &chosen);
+    if !shown {
+        return refuse(8);
+    }
+    let blocks_word = take_word(&plan, &mut c, 1);
+    let blocks = blocks_word as usize;
+    i = 0;
+    while i < blocks && i < 255
+        decreases 255 - i
+    {
+        let n = take_blob(&plan, &mut c, &mut wire);
+        let stripped = ledger_exec::proposal(&wire, n, &mut proposal);
+        let p = match stripped {
+            Some(v) => v,
+            None => {
+                return refuse(9);
+            }
+        };
+        // Wipe the executed wire so that only the resultless proposal remains in scope.
+        let mut k: usize = 0;
+        while k < n
+            decreases n - k
+        {
+            wire[k] = 0;
+            k += 1;
+        }
+        let mut outcomes = [0u8; 4096];
+        let executed = ledger_exec::execute(&mut ledger, &proposal, p, &mut outcomes);
+        let block = match executed {
+            Some(v) => v,
+            None => {
+                return refuse(10);
+            }
+        };
+        print_str("block ");
+        print_uint(block.height);
+        print_str(" ");
+        print_uint(block.count as u64);
+        print_str(" ");
+        print_uint(ledger.lattice.count);
+        print_str(" ");
+        print_hash(block.root);
+        println();
+        let mut j: usize = 0;
+        while j < block.count && j < 4096
+            decreases 4096 - j
+        {
+            print_str("outcome ");
+            print_uint(block.height);
+            print_str(" ");
+            print_uint(j as u64);
+            print_str(" ");
+            print_uint(outcomes[j] as u64);
+            println();
+            j += 1;
+        }
+        let shown = report(&ledger, &chosen);
+        if !shown {
+            return refuse(8);
+        }
+        i += 1;
+    }
+    if !c.ok || c.at != c.end {
+        return refuse(11);
+    }
+    0
+}
+
+fn hash_text(index: usize) -> Option<[u8; 32]>
+    uses io
+{
+    let mut text = [0u8; 64];
+    let n = os_arg(index, &mut text);
+    if n != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    let mut i: usize = 0;
+    while i < 64
+        decreases 64 - i
+    {
+        let ch = text[i];
+        let v = if ch >= 48 && ch <= 57 {
+            ch - 48
+        } else if ch >= 97 && ch <= 102 {
+            ch - 87
+        } else {
+            return None;
+        };
+        out[i / 2] = if i % 2 == 0 { v << 4 } else { out[i / 2] | v };
+        i += 1;
+    }
+    Some(out)
+}
+
+fn number_arg(index: usize) -> Option<u64>
+    uses io
+{
+    let mut text = [0u8; 20];
+    let n = os_arg(index, &mut text);
+    if n <= 0 || n > 20 {
+        return None;
+    }
+    let mut v: u64 = 0;
+    let mut i: usize = 0;
+    while i < n as usize
+        decreases n as usize - i
+    {
+        let ch = text[i];
+        if ch < 48 || ch > 57 || v > 1844674407370955160u64 {
+            return None;
+        }
+        v = v * 10 + (ch - 48) as u64;
+        i += 1;
+    }
+    Some(v)
+}
+
+// Print the certified decisions of an executed block, authenticated by Rust's result digest.
+fn decisions(wire: &mut [u8]) -> u8
+    uses io
+{
+    let loaded = file_arg(2, &mut wire);
+    let n = match loaded {
+        Some(v) => v,
+        None => {
+            return refuse(20);
+        }
+    };
+    let height = match number_arg(3) {
+        Some(v) => v,
+        None => {
+            return refuse(21);
+        }
+    };
+    let digest = match hash_text(4) {
+        Some(v) => v,
+        None => {
+            return refuse(22);
+        }
+    };
+    let mut verdicts = [0u8; 4096];
+    let verified = certified_outputs::verify(&wire, n, height, &digest, &mut verdicts);
+    let execution = match verified {
+        Some(v) => v,
+        None => {
+            return refuse(23);
+        }
+    };
+    print_str("certified ");
+    print_uint(height);
+    print_str(" ");
+    print_uint(execution.count as u64);
+    print_str(" ");
+    print_hash(execution.world_root);
+    println();
+    let mut j: usize = 0;
+    while j < execution.count && j < 4096
+        decreases 4096 - j
+    {
+        print_str("decision ");
+        print_uint(height);
+        print_str(" ");
+        print_uint(j as u64);
+        print_str(" ");
+        print_uint(verdicts[j] as u64);
+        println();
+        j += 1;
+    }
+    0
+}
+
+fn run_plan(plan: &mut [u8], world: &mut [u8], wire: &mut [u8], proposal: &mut [u8]) -> u8
+    uses io
+{
+    let loaded = file_arg(2, &mut plan);
+    let used = match loaded {
+        Some(v) => v,
+        None => {
+            return refuse(0);
+        }
+    };
+    let status = execute(&plan, used, &mut world, &mut wire, &mut proposal);
+    status
+}
+
 fn main() -> u8
     uses io
 {
     let roots_mode = b"roots";
+    let execute_mode = b"execute";
+    let decisions_mode = b"decisions";
     if mode_is(&roots_mode) {
         let status = roots(&mut scratch_bytes(33554432));
         return status;
     }
-    print_str("usage: world_exec roots SNAPSHOT...");
+    if mode_is(&execute_mode) {
+        let status = run_plan(
+            &mut scratch_bytes(16777216),
+            &mut scratch_bytes(33554432),
+            &mut scratch_bytes(16777216),
+            &mut scratch_bytes(16777216),
+        );
+        return status;
+    }
+    if mode_is(&decisions_mode) {
+        let status = decisions(&mut scratch_bytes(16777216));
+        return status;
+    }
+    print_str("usage: world_exec roots SNAPSHOT... | execute PLAN | decisions WIRE HEIGHT RESULT");
     println();
     2
 }
