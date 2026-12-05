@@ -337,7 +337,64 @@ fn report(ledger: &ledger_exec::Ledger, chosen: &Selection) -> bool
 // Plan: "LEX1", network[32], chain u32, opening height u64, accounts, definitions, holdings,
 // Parameters, the opening executed block (schedule source), direct permission sets (key and
 // original), an optional role table, the opening World and the executed blocks to replay. Only resultless proposals reach the executor.
-fn execute(plan: &[u8], used: usize, world: &mut [u8], wire: &mut [u8], proposal: &mut [u8]) -> u8
+// One block of the serve protocol used by the timing harness: print `ready H`, then answer
+// 0x01 (execute block H on a copy of the State at H-1, print its World root), 0x03 (discard that
+// copy) and finally 0x02 (apply block H). Returns false on any other input or a refused block.
+fn serve_block(ledger: &mut ledger_exec::Ledger, proposal: &[u8], p: usize) -> bool
+    uses io
+{
+    let height = ledger.height + 1;
+    let mut trial: ledger_exec::Ledger = ledger;
+    print_str("ready ");
+    print_uint(height);
+    println();
+    let mut applied = false;
+    let mut rounds: u64 = 0;
+    while !applied && rounds < 1000000
+        decreases 1000000 - rounds
+    {
+        let command = read_byte();
+        let mut outcomes = [0u8; 4096];
+        if command == Some(1u8) {
+            let executed = ledger_exec::execute(&mut trial, &proposal, p, &mut outcomes);
+            let block = match executed {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+            print_str("executed ");
+            print_uint(height);
+            print_str(" 0 0 ");
+            print_hash(block.root);
+            println();
+        } else if command == Some(3u8) {
+            trial = ledger;
+            print_str("discarded ");
+            print_uint(height);
+            println();
+        } else if command == Some(2u8) {
+            let executed = ledger_exec::execute(&mut ledger, &proposal, p, &mut outcomes);
+            if executed == None {
+                return false;
+            }
+            applied = true;
+        } else {
+            return false;
+        }
+        rounds += 1;
+    }
+    applied
+}
+
+fn execute(
+    plan: &[u8],
+    used: usize,
+    world: &mut [u8],
+    wire: &mut [u8],
+    proposal: &mut [u8],
+    serve: bool,
+) -> u8
     uses io
 {
     let mut c = Cursor { at: 0, end: used, ok: used <= plan.len() };
@@ -463,16 +520,18 @@ fn execute(plan: &[u8], used: usize, world: &mut [u8], wire: &mut [u8], proposal
     if !c.ok || !authenticated {
         return refuse(7);
     }
-    print_str("opening ");
-    print_uint(ledger.height);
-    print_str(" ");
-    print_uint(ledger.lattice.count);
-    print_str(" ");
-    print_hash(ledger_exec::root(&ledger));
-    println();
-    let shown = report(&ledger, &chosen);
-    if !shown {
-        return refuse(8);
+    if !serve {
+        print_str("opening ");
+        print_uint(ledger.height);
+        print_str(" ");
+        print_uint(ledger.lattice.count);
+        print_str(" ");
+        print_hash(ledger_exec::root(&ledger));
+        println();
+        let shown = report(&ledger, &chosen);
+        if !shown {
+            return refuse(8);
+        }
     }
     let blocks_word = take_word(&plan, &mut c, 1);
     let blocks = blocks_word as usize;
@@ -496,44 +555,55 @@ fn execute(plan: &[u8], used: usize, world: &mut [u8], wire: &mut [u8], proposal
             wire[k] = 0;
             k += 1;
         }
-        let mut outcomes = [0u8; 4096];
-        let executed = ledger_exec::execute(&mut ledger, &proposal, p, &mut outcomes);
-        let block = match executed {
-            Some(v) => v,
-            None => {
+        if serve {
+            let served = serve_block(&mut ledger, &proposal, p);
+            if !served {
                 return refuse(10);
             }
-        };
-        print_str("block ");
-        print_uint(block.height);
-        print_str(" ");
-        print_uint(block.count as u64);
-        print_str(" ");
-        print_uint(ledger.lattice.count);
-        print_str(" ");
-        print_hash(block.root);
-        println();
-        let mut j: usize = 0;
-        while j < block.count && j < 4096
-            decreases 4096 - j
-        {
-            print_str("outcome ");
+        } else {
+            let mut outcomes = [0u8; 4096];
+            let executed = ledger_exec::execute(&mut ledger, &proposal, p, &mut outcomes);
+            let block = match executed {
+                Some(v) => v,
+                None => {
+                    return refuse(10);
+                }
+            };
+            print_str("block ");
             print_uint(block.height);
             print_str(" ");
-            print_uint(j as u64);
+            print_uint(block.count as u64);
             print_str(" ");
-            print_uint(outcomes[j] as u64);
+            print_uint(ledger.lattice.count);
+            print_str(" ");
+            print_hash(block.root);
             println();
-            j += 1;
-        }
-        let shown = report(&ledger, &chosen);
-        if !shown {
-            return refuse(8);
+            let mut j: usize = 0;
+            while j < block.count && j < 4096
+                decreases 4096 - j
+            {
+                print_str("outcome ");
+                print_uint(block.height);
+                print_str(" ");
+                print_uint(j as u64);
+                print_str(" ");
+                print_uint(outcomes[j] as u64);
+                println();
+                j += 1;
+            }
+            let shown = report(&ledger, &chosen);
+            if !shown {
+                return refuse(8);
+            }
         }
         i += 1;
     }
     if !c.ok || c.at != c.end {
         return refuse(11);
+    }
+    if serve {
+        print_str("done");
+        println();
     }
     0
 }
@@ -642,7 +712,13 @@ fn decisions(wire: &mut [u8]) -> u8
     0
 }
 
-fn run_plan(plan: &mut [u8], world: &mut [u8], wire: &mut [u8], proposal: &mut [u8]) -> u8
+fn run_plan(
+    plan: &mut [u8],
+    world: &mut [u8],
+    wire: &mut [u8],
+    proposal: &mut [u8],
+    serve: bool,
+) -> u8
     uses io
 {
     let loaded = file_arg(2, &mut plan);
@@ -652,7 +728,7 @@ fn run_plan(plan: &mut [u8], world: &mut [u8], wire: &mut [u8], proposal: &mut [
             return refuse(0);
         }
     };
-    let status = execute(&plan, used, &mut world, &mut wire, &mut proposal);
+    let status = execute(&plan, used, &mut world, &mut wire, &mut proposal, serve);
     status
 }
 
@@ -662,16 +738,19 @@ fn main() -> u8
     let roots_mode = b"roots";
     let execute_mode = b"execute";
     let decisions_mode = b"decisions";
+    let serve_mode = b"serve";
     if mode_is(&roots_mode) {
         let status = roots(&mut scratch_bytes(33554432));
         return status;
     }
-    if mode_is(&execute_mode) {
+    if mode_is(&execute_mode) || mode_is(&serve_mode) {
+        let serve = mode_is(&serve_mode);
         let status = run_plan(
             &mut scratch_bytes(16777216),
             &mut scratch_bytes(33554432),
             &mut scratch_bytes(16777216),
             &mut scratch_bytes(16777216),
+            serve,
         );
         return status;
     }
@@ -679,7 +758,9 @@ fn main() -> u8
         let status = decisions(&mut scratch_bytes(16777216));
         return status;
     }
-    print_str("usage: world_exec roots SNAPSHOT... | execute PLAN | decisions WIRE HEIGHT RESULT");
+    print_str(
+        "usage: world_exec roots SNAPSHOT... | execute PLAN | serve PLAN | decisions WIRE HEIGHT RESULT",
+    );
     println();
     2
 }

@@ -28,6 +28,7 @@ RECORD = HERE / "isi_vectors.json"
 EXECUTED = "Executed; matches Rust"
 REPLAYED = "History replay; matches Rust originals"
 UNCOMPARED = "History replay; not compared"
+KERNEL = "Instruction kernel; matches Lean vectors"
 OPEN = "Open"
 
 WORLD_EXEC = (
@@ -39,6 +40,10 @@ GRANT_HISTORY = (
     "`grant_history`; [grant_history](../conformance/grant_history/README.md): candidate "
     "originals compared with Rust and the certified World; not applied by `ledger_exec`"
 )
+KERNEL_VECTORS = (
+    "`isi_kernel`; [isi_vectors](../conformance/isi_vectors/compare.py): accepted and rejected "
+    "Lean cases"
+)
 
 # Units with Makoto support. Keep this list exact: a unit appears only when the stated
 # comparison ran and passed.
@@ -46,13 +51,16 @@ STATUS = {
     "iroha.transfer/Asset": (EXECUTED, WORLD_EXEC),
     "iroha.mint/Asset": (EXECUTED, WORLD_EXEC),
     "iroha.burn/Asset": (EXECUTED, WORLD_EXEC),
-    "iroha.grant/Permission": (REPLAYED, GRANT_HISTORY),
-    "iroha.revoke/Permission": (REPLAYED, GRANT_HISTORY),
-    "iroha.register/Role": (REPLAYED, GRANT_HISTORY),
+    "iroha.grant/Permission": (REPLAYED, f"{GRANT_HISTORY}; {KERNEL_VECTORS}"),
+    "iroha.revoke/Permission": (REPLAYED, f"{GRANT_HISTORY}; {KERNEL_VECTORS}"),
+    "iroha.register/Role": (REPLAYED, f"{GRANT_HISTORY}; {KERNEL_VECTORS}"),
     "iroha.unregister/Role": (
-        UNCOMPARED,
-        "`grant_history` removes the role row; no captured Rust history exercises it",
+        KERNEL,
+        f"{KERNEL_VECTORS}; `grant_history` also removes the role row, which no captured Rust "
+        "history exercises",
     ),
+    "iroha.grant/Role": (KERNEL, KERNEL_VECTORS),
+    "iroha.revoke/Role": (KERNEL, KERNEL_VECTORS),
     "iroha.grant/RolePermission": (REPLAYED, GRANT_HISTORY),
     "iroha.revoke/RolePermission": (REPLAYED, GRANT_HISTORY),
 }
@@ -132,8 +140,14 @@ def render(rust: Path) -> str:
         "  holding limits are not checked (no captured history or Lean case sets them).",
         f"- **{REPLAYED}**: Makoto reconstructs the affected originals from signed history and",
         "  they are compared with the Rust originals; the instruction does not yet update the",
-        "  executed World.",
+        "  executed World. Where the Makoto column is non-zero, `isi_kernel` also matches the",
+        "  unit's Lean cases.",
         f"- **{UNCOMPARED}**: implemented in the history replay without a Rust comparison.",
+        f"- **{KERNEL}**: `isi_kernel` executes the instruction on a decoded World and matches",
+        "  every Lean case of its model, accepted and rejected (the cases the Rust",
+        "  `isi_conformance` test replays). It does not yet update the World commitment, so a block",
+        "  containing it stops `ledger_exec`. Scope: post-genesis rules, the permission kinds the",
+        "  cases use; other permission kinds are left undecided.",
         f"- **{OPEN}**: no Makoto execution. A block containing it stops `ledger_exec`.",
         "",
         "The Lean column counts the cases in `formal/lean/vectors` for the unit's model; the",
@@ -142,7 +156,7 @@ def render(rust: Path) -> str:
         "| Status | Units |",
         "| --- | --- |",
     ]
-    for status in (EXECUTED, REPLAYED, UNCOMPARED, OPEN):
+    for status in (EXECUTED, REPLAYED, KERNEL, UNCOMPARED, OPEN):
         lines.append(f"| {status} | {totals[status]} |")
     lines += [
         "",

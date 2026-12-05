@@ -661,7 +661,7 @@ fn schedule_hash(ledger: &Ledger) -> Option<[u8; 32]> {
 // Advance the retained window by one applied height without a boundary. The new last slot
 // keeps the epoch context and takes the lag-two parameters of the unchanged Parameters cell,
 // which equal those the previous execution assigned to the current last slot.
-fn advance_schedule(ledger: &mut Ledger, height: u64) -> bool {
+fn advance_schedule(ledger: &Ledger, height: u64, next: &mut [u8; 16384]) -> bool {
     let n = ledger.schedule_len;
     let w = match window(&ledger.schedule, n) {
         Some(v) => v,
@@ -682,8 +682,14 @@ fn advance_schedule(ledger: &mut Ledger, height: u64) -> bool {
         return false;
     }
     let size = w.first.whole.end - w.first.whole.start;
-    let mut next = ledger.schedule;
     let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        next[i] = ledger.schedule[i];
+        i += 1;
+    }
+    i = 0;
     while i < 2 * size
         decreases 2 * size - i
     {
@@ -704,17 +710,9 @@ fn advance_schedule(ledger: &mut Ledger, height: u64) -> bool {
     }
     let check = window(&next, n);
     match check {
-        Some(v) => {
-            if v.first.height != height {
-                return false;
-            }
-        },
-        None => {
-            return false;
-        }
+        Some(v) => v.first.height == height,
+        None => false,
     }
-    ledger.schedule = next;
-    true
 }
 
 pub fn authenticate(ledger: &mut Ledger, world: &[u8], used: usize) -> bool {
@@ -941,8 +939,8 @@ struct Local {
 }
 
 // Decode every signed instruction and run them in order through the instruction kernel, keeping
-// the first refusal; later instructions are decoded for the metered gas only. The staged effects
-// become visible only if all instructions apply.
+// the first refusal; later instructions are decoded for the metered gas only. Effects go straight
+// into `state`; the caller rolls a refused transaction back.
 fn transaction(
     ledger: &Ledger,
     data: &[u8],
@@ -952,7 +950,6 @@ fn transaction(
     if batch.count == 0 {
         return None;
     }
-    let mut staged: isi_kernel::State = state;
     let mut outcome = 1u8;
     let mut gas = 0u64;
     while batch.remaining > 0
@@ -980,7 +977,7 @@ fn transaction(
             let granted = grant(&ledger, d, batch.authority, leg);
             let code = if leg.kind == Kind::Mint {
                 isi_kernel::mint_as(
-                    &mut staged,
+                    &mut state,
                     batch.authority,
                     leg.asset.holder,
                     leg.asset.definition,
@@ -989,7 +986,7 @@ fn transaction(
                 )
             } else if leg.kind == Kind::Burn {
                 isi_kernel::burn_as(
-                    &mut staged,
+                    &mut state,
                     batch.authority,
                     leg.asset.holder,
                     leg.asset.definition,
@@ -998,7 +995,7 @@ fn transaction(
                 )
             } else {
                 isi_kernel::transfer_as(
-                    &mut staged,
+                    &mut state,
                     batch.authority,
                     leg.asset.holder,
                     leg.asset.definition,
@@ -1014,9 +1011,6 @@ fn transaction(
                 }
             };
         }
-    }
-    if outcome == 1 {
-        state = staged;
     }
     Some(Local { code: outcome, gas: gas })
 }
@@ -1127,7 +1121,7 @@ fn proposal_height(data: &[u8], used: usize) -> Option<u64> {
 }
 
 // Apply the final balances, totals and schedule to the World commitment, removing each changed
-// element of the applied cut and adding its successor.
+// element of the applied cut and adding its successor. The ledger is unchanged on refusal.
 fn commit(ledger: &mut Ledger, next: &isi_kernel::State, height: u64) -> bool {
     let mut lattice = ledger.lattice;
     let assets = b"world.assets";
@@ -1223,12 +1217,12 @@ fn commit(ledger: &mut Ledger, next: &isi_kernel::State, height: u64) -> bool {
             return false;
         }
     };
-    let mut advanced: Ledger = ledger;
-    let moved = advance_schedule(&mut advanced, height);
+    let mut schedule = [0u8; 16384];
+    let moved = advance_schedule(&ledger, height, &mut schedule);
     if !moved {
         return false;
     }
-    let successor = match schedule_hash(&advanced) {
+    let successor = match world_snapshot::value_hash(&schedule, 0, ledger.schedule_len) {
         Some(v) => v,
         None => {
             return false;
@@ -1239,7 +1233,14 @@ fn commit(ledger: &mut Ledger, next: &isi_kernel::State, height: u64) -> bool {
     if !ok {
         return false;
     }
-    ledger.schedule = advanced.schedule;
+    // Every check passed: the ledger changes only here.
+    let mut i: usize = 0;
+    while i < ledger.schedule_len
+        decreases ledger.schedule_len - i
+    {
+        ledger.schedule[i] = schedule[i];
+        i += 1;
+    }
     ledger.lattice = lattice;
     ledger.state = next;
     ledger.height = height;
@@ -1316,6 +1317,10 @@ pub fn execute(
                 return None;
             }
         };
+        // A refused transaction is rolled back whole.
+        if local.code != 1 {
+            staged = before;
+        }
         let settled = settle(&ledger, &signed, local.gas, local.code, &before, &mut staged);
         verdicts[i] = match settled {
             Some(v) => v,
@@ -1329,8 +1334,7 @@ pub fn execute(
     if at != entries.end {
         return None;
     }
-    let mut next: Ledger = ledger;
-    let committed = commit(&mut next, &staged, height);
+    let committed = commit(&mut ledger, &staged, height);
     if !committed {
         return None;
     }
@@ -1341,7 +1345,6 @@ pub fn execute(
         outcomes[i] = verdicts[i];
         i += 1;
     }
-    ledger = next;
     Some(Block {
         height: height,
         count: count.value as usize,
@@ -1673,6 +1676,16 @@ pub fn schedule_original(wire: &[u8], used: usize, out: &mut [u8]) -> Option<usi
 
 // A Ready slot with a minimal epoch context: [50][tag 0][45][8][height][33][context][1][params].
 // The context authorization is [version][network][epoch][first 1][last].
+// Advance the retained schedule in place, as commit does after its other checks.
+fn test_advance(ledger: &mut Ledger, height: u64) -> bool {
+    let mut next = [0u8; 16384];
+    let moved = advance_schedule(&ledger, height, &mut next);
+    if moved {
+        ledger.schedule = next;
+    }
+    moved
+}
+
 fn test_slot(out: &mut [u8; 256], at: usize, height: u64, last: u64) -> usize {
     out[at] = 50;
     out[at + 5] = 45;
@@ -1797,8 +1810,8 @@ fn schedule_window_advances_inside_the_epoch_and_refuses_its_boundary() {
     let truncated = set_schedule(&mut ledger, &value, used - 1);
     assert !mismatched && !unequal_contexts && accepted && !truncated;
     let restored = set_schedule(&mut ledger, &value, used);
-    let skipped = advance_schedule(&mut ledger, 7);
-    let advanced = advance_schedule(&mut ledger, 6);
+    let skipped = test_advance(&mut ledger, 7);
+    let advanced = test_advance(&mut ledger, 6);
     assert restored && !skipped && advanced;
     let mut expected = [0u8; 256];
     let n = test_schedule(6, 9, &mut expected);
@@ -1814,8 +1827,8 @@ fn schedule_window_advances_inside_the_epoch_and_refuses_its_boundary() {
     }
     assert equal;
     // Height 7 keeps 9 in the epoch; height 8 would need 10.
-    let seventh = advance_schedule(&mut ledger, 7);
-    let eighth = advance_schedule(&mut ledger, 8);
+    let seventh = test_advance(&mut ledger, 7);
+    let eighth = test_advance(&mut ledger, 8);
     assert seventh && !eighth;
 }
 

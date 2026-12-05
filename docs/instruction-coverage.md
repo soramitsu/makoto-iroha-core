@@ -23,8 +23,14 @@ Status:
   holding limits are not checked (no captured history or Lean case sets them).
 - **History replay; matches Rust originals**: Makoto reconstructs the affected originals from signed history and
   they are compared with the Rust originals; the instruction does not yet update the
-  executed World.
+  executed World. Where the Makoto column is non-zero, `isi_kernel` also matches the
+  unit's Lean cases.
 - **History replay; not compared**: implemented in the history replay without a Rust comparison.
+- **Instruction kernel; matches Lean vectors**: `isi_kernel` executes the instruction on a decoded World and matches
+  every Lean case of its model, accepted and rejected (the cases the Rust
+  `isi_conformance` test replays). It does not yet update the World commitment, so a block
+  containing it stops `ledger_exec`. Scope: post-genesis rules, the permission kinds the
+  cases use; other permission kinds are left undecided.
 - **Open**: no Makoto execution. A block containing it stops `ledger_exec`.
 
 The Lean column counts the cases in `formal/lean/vectors` for the unit's model; the
@@ -34,10 +40,11 @@ Makoto column counts those the Makoto implementation itself has run and matched.
 | --- | --- |
 | Executed; matches Rust | 3 |
 | History replay; matches Rust originals | 5 |
-| History replay; not compared | 1 |
-| Open | 626 |
+| Instruction kernel; matches Lean vectors | 3 |
+| History replay; not compared | 0 |
+| Open | 624 |
 
-Lean cases for supported units: 116 of 437; run by Makoto and matching: 50 (`asset_numeric.json` 50 of 50).
+Lean cases for supported units: 125 of 437; run by Makoto and matching: 97 (`asset_numeric.json` 50 of 50, `permissions.json` 16 of 16, `role_lifecycle.json` 22 of 22, `roles.json` 9 of 9).
 
 | Family | Instruction | Lean model | Status | Lean cases | Makoto cases | Evidence |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -449,8 +456,8 @@ Lean cases for supported units: 116 of 437; run by Makoto and matching: 50 (`ass
 | Registry | `iroha.custom/Register` | `Iroha.Isi.Registry.MultisigRegister.exec` | Open | 0 | 0 |  |
 | Registry | `iroha.custom/Unrecognized` | `Iroha.Isi.Registry.CustomUnknown.exec` | Open | 0 | 0 |  |
 | Registry | `iroha.execute_trigger` | `Iroha.Isi.Registry.TriggerExecution.execute` | Open | 0 | 0 |  |
-| Registry | `iroha.grant/Permission` | `Iroha.Isi.Registry.Permissions.GrantPermission.exec` | History replay; matches Rust originals | 31 | 0 | `grant_history`; [grant_history](../conformance/grant_history/README.md): candidate originals compared with Rust and the certified World; not applied by `ledger_exec` |
-| Registry | `iroha.grant/Role` | `Iroha.Isi.Registry.Permissions.GrantRole.exec` | Open | 6 | 0 |  |
+| Registry | `iroha.grant/Permission` | `Iroha.Isi.Registry.Permissions.GrantPermission.exec` | History replay; matches Rust originals | 31 | 12 | `grant_history`; [grant_history](../conformance/grant_history/README.md): candidate originals compared with Rust and the certified World; not applied by `ledger_exec`; `isi_kernel`; [isi_vectors](../conformance/isi_vectors/compare.py): accepted and rejected Lean cases |
+| Registry | `iroha.grant/Role` | `Iroha.Isi.Registry.Permissions.GrantRole.exec` | Instruction kernel; matches Lean vectors | 6 | 6 | `isi_kernel`; [isi_vectors](../conformance/isi_vectors/compare.py): accepted and rejected Lean cases |
 | Registry | `iroha.grant/RolePermission` | `Iroha.Isi.Registry.Permissions.GrantRolePermission.exec` | History replay; matches Rust originals | 0 | 0 | `grant_history`; [grant_history](../conformance/grant_history/README.md): candidate originals compared with Rust and the certified World; not applied by `ledger_exec` |
 | Registry | `iroha.instruction.v1::transparent::AddSignatory` | `Iroha.Isi.Registry.AddSignatory.exec` | Open | 0 | 0 |  |
 | Registry | `iroha.instruction.v1::transparent::RemoveSignatory` | `Iroha.Isi.Registry.RemoveSignatory.exec` | Open | 0 | 0 |  |
@@ -461,15 +468,15 @@ Lean cases for supported units: 116 of 437; run by Makoto and matching: 50 (`ass
 | Registry | `iroha.register/Domain` | `Iroha.Isi.Registry.LifecycleDomain.exec` | Open | 3 | 0 |  |
 | Registry | `iroha.register/Nft` | `Iroha.Isi.Registry.Metadata.Nft.register` | Open | 8 | 0 |  |
 | Registry | `iroha.register/Peer` | `Iroha.Isi.Registry.Peer.register` | Open | 0 | 0 |  |
-| Registry | `iroha.register/Role` | `Iroha.Isi.Registry.Permissions.RegisterRole.exec` | History replay; matches Rust originals | 16 | 0 | `grant_history`; [grant_history](../conformance/grant_history/README.md): candidate originals compared with Rust and the certified World; not applied by `ledger_exec` |
+| Registry | `iroha.register/Role` | `Iroha.Isi.Registry.Permissions.RegisterRole.exec` | History replay; matches Rust originals | 16 | 14 | `grant_history`; [grant_history](../conformance/grant_history/README.md): candidate originals compared with Rust and the certified World; not applied by `ledger_exec`; `isi_kernel`; [isi_vectors](../conformance/isi_vectors/compare.py): accepted and rejected Lean cases |
 | Registry | `iroha.register/Trigger` | `Iroha.Isi.Registry.TriggerRegistration.register` | Open | 0 | 0 |  |
 | Registry | `iroha.remove_key_value/Account` | `Iroha.Isi.Registry.Metadata.Account.remove` | Open | 15 | 0 |  |
 | Registry | `iroha.remove_key_value/AssetDefinition` | `Iroha.Isi.Registry.Metadata.Objects.RemoveAssetDefinition.run` | Open | 11 | 0 |  |
 | Registry | `iroha.remove_key_value/Domain` | `Iroha.Isi.Registry.Metadata.Objects.RemoveDomain.run` | Open | 11 | 0 |  |
 | Registry | `iroha.remove_key_value/Nft` | `Iroha.Isi.Registry.Metadata.Nft.Remove.exec` | Open | 3 | 0 |  |
 | Registry | `iroha.remove_key_value/Trigger` | `Iroha.Isi.Registry.Metadata.Trigger.Remove.run` | Open | 16 | 0 |  |
-| Registry | `iroha.revoke/Permission` | `Iroha.Isi.Registry.Permissions.RevokePermission.exec` | History replay; matches Rust originals | 11 | 0 | `grant_history`; [grant_history](../conformance/grant_history/README.md): candidate originals compared with Rust and the certified World; not applied by `ledger_exec` |
-| Registry | `iroha.revoke/Role` | `Iroha.Isi.Registry.Permissions.RevokeRole.exec` | Open | 3 | 0 |  |
+| Registry | `iroha.revoke/Permission` | `Iroha.Isi.Registry.Permissions.RevokePermission.exec` | History replay; matches Rust originals | 11 | 4 | `grant_history`; [grant_history](../conformance/grant_history/README.md): candidate originals compared with Rust and the certified World; not applied by `ledger_exec`; `isi_kernel`; [isi_vectors](../conformance/isi_vectors/compare.py): accepted and rejected Lean cases |
+| Registry | `iroha.revoke/Role` | `Iroha.Isi.Registry.Permissions.RevokeRole.exec` | Instruction kernel; matches Lean vectors | 3 | 3 | `isi_kernel`; [isi_vectors](../conformance/isi_vectors/compare.py): accepted and rejected Lean cases |
 | Registry | `iroha.revoke/RolePermission` | `Iroha.Isi.Registry.Permissions.RevokeRolePermission.exec` | History replay; matches Rust originals | 0 | 0 | `grant_history`; [grant_history](../conformance/grant_history/README.md): candidate originals compared with Rust and the certified World; not applied by `ledger_exec` |
 | Registry | `iroha.set_key_value/Account` | `Iroha.Isi.Registry.Metadata.Retail.exec` | Open | 26 | 0 |  |
 | Registry | `iroha.set_key_value/AssetDefinition` | `Iroha.Isi.Registry.Metadata.Objects.SetAssetDefinition.run` | Open | 13 | 0 |  |
@@ -481,7 +488,7 @@ Lean cases for supported units: 116 of 437; run by Makoto and matching: 50 (`ass
 | Registry | `iroha.unregister/Domain` | `Iroha.Isi.Registry.LifecycleUnregisterDomain.completed` | Open | 7 | 0 |  |
 | Registry | `iroha.unregister/Nft` | `Iroha.Isi.Registry.Metadata.Nft.unregister` | Open | 7 | 0 |  |
 | Registry | `iroha.unregister/Peer` | `Iroha.Isi.Registry.Peer.unregister` | Open | 0 | 0 |  |
-| Registry | `iroha.unregister/Role` | `Iroha.Isi.Registry.Permissions.UnregisterRole.exec` | History replay; not compared | 8 | 0 | `grant_history` removes the role row; no captured Rust history exercises it |
+| Registry | `iroha.unregister/Role` | `Iroha.Isi.Registry.Permissions.UnregisterRole.exec` | Instruction kernel; matches Lean vectors | 8 | 8 | `isi_kernel`; [isi_vectors](../conformance/isi_vectors/compare.py): accepted and rejected Lean cases; `grant_history` also removes the role row, which no captured Rust history exercises |
 | Registry | `iroha.unregister/Trigger` | `Iroha.Isi.Registry.Trigger.unregister` | Open | 0 | 0 |  |
 | Runtime | `consensus::DisableConsensusKey` | `Iroha.Isi.Runtime.ConsensusKeys.disable` | Open | 0 | 0 |  |
 | Runtime | `consensus::RegisterConsensusKey` | `Iroha.Isi.Runtime.ConsensusKeys.register` | Open | 0 | 0 |  |

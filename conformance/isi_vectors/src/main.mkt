@@ -331,6 +331,18 @@ fn observe(s: &State) -> bool
         println();
         d += 1;
     }
+    let roles = isi_kernel::role_count(&s);
+    let mut r: usize = 0;
+    while r < roles && r < isi_kernel::ROLES
+        decreases isi_kernel::ROLES - r
+    {
+        if isi_kernel::role_present(&s, r) {
+            print_str("role ");
+            print_uint(isi_kernel::role_id(&s, r)[1] as u64);
+            println();
+        }
+        r += 1;
+    }
     let tokens = isi_kernel::token_count(&s);
     let mut t: usize = 0;
     while t < tokens && t < isi_kernel::TOKENS
@@ -341,13 +353,16 @@ fn observe(s: &State) -> bool
         if holder < 128 {
             print_str("permission ");
             print_uint(isi_kernel::account_key(&s, holder)[1] as u64);
-        } else {
+            print_str(" ");
+            print_scope(tok);
+            println();
+        } else if holder != isi_kernel::DEAD as usize {
             print_str("role_permission ");
             print_uint(isi_kernel::role_id(&s, holder - 128)[1] as u64);
+            print_str(" ");
+            print_scope(tok);
+            println();
         }
-        print_str(" ");
-        print_scope(tok);
-        println();
         t += 1;
     }
     let members = isi_kernel::member_count(&s);
@@ -355,11 +370,14 @@ fn observe(s: &State) -> bool
     while m < members && m < isi_kernel::MEMBERS
         decreases isi_kernel::MEMBERS - m
     {
-        print_str("member ");
-        print_uint(isi_kernel::account_key(&s, isi_kernel::member_account(&s, m))[1] as u64);
-        print_str(" ");
-        print_uint(isi_kernel::role_id(&s, isi_kernel::member_role(&s, m))[1] as u64);
-        println();
+        let member = isi_kernel::member_account(&s, m);
+        if member != isi_kernel::DEAD as usize {
+            print_str("member ");
+            print_uint(isi_kernel::account_key(&s, member)[1] as u64);
+            print_str(" ");
+            print_uint(isi_kernel::role_id(&s, isi_kernel::member_role(&s, m))[1] as u64);
+            println();
+        }
         m += 1;
     }
     true
@@ -490,36 +508,33 @@ fn run_case(plan: &[u8], c: &mut Cursor) -> bool
         }
         i += 1;
     }
+    let domains = size(&plan, &mut c);
+    i = 0;
+    while i < domains
+        decreases domains - i
+    {
+        let id = take_definition(&plan, &mut c);
+        let owner = take_account(&plan, &mut c);
+        let added = isi_kernel::add_domain(&mut s, id, owner);
+        if !added {
+            setup = false;
+        }
+        i += 1;
+    }
     let op = byte(&plan, &mut c);
-    let holder = take_account(&plan, &mut c);
-    let id = take_definition(&plan, &mut c);
-    let destination = take_account(&plan, &mut c);
-    let amount = decimal(&plan, &mut c);
+    let code = if op <= 3 {
+        call_asset(&plan, &mut c, &mut s, op, authority)
+    } else {
+        call_registry(&plan, &mut c, &mut s, op, authority)
+    };
     if !c.ok {
         return false;
     }
-    if !setup {
+    if !setup || code == SETUP_REFUSED {
         print_str("setup refused");
         println();
         return true;
     }
-    let q = match amount {
-        Some(v) => v,
-        None => {
-            print_str("setup refused");
-            println();
-            return true;
-        }
-    };
-    let code = if op == 1 {
-        isi_kernel::mint(&mut s, authority, holder, id, q)
-    } else if op == 2 {
-        isi_kernel::burn(&mut s, authority, holder, id, q)
-    } else if op == 3 {
-        isi_kernel::transfer(&mut s, authority, holder, id, destination, q)
-    } else {
-        isi_kernel::UNKNOWN
-    };
     if code != isi_kernel::OK {
         print_str("err ");
         print_class(isi_kernel::class(code));
@@ -530,6 +545,110 @@ fn run_case(plan: &[u8], c: &mut Cursor) -> bool
     println();
     let printed = observe(&s);
     printed
+}
+
+// A call whose own operands are malformed; distinct from every kernel result.
+const SETUP_REFUSED: u8 = 254;
+
+// Numeric asset calls: 1 mint, 2 burn, 3 transfer (holder, definition, destination, quantity).
+fn call_asset(plan: &[u8], c: &mut Cursor, s: &mut State, op: u8, authority: [u8; 32]) -> u8 {
+    let holder = take_account(&plan, &mut c);
+    let id = take_definition(&plan, &mut c);
+    let destination = take_account(&plan, &mut c);
+    let amount = decimal(&plan, &mut c);
+    let q = match amount {
+        Some(v) => v,
+        None => {
+            return SETUP_REFUSED;
+        }
+    };
+    if op == 1 {
+        let code = isi_kernel::mint(&mut s, authority, holder, id, q);
+        code
+    } else if op == 2 {
+        let code = isi_kernel::burn(&mut s, authority, holder, id, q);
+        code
+    } else if op == 3 {
+        let code = isi_kernel::transfer(&mut s, authority, holder, id, destination, q);
+        code
+    } else {
+        SETUP_REFUSED
+    }
+}
+
+// Permission and role calls: 4 grant and 5 revoke a permission (account, token), 6 grant and
+// 7 revoke a role (account, role), 8 register a role (role, reserved, grantee, tokens), 9
+// unregister a role (role).
+fn call_registry(plan: &[u8], c: &mut Cursor, s: &mut State, op: u8, authority: [u8; 32]) -> u8 {
+    if op == 4 || op == 5 {
+        let target = take_account(&plan, &mut c);
+        let tok = token_of(&plan, &mut c);
+        if op == 4 {
+            let code = isi_kernel::grant_permission(&mut s, authority, target, tok);
+            return code;
+        }
+        let code = isi_kernel::revoke_permission(&mut s, authority, target, tok);
+        return code;
+    }
+    if op == 6 || op == 7 {
+        let target = take_account(&plan, &mut c);
+        let id = take_role(&plan, &mut c);
+        if op == 6 {
+            let code = isi_kernel::grant_role(&mut s, authority, target, id);
+            return code;
+        }
+        let code = isi_kernel::revoke_role(&mut s, authority, target, id);
+        return code;
+    }
+    if op == 8 {
+        let id = take_role(&plan, &mut c);
+        let flag = byte(&plan, &mut c);
+        let reserved = flag == 1;
+        let grantee = take_account(&plan, &mut c);
+        let count = size(&plan, &mut c);
+        if count > 16 {
+            return SETUP_REFUSED;
+        }
+        let mut kinds = [0u8; 16];
+        let mut definitions = [0u8; 256];
+        let mut accounts = [0u8; 512];
+        let mut i: usize = 0;
+        while i < count
+            decreases count - i
+        {
+            let tok = token_of(&plan, &mut c);
+            kinds[i] = tok.kind;
+            let mut j: usize = 0;
+            while j < 32
+                decreases 32 - j
+            {
+                if j < 16 {
+                    definitions[i * 16 + j] = tok.definition[j];
+                }
+                accounts[i * 32 + j] = tok.account[j];
+                j += 1;
+            }
+            i += 1;
+        }
+        let code = isi_kernel::register_role(
+            &mut s,
+            authority,
+            id,
+            reserved,
+            grantee,
+            &kinds,
+            &definitions,
+            &accounts,
+            count,
+        );
+        return code;
+    }
+    if op == 9 {
+        let id = take_role(&plan, &mut c);
+        let code = isi_kernel::unregister_role(&mut s, authority, id);
+        return code;
+    }
+    SETUP_REFUSED
 }
 
 // Vector setups state balances; the definition total is their sum.

@@ -34,11 +34,25 @@ PERMISSIONS = {
     "CanBurnAssetWithDefinition": (4, "d"),
     "CanTransferAsset": (5, "ad"),
     "CanTransferAssetWithDefinition": (6, "d"),
+    "CanSetParameters": (7, ""),
+    "CanManageRoles": (8, ""),
+    # Domain scoped: the driver keeps the domain identifier in the definition slot.
+    "CanRegisterNft": (9, "d"),
+    "CanManageSmartContractCode": (10, ""),
+    "CanGrantSmartContractCodeManagement": (11, ""),
 }
+
+# The fixed world of the Lean conformance setups: domain 0 is owned by account 0.
+DOMAINS = [(0, 0)]
+
+# Role ids whose Lean names fall in the reserved MULTISIG_SIGNATORY namespace
+# (Conformance/PermissionWorld.lean roleName).
+RESERVED_ROLES = {90, 91}
 
 MINTABLE = {"infinitely": (0, 0), "once": (1, 0), "not": (2, 0)}
 
-CALLS = {"mint": 1, "burn": 2, "transfer": 3}
+CALLS = {"mint": 1, "burn": 2, "transfer": 3, "grant_permission": 4, "revoke_permission": 5,
+         "grant_role": 6, "revoke_role": 7, "register_role": 8, "unregister_role": 9}
 
 
 class Unsupported(Exception):
@@ -121,10 +135,24 @@ def encode_case(case):
         for p in r["permissions"]:
             kind, d, a = token(p)
             out += u8(kind) + u8(d) + u8(a)
-        # The first member registers the role; the rest are granted it.
         out += u8(len(r["members"])) + b"".join(u8(m) for m in r["members"])
-    out += u8(CALLS[call_kind]) + u8(args["account"]) + u8(args["definition"])
-    out += u8(args.get("destination", 255)) + decimal(args["quantity"])
+    out += u8(len(DOMAINS)) + b"".join(u8(d) + u8(o) for d, o in DOMAINS)
+    out += u8(CALLS[call_kind])
+    if call_kind in ("mint", "burn", "transfer"):
+        out += u8(args["account"]) + u8(args["definition"])
+        out += u8(args.get("destination", 255)) + decimal(args["quantity"])
+    elif call_kind in ("grant_permission", "revoke_permission"):
+        kind, d, a = token(args)
+        out += u8(args["account"]) + u8(kind) + u8(d) + u8(a)
+    elif call_kind in ("grant_role", "revoke_role"):
+        out += u8(args["account"]) + u8(args["role"])
+    elif call_kind == "register_role":
+        out += u8(args["role"]) + u8(args["role"] in RESERVED_ROLES) + u8(args["account"])
+        out += u8(len(args["permissions"]))
+        for perm in args["permissions"]:
+            out += bytes(token(perm))
+    else:
+        out += u8(args["role"])
     return bytes(out)
 
 
@@ -162,6 +190,7 @@ def expected_lines(case, ok):
         kind, d, a = token(p)
         lines.add(f"permission {p['account']} {kind} {'-' if d == 255 else d} {'-' if a == 255 else a}")
     for r in ok["role_definitions"]:
+        lines.add(f"role {r['id']}")
         for p in r["permissions"]:
             kind, d, a = token(p)
             lines.add(f"role_permission {r['id']} {kind} {'-' if d == 255 else d} {'-' if a == 255 else a}")

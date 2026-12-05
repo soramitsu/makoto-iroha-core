@@ -1,5 +1,5 @@
 {
- "driver_sha256": "2480169db2f8a96fa98676da748749952ad8e37c8773f4ab51451d093adcf0e3",
+ "driver_sha256": "ddbb3892bcabb5af58456051dd61e607a86b05de2d3d14b7c8fb985526afc332",
  "files": {
   "asset_numeric.json": {
    "accepted": 23,
@@ -10,12 +10,48 @@
    "rejected": 27,
    "run": 50,
    "sha256": "bef4aadef75d1e6c56523e75f664271c8cfed5ae5c0fd1ce3dc13adc092a6bf9"
+  },
+  "permissions.json": {
+   "accepted": 6,
+   "agree": 16,
+   "cases": 16,
+   "disagree": 0,
+   "not_run": 0,
+   "rejected": 10,
+   "run": 16,
+   "sha256": "2bf6e0b3437747be4ab2d2d584689fa486711eeea3e1685672db2e7646effe6c"
+  },
+  "role_lifecycle.json": {
+   "accepted": 8,
+   "agree": 22,
+   "cases": 22,
+   "disagree": 0,
+   "not_run": 0,
+   "rejected": 14,
+   "run": 22,
+   "sha256": "63c18a251b41815cf9c7f07442ad8382637ae059e4a6ef2c2119c0adfc7ea2dd"
+  },
+  "roles.json": {
+   "accepted": 2,
+   "agree": 9,
+   "cases": 9,
+   "disagree": 0,
+   "not_run": 0,
+   "rejected": 7,
+   "run": 9,
+   "sha256": "fb8d4fb7d66d39df090674a032508643cc9beff7eb0e1e7d2dcfa036babb7e70"
   }
  },
  "models": {
   "Iroha.Isi.Asset.Numeric.Burn.exec": 15,
   "Iroha.Isi.Asset.Numeric.Mint.exec": 18,
-  "Iroha.Isi.Asset.Numeric.Transfer.exec": 17
+  "Iroha.Isi.Asset.Numeric.Transfer.exec": 17,
+  "Iroha.Isi.Registry.Permissions.GrantPermission.exec": 12,
+  "Iroha.Isi.Registry.Permissions.GrantRole.exec": 6,
+  "Iroha.Isi.Registry.Permissions.RegisterRole.exec": 14,
+  "Iroha.Isi.Registry.Permissions.RevokePermission.exec": 4,
+  "Iroha.Isi.Registry.Permissions.RevokeRole.exec": 3,
+  "Iroha.Isi.Registry.Permissions.UnregisterRole.exec": 8
  },
  "schema": "makoto.isi_vectors.v1"
 }

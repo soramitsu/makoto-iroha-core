@@ -10,6 +10,8 @@
 const NO: u8 = GRANT_NO;
 const YES: u8 = GRANT_YES;
 const UNSEEN: u8 = GRANT_UNSEEN;
+// A holder value no token has: the permission list of a role that does not exist.
+const NO_HOLDER: u8 = 254;
 
 pub fn class(code: u8) -> u8 {
     if code == UNKNOWN { UNKNOWN } else { code & 15 }
@@ -43,6 +45,10 @@ pub fn empty(complete: bool) -> State {
         token_accounts: [0u8; TOKENS * 32],
         roles: 0,
         role_ids: [0u8; ROLES * 32],
+        role_live: [false; ROLES],
+        domains: 0,
+        domain_ids: [0u8; DOMAINS * 16],
+        domain_owners: [0u8; DOMAINS * 32],
         members: 0,
         member_roles: [0u8; MEMBERS],
         member_accounts: [0u8; MEMBERS],
@@ -134,7 +140,7 @@ fn role_index(s: &State, id: [u8; 32]) -> Option<usize> {
     while i < s.roles && i < ROLES
         decreases ROLES - i
     {
-        if same32(&s.role_ids, i * 32, id) {
+        if s.role_live[i] && same32(&s.role_ids, i * 32, id) {
             return Some(i);
         }
         i += 1;
@@ -367,7 +373,9 @@ pub fn set_grants_known(s: &mut State, key: [u8; 32]) -> bool {
 }
 
 pub fn token(kind: u8, definition: [u8; 16], account: [u8; 32]) -> Token {
-    let uses_definition = kind != OTHER;
+    let uses_definition = (kind >= CAN_MINT_ASSET_WITH_DEFINITION
+        && kind <= CAN_TRANSFER_ASSET_WITH_DEFINITION)
+        || kind == CAN_REGISTER_NFT;
     let uses_account = kind == CAN_MINT_ASSET_TO_ACCOUNT
         || kind == CAN_BURN_ASSET
         || kind == CAN_TRANSFER_ASSET;
@@ -452,6 +460,7 @@ pub fn add_role(s: &mut State, id: [u8; 32]) -> Option<usize> {
         s.role_ids[r * 32 + i] = id[i];
         i += 1;
     }
+    s.role_live[r] = true;
     s.roles = r + 1;
     Some(r)
 }
@@ -1084,6 +1093,494 @@ pub fn issuer_admitted(s: &State, definition: usize, account: usize) -> bool {
         && (!s.issuer_required[definition] || s.bound[slot(definition, account)])
 }
 
+pub fn add_domain(s: &mut State, id: [u8; 16], owner: [u8; 32]) -> bool {
+    if s.domains >= DOMAINS || domain_index(&s, id) != None {
+        return false;
+    }
+    let n = s.domains;
+    let mut i: usize = 0;
+    while i < 16
+        decreases 16 - i
+    {
+        s.domain_ids[n * 16 + i] = id[i];
+        i += 1;
+    }
+    i = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        s.domain_owners[n * 32 + i] = owner[i];
+        i += 1;
+    }
+    s.domains = n + 1;
+    true
+}
+
+fn domain_index(s: &State, id: [u8; 16]) -> Option<usize> {
+    let mut i: usize = 0;
+    while i < s.domains && i < DOMAINS
+        decreases DOMAINS - i
+    {
+        if same16(&s.domain_ids, i * 16, id) {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+// Checked `holds`: NOT_FOUND for an unregistered account, else YES or NO (UNKNOWN when unseen).
+fn checked_holds(s: &State, key: [u8; 32], t: Token) -> u8 {
+    let r = registered(&s, key);
+    if r == UNSEEN {
+        return UNKNOWN;
+    }
+    if r == NO {
+        return NOT_FOUND;
+    }
+    let held = holds(&s, key, t);
+    if held == UNSEEN {
+        return UNKNOWN;
+    }
+    if held == YES { OK } else { UNAUTHORIZED }
+}
+
+// The owner of a definition- or domain-scoped token's scope: NOT_FOUND when absent.
+fn scope_owner(s: &State, t: Token) -> Option<[u8; 32]> {
+    if t.kind == CAN_REGISTER_NFT {
+        return match domain_index(&s, t.definition) {
+            Some(d) => Some(read32(&s.domain_owners, d * 32)),
+            None => None,
+        };
+    }
+    match definition_index(&s, t.definition) {
+        Some(d) => Some(read32(&s.owners, d * 32)),
+        None => None,
+    }
+}
+
+// The delegation rule of the initial executor for granting, revoking or carrying a token in a
+// role, post-genesis. Kinds whose rule this module does not hold are UNKNOWN.
+fn delegated(s: &State, who: [u8; 32], t: Token) -> u8 {
+    if t.kind == CAN_MANAGE_ROLES || t.kind == CAN_GRANT_SMART_CONTRACT_CODE_MANAGEMENT {
+        return UNAUTHORIZED;
+    }
+    if t.kind == CAN_SET_PARAMETERS {
+        let held = checked_holds(&s, who, t);
+        return held;
+    }
+    if t.kind == CAN_MANAGE_SMART_CONTRACT_CODE {
+        let parent = token(CAN_GRANT_SMART_CONTRACT_CODE_MANAGEMENT, [0u8; 16], [0u8; 32]);
+        let held = checked_holds(&s, who, parent);
+        return held;
+    }
+    if t.kind == CAN_MINT_ASSET_WITH_DEFINITION || t.kind == CAN_REGISTER_NFT {
+        let owner = match scope_owner(&s, t) {
+            Some(o) => o,
+            None => {
+                return if s.complete { NOT_FOUND } else { UNKNOWN };
+            }
+        };
+        let held = checked_holds(&s, who, t);
+        if held == OK || held == UNAUTHORIZED {
+            return if held == OK || owner == who { OK } else { UNAUTHORIZED };
+        }
+        return held;
+    }
+    UNKNOWN
+}
+
+// Code-management tokens need the grant authority wherever they are granted, revoked or carried.
+fn deployment(s: &State, who: [u8; 32], t: Token) -> u8 {
+    if t.kind == CAN_GRANT_SMART_CONTRACT_CODE_MANAGEMENT {
+        return UNAUTHORIZED;
+    }
+    if t.kind == CAN_MANAGE_SMART_CONTRACT_CODE {
+        let parent = token(CAN_GRANT_SMART_CONTRACT_CODE_MANAGEMENT, [0u8; 16], [0u8; 32]);
+        let held = checked_holds(&s, who, parent);
+        return held;
+    }
+    OK
+}
+
+// Lexicographic rank of a kind's permission name, the order in which role permissions are checked.
+fn rank(kind: u8) -> u8 {
+    if kind == CAN_BURN_ASSET {
+        0
+    } else if kind == CAN_BURN_ASSET_WITH_DEFINITION {
+        1
+    } else if kind == CAN_GRANT_SMART_CONTRACT_CODE_MANAGEMENT {
+        2
+    } else if kind == CAN_MANAGE_ROLES {
+        3
+    } else if kind == CAN_MANAGE_SMART_CONTRACT_CODE {
+        4
+    } else if kind == CAN_MINT_ASSET_TO_ACCOUNT {
+        5
+    } else if kind == CAN_MINT_ASSET_WITH_DEFINITION {
+        6
+    } else if kind == CAN_REGISTER_NFT {
+        7
+    } else if kind == CAN_SET_PARAMETERS {
+        8
+    } else if kind == CAN_TRANSFER_ASSET {
+        9
+    } else if kind == CAN_TRANSFER_ASSET_WITH_DEFINITION {
+        10
+    } else {
+        11
+    }
+}
+
+// Run the deployment guard (stage 0) or the delegation rule (stage 1) over every token of a
+// holder in name order; the first refusal wins.
+fn each_token(s: &State, holder: u8, who: [u8; 32], stage: u8) -> u8 {
+    let mut r: u8 = 0;
+    while r < 12
+        decreases 12 - r
+    {
+        let mut i: usize = 0;
+        while i < s.tokens && i < TOKENS
+            decreases TOKENS - i
+        {
+            if s.holders[i] == holder && rank(s.kinds[i]) == r {
+                let t = token_at(&s, i);
+                let code = if stage == 0 { deployment(&s, who, t) } else { delegated(&s, who, t) };
+                if code != OK {
+                    return code;
+                }
+            }
+            i += 1;
+        }
+        r += 1;
+    }
+    OK
+}
+
+fn token_index(s: &State, holder: u8, t: Token) -> Option<usize> {
+    let mut i: usize = 0;
+    while i < s.tokens && i < TOKENS
+        decreases TOKENS - i
+    {
+        if s.holders[i] == holder && token_at(&s, i) == t {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn member_index(s: &State, r: usize, a: usize) -> Option<usize> {
+    let mut i: usize = 0;
+    while i < s.members && i < MEMBERS
+        decreases MEMBERS - i
+    {
+        if s.member_roles[i] as usize == r && s.member_accounts[i] as usize == a {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+pub fn grant_permission(s: &mut State, who: [u8; 32], account: [u8; 32], t: Token) -> u8 {
+    let code = permission_change(&mut s, who, account, t, true);
+    code
+}
+
+pub fn revoke_permission(s: &mut State, who: [u8; 32], account: [u8; 32], t: Token) -> u8 {
+    let code = permission_change(&mut s, who, account, t, false);
+    code
+}
+
+fn permission_change(s: &mut State, who: [u8; 32], account: [u8; 32], t: Token, grant: bool) -> u8 {
+    let guard = deployment(&s, who, t);
+    if guard != OK {
+        return guard;
+    }
+    let rule = delegated(&s, who, t);
+    if rule != OK {
+        return rule;
+    }
+    let r = registered(&s, account);
+    if r == UNSEEN {
+        return UNKNOWN;
+    }
+    if r == NO {
+        return NOT_FOUND;
+    }
+    let a = match account_index(&s, account) {
+        Some(v) => v,
+        None => {
+            return UNKNOWN;
+        }
+    };
+    if !s.grants_known[a] {
+        return UNKNOWN;
+    }
+    let held = token_index(&s, a as u8, t);
+    if grant {
+        if held != None {
+            return ALREADY_EXISTS;
+        }
+        let pushed = push_token(&mut s, a as u8, t);
+        return if pushed { OK } else { UNKNOWN };
+    }
+    match held {
+        Some(i) => {
+            s.holders[i] = DEAD;
+            OK
+        },
+        None => NOT_FOUND,
+    }
+}
+
+pub fn grant_role(s: &mut State, who: [u8; 32], account: [u8; 32], role: [u8; 32]) -> u8 {
+    let code = membership_change(&mut s, who, account, role, true);
+    code
+}
+
+pub fn revoke_role(s: &mut State, who: [u8; 32], account: [u8; 32], role: [u8; 32]) -> u8 {
+    let code = membership_change(&mut s, who, account, role, false);
+    code
+}
+
+fn membership_change(
+    s: &mut State,
+    who: [u8; 32],
+    account: [u8; 32],
+    role: [u8; 32],
+    grant: bool,
+) -> u8 {
+    let found = role_index(&s, role);
+    let holder = match found {
+        Some(r) => (128 + r) as u8,
+        None => NO_HOLDER,
+    };
+    let guard = each_token(&s, holder, who, 0);
+    if guard != OK {
+        return guard;
+    }
+    let r = match found {
+        Some(v) => v,
+        None => {
+            // The authority cannot be a member of a role that does not exist.
+            return UNAUTHORIZED;
+        }
+    };
+    let w = match account_index(&s, who) {
+        Some(v) => v,
+        None => {
+            return if s.complete { UNAUTHORIZED } else { UNKNOWN };
+        }
+    };
+    if !s.grants_known[w] {
+        return UNKNOWN;
+    }
+    if member_index(&s, r, w) == None {
+        return UNAUTHORIZED;
+    }
+    let rule = each_token(&s, holder, who, 1);
+    if rule != OK {
+        return rule;
+    }
+    if grant {
+        let registration = registered(&s, account);
+        if registration == UNSEEN {
+            return UNKNOWN;
+        }
+        if registration == NO {
+            return NOT_FOUND;
+        }
+        let a = match account_index(&s, account) {
+            Some(v) => v,
+            None => {
+                return UNKNOWN;
+            }
+        };
+        if !s.grants_known[a] {
+            return UNKNOWN;
+        }
+        if member_index(&s, r, a) != None {
+            return ALREADY_EXISTS;
+        }
+        if s.members >= MEMBERS {
+            return UNKNOWN;
+        }
+        let n = s.members;
+        s.member_roles[n] = r as u8;
+        s.member_accounts[n] = a as u8;
+        s.members = n + 1;
+        return OK;
+    }
+    let a = match account_index(&s, account) {
+        Some(v) => v,
+        None => {
+            return if s.complete { NOT_FOUND } else { UNKNOWN };
+        }
+    };
+    if !s.grants_known[a] {
+        return UNKNOWN;
+    }
+    match member_index(&s, r, a) {
+        Some(i) => {
+            s.member_accounts[i] = DEAD;
+            OK
+        },
+        None => NOT_FOUND,
+    }
+}
+
+// CanManageRoles held directly or through a role, on the state before the change.
+fn manager(s: &State, who: [u8; 32]) -> u8 {
+    let held = checked_holds(&s, who, token(CAN_MANAGE_ROLES, [0u8; 16], [0u8; 32]));
+    held
+}
+
+pub fn register_role(
+    s: &mut State,
+    who: [u8; 32],
+    role: [u8; 32],
+    reserved: bool,
+    grantee: [u8; 32],
+    kinds: &[u8],
+    definitions: &[u8],
+    accounts: &[u8],
+    count: usize,
+) -> u8 {
+    if count > kinds.len() || count * 16 > definitions.len() || count * 32 > accounts.len() {
+        return UNKNOWN;
+    }
+    // The requested permissions as a temporary role, checked in name order like a stored one.
+    if s.roles >= ROLES {
+        return UNKNOWN;
+    }
+    let mut staged: State = s;
+    let pending = staged.roles;
+    staged.role_live[pending] = false;
+    staged.roles = pending + 1;
+    let holder = (128 + pending) as u8;
+    let mut i: usize = 0;
+    while i < count
+        decreases count - i
+    {
+        let mut d = [0u8; 16];
+        let mut a = [0u8; 32];
+        let mut j: usize = 0;
+        while j < 32
+            decreases 32 - j
+        {
+            if j < 16 {
+                d[j] = definitions[i * 16 + j];
+            }
+            a[j] = accounts[i * 32 + j];
+            j += 1;
+        }
+        let t = token(kinds[i], d, a);
+        if token_index(&staged, holder, t) == None {
+            let pushed = push_token(&mut staged, holder, t);
+            if !pushed {
+                return UNKNOWN;
+            }
+        }
+        i += 1;
+    }
+    let guard = each_token(&staged, holder, who, 0);
+    if guard != OK {
+        return guard;
+    }
+    if reserved {
+        return UNAUTHORIZED;
+    }
+    let rule = each_token(&staged, holder, who, 1);
+    if rule != OK {
+        return rule;
+    }
+    let managed = manager(&s, who);
+    if managed != OK {
+        return managed;
+    }
+    if role_index(&s, role) != None {
+        return ALREADY_EXISTS;
+    }
+    let registration = registered(&s, grantee);
+    if registration == UNSEEN {
+        return UNKNOWN;
+    }
+    if registration == NO {
+        return NOT_FOUND;
+    }
+    let g = match account_index(&s, grantee) {
+        Some(v) => v,
+        None => {
+            return UNKNOWN;
+        }
+    };
+    if staged.members >= MEMBERS || !staged.grants_known[g] {
+        return UNKNOWN;
+    }
+    i = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        staged.role_ids[pending * 32 + i] = role[i];
+        i += 1;
+    }
+    staged.role_live[pending] = true;
+    let n = staged.members;
+    staged.member_roles[n] = pending as u8;
+    staged.member_accounts[n] = g as u8;
+    staged.members = n + 1;
+    s = staged;
+    OK
+}
+
+pub fn unregister_role(s: &mut State, who: [u8; 32], role: [u8; 32]) -> u8 {
+    let found = role_index(&s, role);
+    let holder = match found {
+        Some(r) => (128 + r) as u8,
+        None => NO_HOLDER,
+    };
+    let guard = each_token(&s, holder, who, 0);
+    if guard != OK {
+        return guard;
+    }
+    let managed = manager(&s, who);
+    if managed != OK {
+        return managed;
+    }
+    let r = match found {
+        Some(v) => v,
+        None => {
+            return if s.complete { NOT_FOUND } else { UNKNOWN };
+        }
+    };
+    let mut i: usize = 0;
+    while i < s.members && i < MEMBERS
+        decreases MEMBERS - i
+    {
+        if s.member_roles[i] as usize == r {
+            s.member_accounts[i] = DEAD;
+        }
+        i += 1;
+    }
+    i = 0;
+    while i < s.tokens && i < TOKENS
+        decreases TOKENS - i
+    {
+        if s.holders[i] == holder {
+            s.holders[i] = DEAD;
+        }
+        i += 1;
+    }
+    s.role_live[r] = false;
+    OK
+}
+
+pub fn role_present(s: &State, index: usize) -> bool {
+    index < s.roles && index < ROLES && s.role_live[index]
+}
+
 pub fn account_count(s: &State) -> usize {
     s.accounts
 }
@@ -1325,4 +1822,64 @@ fn a_fee_burn_lowers_the_holding_and_the_total() {
     let supply = total(&s, 0);
     let admitted = issuer_admitted(&s, 0, 0);
     assert held == Some(Some(sixty)) && supply == sixty && admitted;
+}
+
+#[test]
+fn an_unregistered_role_frees_its_name_and_unknown_rules_stay_undecided() {
+    let mut s = test_world(true);
+    let manage = token(CAN_MANAGE_ROLES, [0u8; 16], [0u8; 32]);
+    let _setup30 = add_grant(&mut s, test_key(1), manage);
+    let none = [0u8; 16];
+    let nobody = [0u8; 32];
+    let first = register_role(
+        &mut s,
+        test_key(1),
+        test_role(4),
+        false,
+        test_key(2),
+        &none,
+        &none,
+        &nobody,
+        0,
+    );
+    let again = register_role(
+        &mut s,
+        test_key(1),
+        test_role(4),
+        false,
+        test_key(2),
+        &none,
+        &none,
+        &nobody,
+        0,
+    );
+    let removed = unregister_role(&mut s, test_key(1), test_role(4));
+    let missing = unregister_role(&mut s, test_key(1), test_role(4));
+    let renewed = register_role(
+        &mut s,
+        test_key(1),
+        test_role(4),
+        false,
+        test_key(3),
+        &none,
+        &none,
+        &nobody,
+        0,
+    );
+    let reserved = register_role(
+        &mut s,
+        test_key(1),
+        test_role(5),
+        true,
+        test_key(3),
+        &none,
+        &none,
+        &nobody,
+        0,
+    );
+    // The delegation rule of CanBurnAsset is not held here: the grant is not decided.
+    let burner = token(CAN_BURN_ASSET, test_id(10), test_key(1));
+    let undecided = grant_permission(&mut s, test_key(1), test_key(2), burner);
+    assert first == OK && again == ALREADY_EXISTS && removed == OK && missing == NOT_FOUND;
+    assert renewed == OK && reserved == UNAUTHORIZED && undecided == UNKNOWN;
 }

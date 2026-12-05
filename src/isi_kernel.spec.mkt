@@ -8,6 +8,9 @@ pub const SLOTS: usize = 128;
 pub const TOKENS: usize = 64;
 pub const ROLES: usize = 8;
 pub const MEMBERS: usize = 64;
+pub const DOMAINS: usize = 4;
+/// Holder of a revoked permission or account of a removed membership.
+pub const DEAD: u8 = 255;
 
 /// Refusal classes of the Rust executor, named as the Lean conformance vectors name them.
 pub const OK: u8 = 0;
@@ -61,6 +64,13 @@ pub const CAN_BURN_ASSET: u8 = 3;
 pub const CAN_BURN_ASSET_WITH_DEFINITION: u8 = 4;
 pub const CAN_TRANSFER_ASSET: u8 = 5;
 pub const CAN_TRANSFER_ASSET_WITH_DEFINITION: u8 = 6;
+/// Permissions the permission and role instructions classify. CanRegisterNft is domain scoped:
+/// its `definition` field holds the domain identifier.
+pub const CAN_SET_PARAMETERS: u8 = 7;
+pub const CAN_MANAGE_ROLES: u8 = 8;
+pub const CAN_REGISTER_NFT: u8 = 9;
+pub const CAN_MANAGE_SMART_CONTRACT_CODE: u8 = 10;
+pub const CAN_GRANT_SMART_CONTRACT_CODE_MANAGEMENT: u8 = 11;
 
 /// A permission token. Scope fields that a kind does not use are zero, so that two tokens are the
 /// same permission exactly when they are equal.
@@ -107,6 +117,11 @@ pub struct State {
     token_accounts: [u8; TOKENS * 32],
     roles: usize,
     role_ids: [u8; ROLES * 32],
+    /// A role slot stays allocated after the role is unregistered.
+    role_live: [bool; ROLES],
+    domains: usize,
+    domain_ids: [u8; DOMAINS * 16],
+    domain_owners: [u8; DOMAINS * 32],
     members: usize,
     member_roles: [u8; MEMBERS],
     member_accounts: [u8; MEMBERS],
@@ -144,6 +159,9 @@ pub fn add_role(s: &mut State, id: [u8; 32]) -> Option<usize>;
 pub fn add_role_permission(s: &mut State, role: [u8; 32], token: Token) -> bool;
 /// Make an added account a member of an added role.
 pub fn add_member(s: &mut State, role: [u8; 32], key: [u8; 32]) -> bool;
+
+/// Add a registered domain and its owner.
+pub fn add_domain(s: &mut State, id: [u8; 16], owner: [u8; 32]) -> bool;
 
 /// A token with the unused scope fields zero.
 pub fn token(kind: u8, definition: [u8; 16], account: [u8; 32]) -> Token;
@@ -205,6 +223,35 @@ pub fn transfer(
     amount: Quantity,
 ) -> u8;
 
+/// Permission and role instructions of the initial executor, post-genesis, in the check order of
+/// the Lean `PermissionMutations` model: the code-management deployment guard, the delegation rule
+/// of every permission involved (definition or domain owner or a current holder; holder-only;
+/// genesis-only), role management through CanManageRoles held directly or through a role, then
+/// the native existence checks. Kinds whose delegation rule this module does not hold return
+/// UNKNOWN. A role permission list is checked in permission-name order.
+pub fn grant_permission(s: &mut State, who: [u8; 32], account: [u8; 32], t: Token) -> u8;
+pub fn revoke_permission(s: &mut State, who: [u8; 32], account: [u8; 32], t: Token) -> u8;
+pub fn grant_role(s: &mut State, who: [u8; 32], account: [u8; 32], role: [u8; 32]) -> u8;
+pub fn revoke_role(s: &mut State, who: [u8; 32], account: [u8; 32], role: [u8; 32]) -> u8;
+/// Register a role with the given permissions (parallel arrays: kind, 16-byte scope, 32-byte
+/// account) and make `grantee` its member. `reserved` is the caller's check of the role name
+/// against the reserved MULTISIG_SIGNATORY namespace.
+pub fn register_role(
+    s: &mut State,
+    who: [u8; 32],
+    role: [u8; 32],
+    reserved: bool,
+    grantee: [u8; 32],
+    kinds: &[u8],
+    definitions: &[u8],
+    accounts: &[u8],
+    count: usize,
+) -> u8;
+/// Unregister a role, removing every membership and its permissions.
+pub fn unregister_role(s: &mut State, who: [u8; 32], role: [u8; 32]) -> u8;
+/// Whether a role slot holds a registered role.
+pub fn role_present(s: &State, index: usize) -> bool;
+
 /// Burn a transaction fee from a loaded holding at definition and account indices, lowering the
 /// total supply. Returns OK, ARITHMETIC_DEBIT for a short holding, ARITHMETIC_SUPPLY or UNKNOWN; a
 /// refusal leaves the state unchanged.
@@ -225,7 +272,7 @@ pub fn mintability(s: &State, index: usize) -> u8;
 pub fn budget(s: &State, index: usize) -> u32;
 /// The balance at definition and account indices: the outer None means the slot is not loaded.
 pub fn balance(s: &State, definition: usize, account: usize) -> Option<Option<Quantity>>;
-/// Number of tokens, and the holder (account index or 128 plus role index) of one.
+/// Number of tokens, and the holder (account index, 128 plus role index, or DEAD) of one.
 pub fn token_count(s: &State) -> usize;
 pub fn token_holder(s: &State, index: usize) -> u8;
 pub fn token_at(s: &State, index: usize) -> Token;
