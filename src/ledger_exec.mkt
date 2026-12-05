@@ -4,22 +4,6 @@ use transfer_input::Batch;
 use asset_amount_isi::Kind;
 use compact_record::Reader;
 
-// Capacity of the selected tables: 16 accounts and 4 definitions, so 64 balance slots.
-fn slot(definition: usize, account: usize) -> usize {
-    definition * 16 + account
-}
-
-fn empty_tables() -> Tables {
-    Tables {
-        known: [false; 64],
-        present: [false; 64],
-        magnitudes: [0u8; 4096],
-        scales: [0u32; 64],
-        totals: [0u8; 256],
-        total_scales: [0u32; 4],
-    }
-}
-
 fn zero_schedule() -> fee_receipt::Schedule {
     let z = quantity::zero();
     fee_receipt::Schedule { asset: [0u8; 16], base: z, per_byte: z, per_instruction: z, per_gas: z }
@@ -41,13 +25,7 @@ pub fn new(network: [u8; 32], height: u64, chain: u32) -> Ledger {
         definitions: 0,
         originals: [0u8; 8192],
         lengths: [0usize; 4],
-        max_scales: [0u32; 4],
-        infinite: [false; 4],
-        owners: [0u8; 128],
-        owned: [false; 4],
-        required: [false; 4],
-        bound: [false; 64],
-        tables: empty_tables(),
+        state: isi_kernel::empty(false),
         schedule: [0u8; 16384],
         schedule_len: 0,
         authority: [0u8; 4096],
@@ -90,18 +68,6 @@ fn id_at(ledger: &Ledger, index: usize) -> [u8; 16] {
     v
 }
 
-fn owner_at(ledger: &Ledger, index: usize) -> [u8; 32] {
-    let mut k = [0u8; 32];
-    let mut i: usize = 0;
-    while i < 32
-        decreases 32 - i
-    {
-        k[i] = ledger.owners[index * 32 + i];
-        i += 1;
-    }
-    k
-}
-
 fn account_index(ledger: &Ledger, key: [u8; 32]) -> Option<usize> {
     let mut i: usize = 0;
     while i < ledger.accounts && i < 16
@@ -128,68 +94,6 @@ fn definition_index(ledger: &Ledger, id: [u8; 16]) -> Option<usize> {
     None
 }
 
-fn get(t: &Tables, s: usize) -> Option<Quantity> {
-    if s >= 64 || !t.present[s] {
-        return None;
-    }
-    let mut q = quantity::zero();
-    q.scale = t.scales[s];
-    let mut i: usize = 0;
-    while i < 64
-        decreases 64 - i
-    {
-        q.magnitude[i] = t.magnitudes[s * 64 + i];
-        i += 1;
-    }
-    Some(q)
-}
-
-fn put(t: &mut Tables, s: usize, present: bool, amount: Quantity) {
-    if s >= 64 {
-        return;
-    }
-    let value = if present { amount } else { quantity::zero() };
-    t.present[s] = present;
-    t.scales[s] = value.scale;
-    let mut i: usize = 0;
-    while i < 64
-        decreases 64 - i
-    {
-        t.magnitudes[s * 64 + i] = value.magnitude[i];
-        i += 1;
-    }
-}
-
-fn total(t: &Tables, d: usize) -> Quantity {
-    let mut q = quantity::zero();
-    if d >= 4 {
-        return q;
-    }
-    q.scale = t.total_scales[d];
-    let mut i: usize = 0;
-    while i < 64
-        decreases 64 - i
-    {
-        q.magnitude[i] = t.totals[d * 64 + i];
-        i += 1;
-    }
-    q
-}
-
-fn set_total(t: &mut Tables, d: usize, amount: Quantity) {
-    if d >= 4 {
-        return;
-    }
-    t.total_scales[d] = amount.scale;
-    let mut i: usize = 0;
-    while i < 64
-        decreases 64 - i
-    {
-        t.totals[d * 64 + i] = amount.magnitude[i];
-        i += 1;
-    }
-}
-
 pub fn add_account(ledger: &mut Ledger, key: [u8; 32]) -> bool {
     if ledger.ready || ledger.accounts >= 16 || account_index(&ledger, key) != None {
         return false;
@@ -204,6 +108,11 @@ pub fn add_account(ledger: &mut Ledger, key: [u8; 32]) -> bool {
     {
         ledger.keys[at * 32 + i] = key[i];
         i += 1;
+    }
+    // authenticate proves every selected account's World membership before execution.
+    let added = isi_kernel::add_account(&mut ledger.state, key, true);
+    if added != Some(at) {
+        return false;
     }
     ledger.accounts = at + 1;
     true
@@ -254,6 +163,30 @@ pub fn add_definition(ledger: &mut Ledger, original: &[u8], used: usize, id: [u8
         }
     };
     let d = ledger.definitions;
+    // A non-Ed25519 owner is kept as the zero key, which no Ed25519 signer matches. Only an
+    // infinitely mintable definition can mint here: the successor encoding of a consumed
+    // mintability is not implemented, so every other kind is left undecoded.
+    let owner = match account_id::ed25519_key_at(&original, fields.owner.start, fields.owner.end) {
+        Some(k) => k,
+        None => [0u8; 32],
+    };
+    let mintable = if compact_record::word(&original, fields.mintable, 4) == Some(0u64) {
+        isi_kernel::MINT_INFINITELY
+    } else {
+        isi_kernel::MINT_UNDECODED
+    };
+    let added = isi_kernel::add_definition(
+        &mut ledger.state,
+        id,
+        owner,
+        fields.scale,
+        mintable,
+        0,
+        opening,
+    );
+    if added != Some(d) {
+        return false;
+    }
     original_into(&mut ledger, d, &original, used);
     let mut i: usize = 0;
     while i < 16
@@ -262,24 +195,6 @@ pub fn add_definition(ledger: &mut Ledger, original: &[u8], used: usize, id: [u8
         ledger.ids[d * 16 + i] = id[i];
         i += 1;
     }
-    ledger.max_scales[d] = fields.scale;
-    ledger.infinite[d] = compact_record::word(&original, fields.mintable, 4) == Some(0u64);
-    match account_id::ed25519_key_at(&original, fields.owner.start, fields.owner.end) {
-        Some(owner) => {
-            ledger.owned[d] = true;
-            i = 0;
-            while i < 32
-                decreases 32 - i
-            {
-                ledger.owners[d * 32 + i] = owner[i];
-                i += 1;
-            }
-        },
-        None => {
-            ledger.owned[d] = false;
-        }
-    }
-    set_total(&mut ledger.tables, d, opening);
     ledger.definitions = d + 1;
     true
 }
@@ -293,35 +208,8 @@ pub fn set_holding(
     if ledger.ready {
         return false;
     }
-    let d = match definition_index(&ledger, id) {
-        Some(v) => v,
-        None => {
-            return false;
-        }
-    };
-    let a = match account_index(&ledger, key) {
-        Some(v) => v,
-        None => {
-            return false;
-        }
-    };
-    let s = slot(d, a);
-    if ledger.tables.known[s] {
-        return false;
-    }
-    match balance {
-        Some(q) => {
-            if q == quantity::zero() || !quantity::valid(q) || q.scale > ledger.max_scales[d] {
-                return false;
-            }
-            put(&mut ledger.tables, s, true, q);
-        },
-        None => {
-            put(&mut ledger.tables, s, false, quantity::zero());
-        }
-    }
-    ledger.tables.known[s] = true;
-    true
+    let stored = isi_kernel::set_balance(&mut ledger.state, id, key, balance);
+    stored
 }
 
 pub fn set_parameters(ledger: &mut Ledger, parameters: &[u8], used: usize) -> bool {
@@ -421,7 +309,8 @@ fn authority_copy(ledger: &Ledger, start: usize, end: usize, out: &mut [u8; 4096
     i
 }
 
-// Any mint or burn target over the selected holders and definitions that a role row grants.
+// Any mint, burn or transfer target over the selected holders and definitions that a role row
+// grants.
 fn role_target(ledger: &Ledger, row: Span, signer: [u8; 32], claims: &mut [u8]) -> bool {
     let mut d: usize = 0;
     while d < ledger.definitions && d < 4
@@ -432,11 +321,12 @@ fn role_target(ledger: &Ledger, row: Span, signer: [u8; 32], claims: &mut [u8]) 
             decreases 16 - h
         {
             let mut k: usize = 0;
-            while k < 2
-                decreases 2 - k
+            while k < 3
+                decreases 3 - k
             {
                 let target = supply_permission::Target {
                     mint: k == 0,
+                    transfer: k == 2,
                     definition: id_at(&ledger, d),
                     holder: key_at(&ledger, h),
                     chain: ledger.chain,
@@ -538,7 +428,7 @@ fn authenticate_authority(ledger: &mut Ledger, world: &[u8], used: usize, root: 
     compact_record::done(&rows)
 }
 
-// A proven direct grant or held role authorizes this mint or burn.
+// A proven direct grant or held role authorizes this mint, burn or transfer.
 fn delegated(ledger: &Ledger, signer: [u8; 32], target: supply_permission::Target) -> bool {
     let mut i: usize = 0;
     while i < ledger.directs && i < 4
@@ -860,7 +750,12 @@ pub fn authenticate(ledger: &mut Ledger, world: &[u8], used: usize) -> bool {
         let id = id_at(&ledger, d);
         let size = original_of(&ledger, d, &mut buffer);
         let key = fee_supply::definition_key(&buffer, size, id);
-        let value = fee_supply::stored_value(&buffer, size, id, total(&ledger.tables, d));
+        let value = fee_supply::stored_value(
+            &buffer,
+            size,
+            id,
+            isi_kernel::total(&ledger.state, d),
+        );
         let staged = match key {
             Some(k) => world_snapshot::claim(&mut claims, n, &definitions, k, value),
             None => false,
@@ -878,12 +773,19 @@ pub fn authenticate(ledger: &mut Ledger, world: &[u8], used: usize) -> bool {
         );
         match policy {
             Some(p) => {
-                ledger.required[d] = p.required;
+                let required = isi_kernel::set_issuer_required(&mut ledger.state, id, p.required);
+                if !required {
+                    return false;
+                }
                 a = 0;
-                while a < 16
+                while a < ledger.accounts && a < 16
                     decreases 16 - a
                 {
-                    ledger.bound[slot(d, a)] = p.bound[a];
+                    let key = key_at(&ledger, a);
+                    let bound = isi_kernel::set_bound(&mut ledger.state, id, key, p.bound[a]);
+                    if !bound {
+                        return false;
+                    }
                     a += 1;
                 }
             },
@@ -895,19 +797,21 @@ pub fn authenticate(ledger: &mut Ledger, world: &[u8], used: usize) -> bool {
         while a < ledger.accounts && a < 16
             decreases 16 - a
         {
-            let s = slot(d, a);
-            if ledger.tables.known[s] {
-                let ok = asset_rows::balance_claim(
-                    &mut claims,
-                    n,
-                    id,
-                    key_at(&ledger, a),
-                    get(&ledger.tables, s),
-                );
-                if !ok {
-                    return false;
-                }
-                n += 1;
+            match isi_kernel::balance(&ledger.state, d, a) {
+                Some(held) => {
+                    let ok = asset_rows::balance_claim(
+                        &mut claims,
+                        n,
+                        id,
+                        key_at(&ledger, a),
+                        held,
+                    );
+                    if !ok {
+                        return false;
+                    }
+                    n += 1;
+                },
+                None => {},
             }
             a += 1;
         }
@@ -967,105 +871,67 @@ pub fn holding(ledger: &Ledger, id: [u8; 16], key: [u8; 32]) -> Option<Option<Qu
             return None;
         }
     };
-    let s = slot(d, a);
-    if !ledger.tables.known[s] {
-        return None;
-    }
-    Some(get(&ledger.tables, s))
+    isi_kernel::balance(&ledger.state, d, a)
 }
 
 pub fn supply(ledger: &Ledger, id: [u8; 16]) -> Option<Quantity> {
     match definition_index(&ledger, id) {
-        Some(d) => Some(total(&ledger.tables, d)),
+        Some(d) => Some(isi_kernel::total(&ledger.state, d)),
         None => None,
     }
 }
 
-// The definition owner may mint; a holder may transfer or burn its own balance and the owner
-// may burn any holding. A proven direct grant or held role may also authorize a mint or burn.
-fn authorized(
-    ledger: &Ledger,
-    d: usize,
-    signer: [u8; 32],
-    leg: asset_amount_isi::Instruction,
-) -> bool {
-    let owner = ledger.owned[d] && owner_at(&ledger, d) == signer;
-    let direct = if leg.kind == Kind::Mint {
-        owner
-    } else {
-        leg.asset.holder == signer || (leg.kind == Kind::Burn && owner)
-    };
-    if direct || leg.kind == Kind::Transfer {
-        return direct;
+// Whether a proven direct grant or held role authorizes the signer. Absence is never proven, so a
+// signer that needs a grant it is not proven to hold leaves the decision outside the projection.
+fn grant(ledger: &Ledger, d: usize, signer: [u8; 32], leg: asset_amount_isi::Instruction) -> u8 {
+    let owner = isi_kernel::definition_owner(&ledger.state, d) == signer;
+    let holder = leg.asset.holder == signer;
+    if (leg.kind == Kind::Mint && owner)
+        || (leg.kind == Kind::Burn && (owner || holder))
+        || (leg.kind == Kind::Transfer && holder) {
+        return isi_kernel::GRANT_UNSEEN;
     }
     let target = supply_permission::Target {
         mint: leg.kind == Kind::Mint,
+        transfer: leg.kind == Kind::Transfer,
         definition: id_at(&ledger, d),
         holder: leg.asset.holder,
         chain: ledger.chain,
     };
-    delegated(&ledger, signer, target)
+    if delegated(&ledger, signer, target) {
+        isi_kernel::GRANT_YES
+    } else {
+        isi_kernel::GRANT_UNSEEN
+    }
 }
 
-fn change_supply(
-    ledger: &Ledger,
-    d: usize,
-    leg: asset_amount_isi::Instruction,
-    holder: usize,
-    state: &mut Tables,
-) -> Option<u8> {
-    let zero = quantity::zero();
-    let s = slot(d, holder);
-    if !state.known[s] {
-        return None;
+// The certified outcome code of a handler result. Only refusals whose Rust decisions were
+// compared map to a code; any other refusal leaves the block outside the supported projection.
+fn verdict(ledger: &Ledger, code: u8, leg: asset_amount_isi::Instruction) -> Option<u8> {
+    if code == isi_kernel::OK {
+        return Some(1u8);
     }
-    let mint = leg.kind == Kind::Mint;
-    let held = match get(&state, s) {
-        Some(q) => q,
-        None => zero,
-    };
-    if mint && leg.amount == zero {
-        return Some(131u8);
+    if code == isi_kernel::ARITHMETIC_DEBIT && leg.kind == Kind::Transfer {
+        return Some(0u8);
     }
-    // The Rust fee-custody guard runs for any ordinary burn before quantity and issuer checks.
-    if !mint && !quantity::at_most(leg.amount, held) {
+    if code == isi_kernel::POLICY_CUSTODY && leg.kind == Kind::Burn {
         return Some(130u8);
     }
-    if leg.amount.scale > ledger.max_scales[d] || (!mint && leg.amount == zero) {
-        return None;
+    if code == isi_kernel::POLICY_ZERO && leg.kind == Kind::Mint {
+        return Some(131u8);
     }
-    if ledger.required[d] && !ledger.bound[s] {
-        return Some(2u8 + holder as u8);
-    }
-    if mint && !ledger.infinite[d] {
-        return None;
-    }
-    let changed = if mint {
-        quantity::checked_add(held, leg.amount)
+    let refused = if code == isi_kernel::POLICY_ISSUER_DESTINATION {
+        leg.recipient
     } else {
-        quantity::checked_sub(held, leg.amount)
+        leg.asset.holder
     };
-    let after = match changed {
-        Some(q) => q,
-        None => {
-            return None;
-        }
-    };
-    let supply = total(&state, d);
-    let moved = if mint {
-        quantity::checked_add(supply, leg.amount)
-    } else {
-        quantity::checked_sub(supply, leg.amount)
-    };
-    let supply_after = match moved {
-        Some(q) => q,
-        None => {
-            return None;
-        }
-    };
-    put(&mut state, s, after != zero, after);
-    set_total(&mut state, d, supply_after);
-    Some(1u8)
+    let issuer = code == isi_kernel::POLICY_ISSUER_HOLDER
+        || code == isi_kernel::POLICY_ISSUER_SOURCE
+        || code == isi_kernel::POLICY_ISSUER_DESTINATION;
+    match account_index(&ledger, refused) {
+        Some(a) => if issuer { Some(2u8 + a as u8) } else { None },
+        None => None,
+    }
 }
 
 #[derive(Copy)]
@@ -1074,18 +940,19 @@ struct Local {
     gas: u64,
 }
 
-// Decode and authorize every signed instruction, keeping the first handler refusal.
-// The staged effects become visible only if all instructions apply.
+// Decode every signed instruction and run them in order through the instruction kernel, keeping
+// the first refusal; later instructions are decoded for the metered gas only. The staged effects
+// become visible only if all instructions apply.
 fn transaction(
     ledger: &Ledger,
     data: &[u8],
     batch: &mut Batch,
-    state: &mut Tables,
+    state: &mut isi_kernel::State,
 ) -> Option<Local> {
     if batch.count == 0 {
         return None;
     }
-    let mut staged: Tables = state;
+    let mut staged: isi_kernel::State = state;
     let mut outcome = 1u8;
     let mut gas = 0u64;
     while batch.remaining > 0
@@ -1103,79 +970,49 @@ fn transaction(
             return None;
         }
         gas += cost;
-        let d = match definition_index(&ledger, leg.asset.definition) {
-            Some(v) => v,
-            None => {
-                return None;
-            }
-        };
-        let from = match account_index(&ledger, leg.asset.holder) {
-            Some(v) => v,
-            None => {
-                return None;
-            }
-        };
-        if !authorized(&ledger, d, batch.authority, leg) {
-            return None;
-        }
-        if leg.kind != Kind::Transfer {
-            if outcome == 1 {
-                let changed = change_supply(&ledger, d, leg, from, &mut staged);
-                outcome = match changed {
-                    Some(v) => v,
-                    None => {
-                        return None;
-                    }
-                };
-            }
-        } else {
-            let to = match account_index(&ledger, leg.recipient) {
+        if outcome == 1 {
+            let d = match definition_index(&ledger, leg.asset.definition) {
                 Some(v) => v,
                 None => {
                     return None;
                 }
             };
-            let source = slot(d, from);
-            let target = slot(d, to);
-            if !staged.known[source] || !staged.known[target] {
-                return None;
-            }
-            if outcome == 1 && ledger.required[d] {
-                if !ledger.bound[source] {
-                    outcome = 2u8 + from as u8;
-                } else if !ledger.bound[target] {
-                    outcome = 2u8 + to as u8;
-                }
-            }
-            if outcome == 1 {
-                let next = asset_balance::transfer(
-                    get(&staged, source),
-                    get(&staged, target),
+            let granted = grant(&ledger, d, batch.authority, leg);
+            let code = if leg.kind == Kind::Mint {
+                isi_kernel::mint_as(
+                    &mut staged,
+                    batch.authority,
+                    leg.asset.holder,
+                    leg.asset.definition,
                     leg.amount,
-                    from == to,
-                    ledger.max_scales[d],
-                );
-                match next {
-                    Some(v) => {
-                        put(&mut staged, source, v.source_present, v.source);
-                        put(&mut staged, target, true, v.destination);
-                    },
-                    None => {
-                        // Rust distinguishes a missing holding, invalid scale and overflow from an overdraft.
-                        let held = match get(&staged, source) {
-                            Some(q) => q,
-                            None => {
-                                return None;
-                            }
-                        };
-                        if leg.amount.scale > ledger.max_scales[d]
-                            || quantity::at_most(leg.amount, held) {
-                            return None;
-                        }
-                        outcome = 0;
-                    }
+                    granted,
+                )
+            } else if leg.kind == Kind::Burn {
+                isi_kernel::burn_as(
+                    &mut staged,
+                    batch.authority,
+                    leg.asset.holder,
+                    leg.asset.definition,
+                    leg.amount,
+                    granted,
+                )
+            } else {
+                isi_kernel::transfer_as(
+                    &mut staged,
+                    batch.authority,
+                    leg.asset.holder,
+                    leg.asset.definition,
+                    leg.recipient,
+                    leg.amount,
+                    granted,
+                )
+            };
+            outcome = match verdict(&ledger, code, leg) {
+                Some(v) => v,
+                None => {
+                    return None;
                 }
-            }
+            };
         }
     }
     if outcome == 1 {
@@ -1190,8 +1027,8 @@ fn settle(
     batch: &Batch,
     gas: u64,
     code: u8,
-    before: &Tables,
-    state: &mut Tables,
+    before: &isi_kernel::State,
+    state: &mut isi_kernel::State,
 ) -> Option<u8> {
     let zero = quantity::zero();
     let fee = match fee_receipt::charge_metered(
@@ -1223,54 +1060,37 @@ fn settle(
             return None;
         }
     };
-    let s = slot(fd, payer);
-    if !before.known[s] {
-        return None;
-    }
     // Admission checks the original funds before the transaction runs.
-    let available = match get(&before, s) {
+    let opening = match isi_kernel::balance(&before, fd, payer) {
         Some(v) => v,
         None => {
             return None;
         }
     };
-    if !quantity::at_most(fee, available) || (ledger.required[fd] && !ledger.bound[s]) {
-        return None;
-    }
-    let mut verdict = code;
-    let remaining = match get(&state, s) {
-        Some(q) => quantity::checked_sub(q, fee),
-        None => None,
-    };
-    let after = match remaining {
-        Some(q) => q,
-        None => {
-            if code != 1 {
-                return None;
-            }
-            // A completed business overlay that leaves too little for the burn is discarded;
-            // Rust settles the same measured charge from the original balance.
-            verdict = 130;
-            state = before;
-            match quantity::checked_sub(available, fee) {
-                Some(q) => q,
-                None => {
-                    return None;
-                }
-            }
-        }
-    };
-    put(&mut state, s, after != zero, after);
-    let burned = quantity::checked_sub(total(&state, fd), fee);
-    match burned {
-        Some(q) => {
-            set_total(&mut state, fd, q);
-        },
+    let available = match opening {
+        Some(v) => v,
         None => {
             return None;
         }
+    };
+    if !quantity::at_most(fee, available) || !isi_kernel::issuer_admitted(&before, fd, payer) {
+        return None;
     }
-    Some(verdict)
+    let burned = isi_kernel::burn_fee(&mut state, fd, payer, fee);
+    if burned == isi_kernel::OK {
+        return Some(code);
+    }
+    if burned != isi_kernel::ARITHMETIC_DEBIT || code != 1 {
+        return None;
+    }
+    // A completed business overlay that leaves too little for the burn is discarded; Rust settles
+    // the same measured charge from the original balance.
+    state = before;
+    let again = isi_kernel::burn_fee(&mut state, fd, payer, fee);
+    if again != isi_kernel::OK {
+        return None;
+    }
+    Some(130u8)
 }
 
 fn proposal_height(data: &[u8], used: usize) -> Option<u64> {
@@ -1306,9 +1126,9 @@ fn proposal_height(data: &[u8], used: usize) -> Option<u64> {
     }
 }
 
-// Apply the final tables and schedule to the World commitment, removing each changed
+// Apply the final balances, totals and schedule to the World commitment, removing each changed
 // element of the applied cut and adding its successor.
-fn commit(ledger: &mut Ledger, next: &Tables, height: u64) -> bool {
+fn commit(ledger: &mut Ledger, next: &isi_kernel::State, height: u64) -> bool {
     let mut lattice = ledger.lattice;
     let assets = b"world.assets";
     let definitions = b"world.asset_definitions";
@@ -1317,15 +1137,27 @@ fn commit(ledger: &mut Ledger, next: &Tables, height: u64) -> bool {
     while d < ledger.definitions && d < 4
         decreases 4 - d
     {
+        // The successor encoding of a consumed mintability is not implemented.
+        if isi_kernel::mintability(&ledger.state, d) != isi_kernel::mintability(&next, d) {
+            return false;
+        }
         let id = id_at(&ledger, d);
         let mut a: usize = 0;
         while a < ledger.accounts && a < 16
             decreases 16 - a
         {
-            let s = slot(d, a);
-            let before = get(&ledger.tables, s);
-            let after = get(&next, s);
-            if ledger.tables.known[s] && before != after {
+            let opening = isi_kernel::balance(&ledger.state, d, a);
+            let closing = isi_kernel::balance(&next, d, a);
+            let known = opening != None;
+            let before = match opening {
+                Some(v) => v,
+                None => None,
+            };
+            let after = match closing {
+                Some(v) => v,
+                None => None,
+            };
+            if known && before != after {
                 let key = match asset_rows::asset_key(id, key_at(&ledger, a)) {
                     Some(v) => v,
                     None => {
@@ -1356,8 +1188,8 @@ fn commit(ledger: &mut Ledger, next: &Tables, height: u64) -> bool {
             }
             a += 1;
         }
-        let old_total = total(&ledger.tables, d);
-        let new_total = total(&next, d);
+        let old_total = isi_kernel::total(&ledger.state, d);
+        let new_total = isi_kernel::total(&next, d);
         if old_total != new_total {
             let size = original_of(&ledger, d, &mut buffer);
             let key = fee_supply::definition_key(&buffer, size, id);
@@ -1409,7 +1241,7 @@ fn commit(ledger: &mut Ledger, next: &Tables, height: u64) -> bool {
     }
     ledger.schedule = advanced.schedule;
     ledger.lattice = lattice;
-    ledger.tables = next;
+    ledger.state = next;
     ledger.height = height;
     true
 }
@@ -1451,7 +1283,7 @@ pub fn execute(
     if count.value > 4096 {
         return None;
     }
-    let mut staged: Tables = ledger.tables;
+    let mut staged: isi_kernel::State = ledger.state;
     let mut at = count.next;
     let mut i: usize = 0;
     while i < count.value as usize
@@ -1476,7 +1308,7 @@ pub fn execute(
             }
         };
         let signed: Batch = batch;
-        let before: Tables = staged;
+        let before: isi_kernel::State = staged;
         let local_call = transaction(&ledger, &proposal, &mut batch, &mut staged);
         let local = match local_call {
             Some(v) => v,
@@ -2078,6 +1910,7 @@ fn direct_mint_grant_authorizes_only_its_holder_and_definition() {
     assert first && second && !unknown && added && !again;
     let own = supply_permission::Target {
         mint: true,
+        transfer: false,
         definition: definition,
         holder: delegate,
         chain: 753,

@@ -1,0 +1,21 @@
+{
+ "driver_sha256": "2480169db2f8a96fa98676da748749952ad8e37c8773f4ab51451d093adcf0e3",
+ "files": {
+  "asset_numeric.json": {
+   "accepted": 23,
+   "agree": 50,
+   "cases": 50,
+   "disagree": 0,
+   "not_run": 0,
+   "rejected": 27,
+   "run": 50,
+   "sha256": "bef4aadef75d1e6c56523e75f664271c8cfed5ae5c0fd1ce3dc13adc092a6bf9"
+  }
+ },
+ "models": {
+  "Iroha.Isi.Asset.Numeric.Burn.exec": 15,
+  "Iroha.Isi.Asset.Numeric.Mint.exec": 18,
+  "Iroha.Isi.Asset.Numeric.Transfer.exec": 17
+ },
+ "schema": "makoto.isi_vectors.v1"
+}

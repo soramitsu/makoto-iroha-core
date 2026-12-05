@@ -4,6 +4,9 @@
 The catalog (`formal/lean/report.json` in the Rust checkout) has one unit per registered
 instruction or per variant of a boxed or operation-enum instruction. Every unit gets one row.
 The Makoto status of each unit is declared in STATUS below; anything not listed is open.
+The Makoto column comes from `isi_vectors.json`, which `conformance/isi_vectors/compare.py
+--record` writes after the Makoto driver has replayed the Lean vectors with no disagreement; the
+record is refused when a vector file it names has changed in the Rust checkout.
 
 Usage: instruction_coverage.py --rust /path/to/iroha [--check]
 """
@@ -20,6 +23,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 OUT = HERE / "instruction-coverage.md"
+RECORD = HERE / "isi_vectors.json"
 
 EXECUTED = "Executed; matches Rust"
 REPLAYED = "History replay; matches Rust originals"
@@ -27,8 +31,9 @@ UNCOMPARED = "History replay; not compared"
 OPEN = "Open"
 
 WORLD_EXEC = (
-    "`ledger_exec`; [world_exec](../conformance/world_exec/README.md) chained blocks: "
-    "successor World root, ordered decision and post-state compared with Rust"
+    "`ledger_exec` on `isi_kernel`; [world_exec](../conformance/world_exec/README.md) chained "
+    "blocks: successor World root, ordered decision and post-state compared with Rust; "
+    "[isi_vectors](../conformance/isi_vectors/compare.py): accepted and rejected Lean cases"
 )
 GRANT_HISTORY = (
     "`grant_history`; [grant_history](../conformance/grant_history/README.md): candidate "
@@ -52,8 +57,19 @@ STATUS = {
     "iroha.revoke/RolePermission": (REPLAYED, GRANT_HISTORY),
 }
 
-# Lean conformance cases that the Makoto implementation itself executes and compares.
-MAKOTO_VECTORS: dict[str, int] = {}
+
+def makoto_vectors(vectors: Path) -> tuple[dict[str, int], dict]:
+    """Agreed Lean cases per model from the driver record, checked against the vector files."""
+    if not RECORD.exists():
+        return {}, {}
+    record = json.loads(RECORD.read_text())
+    if record.get("schema") != "makoto.isi_vectors.v1":
+        raise SystemExit(f"{RECORD.name}: unknown schema")
+    for name, entry in record["files"].items():
+        digest = hashlib.sha256((vectors / name).read_bytes()).hexdigest()
+        if digest != entry["sha256"] or entry["disagree"] != 0:
+            raise SystemExit(f"{RECORD.name}: {name} changed since the Makoto run; rerun compare.py")
+    return record["models"], record["files"]
 
 
 def vector_counts(vectors: Path) -> collections.Counter:
@@ -78,6 +94,7 @@ def render(rust: Path) -> str:
     if unknown:
         raise SystemExit(f"STATUS names units missing from the catalog: {unknown}")
     vectors = vector_counts(rust / "formal/lean/vectors")
+    makoto, files = makoto_vectors(rust / "formal/lean/vectors")
     commit = subprocess.run(
         ["git", "-C", str(rust), "log", "-1", "--format=%h", "--", "formal/lean/report.json"],
         capture_output=True,
@@ -102,13 +119,17 @@ def render(rust: Path) -> str:
         "",
         f"- **{EXECUTED}**: `ledger_exec` applies the instruction from the predecessor World and the",
         "  signed block and computes the successor World commitment, which equals the Rust",
-        "  certified root on the captured histories. The scope is Global transparent numeric",
-        "  assets; owner and holder authority, plus mint and burn under a proven direct",
-        "  permission or held role; transaction fees and whole-transaction rollback. A transfer",
-        "  by a non-holder, a definition outside the selected originals and other asset kinds",
+        "  certified root on the captured histories. The handlers are `isi_kernel`, which also",
+        "  replays the unit's Lean conformance cases (accepted and rejected) with the same",
+        "  outcomes as the Lean model and the Rust `isi_conformance` test. The scope is Global",
+        "  transparent numeric assets; owner and holder authority, plus mint, burn and transfer",
+        "  under a proven direct permission or any proven held role; transaction fees and",
+        "  whole-transaction rollback. In blocks, a refusal whose Rust block decision has not been",
+        "  compared (for example a non-holder without a proven grant), a definition outside the",
+        "  selected originals, a mint that consumes a limited mintability and other asset kinds",
         "  stop execution of the block. Open within this scope: selected accounts are proven",
         "  present but their metadata is not read, so account-level transfer controls and",
-        "  holding limits are not checked (no captured history sets them).",
+        "  holding limits are not checked (no captured history or Lean case sets them).",
         f"- **{REPLAYED}**: Makoto reconstructs the affected originals from signed history and",
         "  they are compared with the Rust originals; the instruction does not yet update the",
         "  executed World.",
@@ -125,8 +146,11 @@ def render(rust: Path) -> str:
         lines.append(f"| {status} | {totals[status]} |")
     lines += [
         "",
-        f"Lean cases for supported units: {lean_supported} of {lean_total}; run by Makoto: "
-        f"{sum(MAKOTO_VECTORS.values())}.",
+        f"Lean cases for supported units: {lean_supported} of {lean_total}; run by Makoto and "
+        f"matching: {sum(makoto.values())}"
+        + (" (" + ", ".join(f"`{n}` {e['agree']} of {e['cases']}" for n, e in sorted(files.items()))
+           + ")" if files else "")
+        + ".",
         "",
         "| Family | Instruction | Lean model | Status | Lean cases | Makoto cases | Evidence |",
         "| --- | --- | --- | --- | --- | --- | --- |",
@@ -136,7 +160,7 @@ def render(rust: Path) -> str:
         name = u["name"].replace("|", "\\|")
         lines.append(
             f"| {u['kind']} | `{name}` | `{u['model']}` | {status} | {vectors[u['model']]} | "
-            f"{MAKOTO_VECTORS.get(u['name'], 0)} | {evidence} |"
+            f"{makoto.get(u['model'], 0)} | {evidence} |"
         )
     return "\n".join(lines) + "\n"
 

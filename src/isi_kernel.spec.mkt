@@ -1,0 +1,240 @@
+use quantity::Quantity;
+
+/// Table capacities. The tables are reached only through this module so that they can move to
+/// an owned growable vector without changing callers.
+pub const ACCOUNTS: usize = 16;
+pub const DEFINITIONS: usize = 8;
+pub const SLOTS: usize = 128;
+pub const TOKENS: usize = 64;
+pub const ROLES: usize = 8;
+pub const MEMBERS: usize = 64;
+
+/// Refusal classes of the Rust executor, named as the Lean conformance vectors name them.
+pub const OK: u8 = 0;
+pub const NOT_FOUND: u8 = 1;
+pub const UNAUTHORIZED: u8 = 2;
+pub const POLICY: u8 = 3;
+pub const SPEC: u8 = 4;
+pub const ARITHMETIC: u8 = 5;
+pub const ALREADY_EXISTS: u8 = 6;
+/// The decision needs a row outside the loaded projection (or a table is full). The caller must
+/// refuse instead of guessing; the state is unchanged.
+pub const UNKNOWN: u8 = 255;
+
+/// Refusal reasons. A handler returns OK, UNKNOWN or a reason whose low four bits are its class,
+/// so that a block executor can tell apart refusals that the Rust executor reports alike.
+pub const POLICY_ZERO: u8 = 19;
+/// The reward-custody precheck of an ordinary burn: the holding (absent is zero) is short.
+pub const POLICY_CUSTODY: u8 = 35;
+/// Issuer usage refused the holder of a mint or burn, or the source or destination of a transfer.
+pub const POLICY_ISSUER_HOLDER: u8 = 51;
+pub const POLICY_ISSUER_SOURCE: u8 = 67;
+pub const POLICY_ISSUER_DESTINATION: u8 = 83;
+pub const POLICY_NOT_MINTABLE: u8 = 99;
+/// The debited holding is not stored.
+pub const NOT_FOUND_BALANCE: u8 = 17;
+/// Debit underflow, holding credit overflow, total supply overflow or underflow.
+pub const ARITHMETIC_DEBIT: u8 = 21;
+pub const ARITHMETIC_CREDIT: u8 = 37;
+pub const ARITHMETIC_SUPPLY: u8 = 53;
+
+/// Whether the authority holds a permission that would authorize the instruction: no, yes, or not
+/// decidable from the loaded rows.
+pub const GRANT_NO: u8 = 0;
+pub const GRANT_YES: u8 = 1;
+pub const GRANT_UNSEEN: u8 = 2;
+
+/// Mintability of a definition. A limited budget counts the mints still allowed (at least one).
+pub const MINT_INFINITELY: u8 = 0;
+pub const MINT_ONCE: u8 = 1;
+pub const MINT_NOT: u8 = 2;
+pub const MINT_LIMITED: u8 = 3;
+/// Mintability the loader could not decode: a mint refuses with UNKNOWN.
+pub const MINT_UNDECODED: u8 = 255;
+
+/// Permission tokens that the initial executor interprets for the supported instructions.
+/// Every other permission is OTHER, which never authorizes anything here.
+pub const OTHER: u8 = 0;
+pub const CAN_MINT_ASSET_WITH_DEFINITION: u8 = 1;
+pub const CAN_MINT_ASSET_TO_ACCOUNT: u8 = 2;
+pub const CAN_BURN_ASSET: u8 = 3;
+pub const CAN_BURN_ASSET_WITH_DEFINITION: u8 = 4;
+pub const CAN_TRANSFER_ASSET: u8 = 5;
+pub const CAN_TRANSFER_ASSET_WITH_DEFINITION: u8 = 6;
+
+/// A permission token. Scope fields that a kind does not use are zero, so that two tokens are the
+/// same permission exactly when they are equal.
+#[derive(Copy)]
+pub struct Token {
+    pub kind: u8,
+    pub definition: [u8; 16],
+    pub account: [u8; 32],
+}
+
+/// Decoded instruction-level World of the supported families. In a complete state a row absent
+/// from a table does not exist. In a partial state (a projection authenticated from a snapshot) an
+/// absent row is unknown, and an instruction whose decision depends on it returns UNKNOWN.
+#[derive(Copy)]
+pub struct State {
+    pub complete: bool,
+    accounts: usize,
+    keys: [u8; ACCOUNTS * 32],
+    registered: [bool; ACCOUNTS],
+    /// The account's complete direct permission set and role memberships are loaded.
+    grants_known: [bool; ACCOUNTS],
+    definitions: usize,
+    ids: [u8; DEFINITIONS * 16],
+    owners: [u8; DEFINITIONS * 32],
+    /// Maximum admitted decimal scale, 28 for an unconstrained numeric specification.
+    scales: [u32; DEFINITIONS],
+    mintable: [u8; DEFINITIONS],
+    budgets: [u32; DEFINITIONS],
+    /// The issuer requires a subject binding for every participant.
+    issuer_required: [bool; DEFINITIONS],
+    totals: [u8; DEFINITIONS * 64],
+    total_scales: [u32; DEFINITIONS],
+    /// Balance slot `definition * ACCOUNTS + account`.
+    known: [bool; SLOTS],
+    present: [bool; SLOTS],
+    bound: [bool; SLOTS],
+    magnitudes: [u8; SLOTS * 64],
+    balance_scales: [u32; SLOTS],
+    tokens: usize,
+    /// Account index of a direct grant, or 128 plus the role index of a role permission.
+    holders: [u8; TOKENS],
+    kinds: [u8; TOKENS],
+    token_definitions: [u8; TOKENS * 16],
+    token_accounts: [u8; TOKENS * 32],
+    roles: usize,
+    role_ids: [u8; ROLES * 32],
+    members: usize,
+    member_roles: [u8; MEMBERS],
+    member_accounts: [u8; MEMBERS],
+}
+
+/// An empty state. `complete` selects the meaning of absence.
+pub fn empty(complete: bool) -> State;
+/// Add an account identity, registered or (in a complete state) known to be unregistered.
+pub fn add_account(s: &mut State, key: [u8; 32], registered: bool) -> Option<usize>;
+/// Add a registered definition with its owner, maximum scale, mintability and total supply.
+pub fn add_definition(
+    s: &mut State,
+    id: [u8; 16],
+    owner: [u8; 32],
+    scale: u32,
+    mintable: u8,
+    budget: u32,
+    total: Quantity,
+) -> Option<usize>;
+/// Set a definition's total supply while the state is being loaded.
+pub fn set_total(s: &mut State, index: usize, total: Quantity) -> bool;
+/// Require a subject binding for every participant of the definition.
+pub fn set_issuer_required(s: &mut State, id: [u8; 16], required: bool) -> bool;
+/// Record the exact balance (None is absence) of an added account and definition.
+pub fn set_balance(s: &mut State, id: [u8; 16], key: [u8; 32], balance: Option<Quantity>) -> bool;
+/// Record whether the account has a neutral issuer subject binding for the definition.
+pub fn set_bound(s: &mut State, id: [u8; 16], key: [u8; 32], bound: bool) -> bool;
+/// Declare that the account's complete direct permission set and role memberships are loaded.
+pub fn set_grants_known(s: &mut State, key: [u8; 32]) -> bool;
+/// Add one direct permission of an added account. Duplicates are refused.
+pub fn add_grant(s: &mut State, key: [u8; 32], token: Token) -> bool;
+/// Add a registered role.
+pub fn add_role(s: &mut State, id: [u8; 32]) -> Option<usize>;
+/// Add one permission of an added role.
+pub fn add_role_permission(s: &mut State, role: [u8; 32], token: Token) -> bool;
+/// Make an added account a member of an added role.
+pub fn add_member(s: &mut State, role: [u8; 32], key: [u8; 32]) -> bool;
+
+/// A token with the unused scope fields zero.
+pub fn token(kind: u8, definition: [u8; 16], account: [u8; 32]) -> Token;
+
+/// The refusal class of a handler result (OK, UNKNOWN or the low four bits of a reason).
+pub fn class(code: u8) -> u8;
+
+/// `iroha.mint/Asset`: issue `amount` of `definition` to `holder` as `authority`. Returns OK,
+/// UNKNOWN or a refusal reason; a refusal leaves the state unchanged.
+pub fn mint(
+    s: &mut State,
+    authority: [u8; 32],
+    holder: [u8; 32],
+    definition: [u8; 16],
+    amount: Quantity,
+) -> u8;
+/// The same handlers with the supply or transfer permission decided by the caller (GRANT_*), for an
+/// executor whose permission rows are authenticated outside this state.
+pub fn mint_as(
+    s: &mut State,
+    authority: [u8; 32],
+    holder: [u8; 32],
+    definition: [u8; 16],
+    amount: Quantity,
+    granted: u8,
+) -> u8;
+pub fn burn_as(
+    s: &mut State,
+    authority: [u8; 32],
+    holder: [u8; 32],
+    definition: [u8; 16],
+    amount: Quantity,
+    granted: u8,
+) -> u8;
+pub fn transfer_as(
+    s: &mut State,
+    authority: [u8; 32],
+    source: [u8; 32],
+    definition: [u8; 16],
+    destination: [u8; 32],
+    amount: Quantity,
+    granted: u8,
+) -> u8;
+/// `iroha.burn/Asset`: retire `amount` of the holder's balance as `authority`.
+pub fn burn(
+    s: &mut State,
+    authority: [u8; 32],
+    holder: [u8; 32],
+    definition: [u8; 16],
+    amount: Quantity,
+) -> u8;
+/// `iroha.transfer/Asset`: move `amount` of the source holder's balance to `destination`.
+pub fn transfer(
+    s: &mut State,
+    authority: [u8; 32],
+    source: [u8; 32],
+    definition: [u8; 16],
+    destination: [u8; 32],
+    amount: Quantity,
+) -> u8;
+
+/// Burn a transaction fee from a loaded holding at definition and account indices, lowering the
+/// total supply. Returns OK, ARITHMETIC_DEBIT for a short holding, ARITHMETIC_SUPPLY or UNKNOWN; a
+/// refusal leaves the state unchanged.
+pub fn burn_fee(s: &mut State, definition: usize, account: usize, fee: Quantity) -> u8;
+/// Issuer usage admits the account as a participant of the definition (indices).
+pub fn issuer_admitted(s: &State, definition: usize, account: usize) -> bool;
+
+/// Number of account identities, and the key and registration of one of them.
+pub fn account_count(s: &State) -> usize;
+pub fn account_key(s: &State, index: usize) -> [u8; 32];
+pub fn account_registered(s: &State, index: usize) -> bool;
+/// Number of registered definitions and the identity, owner and supply of one of them.
+pub fn definition_count(s: &State) -> usize;
+pub fn definition_id(s: &State, index: usize) -> [u8; 16];
+pub fn definition_owner(s: &State, index: usize) -> [u8; 32];
+pub fn total(s: &State, index: usize) -> Quantity;
+pub fn mintability(s: &State, index: usize) -> u8;
+pub fn budget(s: &State, index: usize) -> u32;
+/// The balance at definition and account indices: the outer None means the slot is not loaded.
+pub fn balance(s: &State, definition: usize, account: usize) -> Option<Option<Quantity>>;
+/// Number of tokens, and the holder (account index or 128 plus role index) of one.
+pub fn token_count(s: &State) -> usize;
+pub fn token_holder(s: &State, index: usize) -> u8;
+pub fn token_at(s: &State, index: usize) -> Token;
+/// Roles and memberships.
+pub fn role_count(s: &State) -> usize;
+pub fn role_id(s: &State, index: usize) -> [u8; 32];
+pub fn member_count(s: &State) -> usize;
+pub fn member_role(s: &State, index: usize) -> usize;
+pub fn member_account(s: &State, index: usize) -> usize;
+/// Index lookups.
+pub fn account_index(s: &State, key: [u8; 32]) -> Option<usize>;
+pub fn definition_index(s: &State, id: [u8; 16]) -> Option<usize>;

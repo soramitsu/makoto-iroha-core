@@ -125,7 +125,13 @@ pub fn role(
 #[test]
 fn incomplete_grant_and_role_cannot_touch_output() {
     let empty = b"";
-    let target = Target { mint: true, definition: [0u8; 16], holder: [0u8; 32], chain: 753 };
+    let target = Target {
+        mint: true,
+        transfer: false,
+        definition: [0u8; 16],
+        holder: [0u8; 32],
+        chain: 753,
+    };
     let span = Span { start: 0, end: 0 };
     let mut claims = [42u8; 192];
     let d = direct(&mut claims, 0, &empty, span, [0u8; 32], target);

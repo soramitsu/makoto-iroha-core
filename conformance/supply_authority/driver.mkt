@@ -51,7 +51,7 @@ fn run(tag:u8,world:&mut[u8],original:&mut[u8])->bool uses io {
     let len=segment(&mut original);
     if tag==5{return supply_authority::permissions_original(&world,n,root,signer,&original,len)==expected;}
     if tag==6{return supply_authority::roles_original(&world,n,root,&original,len)==expected;}
-    let target=supply_permission::Target{mint:tag==1 || tag==3,definition:id,holder:holder,chain:753};
+    let target=supply_permission::Target{mint:tag==1 || tag==3,transfer:false,definition:id,holder:holder,chain:753};
     let span=payload::Span{start:0,end:len};
     let mut claims=[0u8;192];
     let mut accepted=false;

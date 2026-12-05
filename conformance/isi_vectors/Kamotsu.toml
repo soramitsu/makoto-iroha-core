@@ -1,0 +1,14 @@
+[package]
+name = "isi_vectors"
+version = "0.1.0"
+edition = "2027"
+
+[toolchain]
+makoto = "0.1.0"
+
+[dependencies]
+iroha_core = { path = "../.." }
+iroha_primitives = { path = "../../../iroha_primitives" }
+
+[capabilities]
+io = true

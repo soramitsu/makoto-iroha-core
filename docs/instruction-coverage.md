@@ -10,13 +10,17 @@ Status:
 
 - **Executed; matches Rust**: `ledger_exec` applies the instruction from the predecessor World and the
   signed block and computes the successor World commitment, which equals the Rust
-  certified root on the captured histories. The scope is Global transparent numeric
-  assets; owner and holder authority, plus mint and burn under a proven direct
-  permission or held role; transaction fees and whole-transaction rollback. A transfer
-  by a non-holder, a definition outside the selected originals and other asset kinds
+  certified root on the captured histories. The handlers are `isi_kernel`, which also
+  replays the unit's Lean conformance cases (accepted and rejected) with the same
+  outcomes as the Lean model and the Rust `isi_conformance` test. The scope is Global
+  transparent numeric assets; owner and holder authority, plus mint, burn and transfer
+  under a proven direct permission or any proven held role; transaction fees and
+  whole-transaction rollback. In blocks, a refusal whose Rust block decision has not been
+  compared (for example a non-holder without a proven grant), a definition outside the
+  selected originals, a mint that consumes a limited mintability and other asset kinds
   stop execution of the block. Open within this scope: selected accounts are proven
   present but their metadata is not read, so account-level transfer controls and
-  holding limits are not checked (no captured history sets them).
+  holding limits are not checked (no captured history or Lean case sets them).
 - **History replay; matches Rust originals**: Makoto reconstructs the affected originals from signed history and
   they are compared with the Rust originals; the instruction does not yet update the
   executed World.
@@ -33,7 +37,7 @@ Makoto column counts those the Makoto implementation itself has run and matched.
 | History replay; not compared | 1 |
 | Open | 626 |
 
-Lean cases for supported units: 116 of 437; run by Makoto: 0.
+Lean cases for supported units: 116 of 437; run by Makoto and matching: 50 (`asset_numeric.json` 50 of 50).
 
 | Family | Instruction | Lean model | Status | Lean cases | Makoto cases | Evidence |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -100,13 +104,13 @@ Lean cases for supported units: 116 of 437; run by Makoto: 0.
 | Asset | `iroha.asset.uid.policy.reader.set.v1` | `Iroha.Isi.Asset.Uid.SetReader.exec` | Open | 0 | 0 |  |
 | Asset | `iroha.asset.uid.policy.set.v1` | `Iroha.Isi.Asset.Uid.SetPolicy.exec` | Open | 0 | 0 |  |
 | Asset | `iroha.asset.uid.system.set.v1` | `Iroha.Isi.Asset.Uid.SetSystem.exec` | Open | 0 | 0 |  |
-| Asset | `iroha.burn/Asset` | `Iroha.Isi.Asset.Numeric.Burn.exec` | Executed; matches Rust | 15 | 0 | `ledger_exec`; [world_exec](../conformance/world_exec/README.md) chained blocks: successor World root, ordered decision and post-state compared with Rust |
+| Asset | `iroha.burn/Asset` | `Iroha.Isi.Asset.Numeric.Burn.exec` | Executed; matches Rust | 15 | 15 | `ledger_exec` on `isi_kernel`; [world_exec](../conformance/world_exec/README.md) chained blocks: successor World root, ordered decision and post-state compared with Rust; [isi_vectors](../conformance/isi_vectors/compare.py): accepted and rejected Lean cases |
 | Asset | `iroha.burn/TriggerRepetitions` | `Iroha.Isi.Asset.Repetitions.Burn.exec` | Open | 0 | 0 |  |
 | Asset | `iroha.instruction.v1::transparent::RemoveAssetKeyValue` | `Iroha.Isi.Asset.Metadata.Remove.exec` | Open | 6 | 0 |  |
 | Asset | `iroha.instruction.v1::transparent::SetAssetKeyValue` | `Iroha.Isi.Asset.Metadata.Set.exec` | Open | 10 | 0 |  |
-| Asset | `iroha.mint/Asset` | `Iroha.Isi.Asset.Numeric.Mint.exec` | Executed; matches Rust | 18 | 0 | `ledger_exec`; [world_exec](../conformance/world_exec/README.md) chained blocks: successor World root, ordered decision and post-state compared with Rust |
+| Asset | `iroha.mint/Asset` | `Iroha.Isi.Asset.Numeric.Mint.exec` | Executed; matches Rust | 18 | 18 | `ledger_exec` on `isi_kernel`; [world_exec](../conformance/world_exec/README.md) chained blocks: successor World root, ordered decision and post-state compared with Rust; [isi_vectors](../conformance/isi_vectors/compare.py): accepted and rejected Lean cases |
 | Asset | `iroha.mint/TriggerRepetitions` | `Iroha.Isi.Asset.Repetitions.Mint.exec` | Open | 0 | 0 |  |
-| Asset | `iroha.transfer/Asset` | `Iroha.Isi.Asset.Numeric.Transfer.exec` | Executed; matches Rust | 17 | 0 | `ledger_exec`; [world_exec](../conformance/world_exec/README.md) chained blocks: successor World root, ordered decision and post-state compared with Rust |
+| Asset | `iroha.transfer/Asset` | `Iroha.Isi.Asset.Numeric.Transfer.exec` | Executed; matches Rust | 17 | 17 | `ledger_exec` on `isi_kernel`; [world_exec](../conformance/world_exec/README.md) chained blocks: successor World root, ordered decision and post-state compared with Rust; [isi_vectors](../conformance/isi_vectors/compare.py): accepted and rejected Lean cases |
 | Asset | `iroha.transfer/AssetDefinition` | `Iroha.Isi.Asset.Ownership.Definition.exec` | Open | 11 | 0 |  |
 | Asset | `iroha.transfer/Domain` | `Iroha.Isi.Asset.Ownership.Domain.exec` | Open | 18 | 0 |  |
 | Asset | `iroha.transfer/Nft` | `Iroha.Isi.Asset.Ownership.Nft.Native.exec` | Open | 12 | 0 |  |

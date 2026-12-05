@@ -1,0 +1,603 @@
+use quantity::Quantity;
+use isi_kernel::State;
+
+// Lean conformance vector driver. compare.py translates each case of a
+// `formal/lean/vectors/*.json` file into a binary plan; this program builds the case's world in
+// an `isi_kernel` state, executes the one instruction as the case's authority and prints either
+// the refusal class or the observed tables. Model account n is the key [0xC0, n, 0, ...], model
+// definition n the identifier [0xD0, n, 0, ...] and model role n the identifier [0xA0, n, 0, ...].
+
+fn read_plan(out: &mut [u8]) -> Option<usize>
+    uses io
+{
+    let mut path = [0u8; 1024];
+    let n = os_arg(1, &mut path);
+    if n <= 0 {
+        return None;
+    }
+    let fd = os_open(&path, n as usize, 0);
+    if fd < 0 {
+        return None;
+    }
+    let mut used: usize = 0;
+    let mut ok = true;
+    let mut more = true;
+    while more && used < out.len()
+        decreases out.len() - used
+    {
+        let remaining = out.len() - used;
+        let got = os_read(fd, &mut out, used, remaining);
+        if got < 0 || got as usize > remaining {
+            ok = false;
+            more = false;
+        } else if got == 0 {
+            more = false;
+        } else {
+            used += got as usize;
+        }
+    }
+    let closed = os_close(fd);
+    if closed != 0 || !ok || used == out.len() {
+        return None;
+    }
+    Some(used)
+}
+
+#[derive(Copy)]
+struct Cursor {
+    at: usize,
+    end: usize,
+    ok: bool,
+}
+
+fn byte(plan: &[u8], c: &mut Cursor) -> u8 {
+    if !c.ok || c.at >= c.end || c.end > plan.len() {
+        c.ok = false;
+        return 0;
+    }
+    let v = plan[c.at];
+    c.at += 1;
+    v
+}
+
+fn size(plan: &[u8], c: &mut Cursor) -> usize {
+    let b = byte(&plan, &mut c);
+    b as usize
+}
+
+fn take_account(plan: &[u8], c: &mut Cursor) -> [u8; 32] {
+    let b = byte(&plan, &mut c);
+    account(b)
+}
+
+fn take_definition(plan: &[u8], c: &mut Cursor) -> [u8; 16] {
+    let b = byte(&plan, &mut c);
+    definition(b)
+}
+
+fn take_role(plan: &[u8], c: &mut Cursor) -> [u8; 32] {
+    let b = byte(&plan, &mut c);
+    role(b)
+}
+
+fn word(plan: &[u8], c: &mut Cursor, width: usize) -> u64 {
+    let mut v: u64 = 0;
+    let mut i: usize = 0;
+    while i < width && i < 8
+        decreases 8 - i
+    {
+        let b = byte(&plan, &mut c);
+        v |= (b as u64) << ((8 * i) as u32);
+        i += 1;
+    }
+    v
+}
+
+// A length-prefixed canonical decimal quantity.
+fn decimal(plan: &[u8], c: &mut Cursor) -> Option<Quantity> {
+    let n = size(&plan, &mut c);
+    if !c.ok || c.at + n > c.end {
+        c.ok = false;
+        return None;
+    }
+    let start = c.at;
+    c.at += n;
+    quantity::parse_decimal(&plan, start, start + n)
+}
+
+fn account(n: u8) -> [u8; 32] {
+    let mut k = [0u8; 32];
+    k[0] = 0xC0;
+    k[1] = n;
+    k
+}
+
+fn definition(n: u8) -> [u8; 16] {
+    let mut k = [0u8; 16];
+    k[0] = 0xD0;
+    k[1] = n;
+    k
+}
+
+fn role(n: u8) -> [u8; 32] {
+    let mut k = [0u8; 32];
+    k[0] = 0xA0;
+    k[1] = n;
+    k
+}
+
+// A scope identifier of 255 is absent.
+fn token_of(plan: &[u8], c: &mut Cursor) -> isi_kernel::Token {
+    let kind = byte(&plan, &mut c);
+    let d = byte(&plan, &mut c);
+    let a = byte(&plan, &mut c);
+    let def = if d == 255 { [0u8; 16] } else { definition(d) };
+    let acct = if a == 255 { [0u8; 32] } else { account(a) };
+    isi_kernel::token(kind, def, acct)
+}
+
+fn print_name(plan: &[u8], start: usize, n: usize)
+    uses io
+{
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        let b = plan[start + i];
+        // Vector names use lowercase ASCII letters, digits, '-', '/' and '_'.
+        if b >= 48 && b <= 57 {
+            print_uint((b - 48) as u64);
+        } else {
+            print_letter(b);
+        }
+        i += 1;
+    }
+}
+
+fn print_letter(b: u8)
+    uses io
+{
+    match b {
+        97 => print_str("a"),
+        98 => print_str("b"),
+        99 => print_str("c"),
+        100 => print_str("d"),
+        101 => print_str("e"),
+        102 => print_str("f"),
+        103 => print_str("g"),
+        104 => print_str("h"),
+        105 => print_str("i"),
+        106 => print_str("j"),
+        107 => print_str("k"),
+        108 => print_str("l"),
+        109 => print_str("m"),
+        110 => print_str("n"),
+        111 => print_str("o"),
+        112 => print_str("p"),
+        113 => print_str("q"),
+        114 => print_str("r"),
+        115 => print_str("s"),
+        116 => print_str("t"),
+        117 => print_str("u"),
+        118 => print_str("v"),
+        119 => print_str("w"),
+        120 => print_str("x"),
+        121 => print_str("y"),
+        122 => print_str("z"),
+        45 => print_str("-"),
+        47 => print_str("/"),
+        95 => print_str("_"),
+        46 => print_str("."),
+        _ => print_str("?"),
+    }
+}
+
+fn print_quantity(q: Quantity) -> bool
+    uses io
+{
+    let mut text = [0u8; 160];
+    let written = quantity::write_decimal(q, &mut text);
+    let n = match written {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut j: usize = 0;
+    while j < n
+        decreases n - j
+    {
+        if text[j] == 46 {
+            print_str(".");
+        } else {
+            print_uint((text[j] - 48) as u64);
+        }
+        j += 1;
+    }
+    true
+}
+
+fn print_class(code: u8)
+    uses io
+{
+    match code {
+        1 => print_str("not_found"),
+        2 => print_str("unauthorized"),
+        3 => print_str("policy"),
+        4 => print_str("spec"),
+        5 => print_str("arithmetic"),
+        6 => print_str("already_exists"),
+        255 => print_str("unknown"),
+        _ => print_str("unclassified"),
+    }
+}
+
+fn print_mintability(s: &State, d: usize)
+    uses io
+{
+    let kind = isi_kernel::mintability(&s, d);
+    if kind == isi_kernel::MINT_INFINITELY {
+        print_str("infinitely");
+    } else if kind == isi_kernel::MINT_ONCE {
+        print_str("once");
+    } else if kind == isi_kernel::MINT_NOT {
+        print_str("not");
+    } else if kind == isi_kernel::MINT_LIMITED {
+        print_str("limited:");
+        print_uint(isi_kernel::budget(&s, d) as u64);
+    } else {
+        print_str("undecoded");
+    }
+}
+
+fn print_scope(t: isi_kernel::Token)
+    uses io
+{
+    print_uint(t.kind as u64);
+    print_str(" ");
+    if t.definition == [0u8; 16] {
+        print_str("-");
+    } else {
+        print_uint(t.definition[1] as u64);
+    }
+    print_str(" ");
+    if t.account == [0u8; 32] {
+        print_str("-");
+    } else {
+        print_uint(t.account[1] as u64);
+    }
+}
+
+// Print every observed table of a successful case.
+fn observe(s: &State) -> bool
+    uses io
+{
+    let accounts = isi_kernel::account_count(&s);
+    let mut a: usize = 0;
+    while a < accounts && a < isi_kernel::ACCOUNTS
+        decreases isi_kernel::ACCOUNTS - a
+    {
+        if isi_kernel::account_registered(&s, a) {
+            print_str("account ");
+            print_uint(isi_kernel::account_key(&s, a)[1] as u64);
+            println();
+        }
+        a += 1;
+    }
+    let definitions = isi_kernel::definition_count(&s);
+    let mut d: usize = 0;
+    while d < definitions && d < isi_kernel::DEFINITIONS
+        decreases isi_kernel::DEFINITIONS - d
+    {
+        let id = isi_kernel::definition_id(&s, d)[1] as u64;
+        a = 0;
+        while a < accounts && a < isi_kernel::ACCOUNTS
+            decreases isi_kernel::ACCOUNTS - a
+        {
+            match isi_kernel::balance(&s, d, a) {
+                Some(held) => match held {
+                    Some(q) => {
+                        print_str("balance ");
+                        print_uint(isi_kernel::account_key(&s, a)[1] as u64);
+                        print_str(" ");
+                        print_uint(id);
+                        print_str(" ");
+                        let ok = print_quantity(q);
+                        println();
+                        if !ok {
+                            return false;
+                        }
+                    },
+                    None => {},
+                },
+                None => {},
+            }
+            a += 1;
+        }
+        print_str("supply ");
+        print_uint(id);
+        print_str(" ");
+        print_mintability(&s, d);
+        print_str(" ");
+        let ok = print_quantity(isi_kernel::total(&s, d));
+        println();
+        if !ok {
+            return false;
+        }
+        print_str("owner ");
+        print_uint(id);
+        print_str(" ");
+        print_uint(isi_kernel::definition_owner(&s, d)[1] as u64);
+        println();
+        d += 1;
+    }
+    let tokens = isi_kernel::token_count(&s);
+    let mut t: usize = 0;
+    while t < tokens && t < isi_kernel::TOKENS
+        decreases isi_kernel::TOKENS - t
+    {
+        let holder = isi_kernel::token_holder(&s, t) as usize;
+        let tok = isi_kernel::token_at(&s, t);
+        if holder < 128 {
+            print_str("permission ");
+            print_uint(isi_kernel::account_key(&s, holder)[1] as u64);
+        } else {
+            print_str("role_permission ");
+            print_uint(isi_kernel::role_id(&s, holder - 128)[1] as u64);
+        }
+        print_str(" ");
+        print_scope(tok);
+        println();
+        t += 1;
+    }
+    let members = isi_kernel::member_count(&s);
+    let mut m: usize = 0;
+    while m < members && m < isi_kernel::MEMBERS
+        decreases isi_kernel::MEMBERS - m
+    {
+        print_str("member ");
+        print_uint(isi_kernel::account_key(&s, isi_kernel::member_account(&s, m))[1] as u64);
+        print_str(" ");
+        print_uint(isi_kernel::role_id(&s, isi_kernel::member_role(&s, m))[1] as u64);
+        println();
+        m += 1;
+    }
+    true
+}
+
+// Build one case's world, run its instruction and print the outcome. False on a malformed plan.
+fn run_case(plan: &[u8], c: &mut Cursor) -> bool
+    uses io
+{
+    let name_len = size(&plan, &mut c);
+    if !c.ok || c.at + name_len > c.end {
+        return false;
+    }
+    let name_at = c.at;
+    c.at += name_len;
+    print_str("case ");
+    print_name(&plan, name_at, name_len);
+    println();
+    let authority = take_account(&plan, &mut c);
+    let mut s = isi_kernel::empty(true);
+    let mut setup = true;
+    let accounts = size(&plan, &mut c);
+    let mut i: usize = 0;
+    while i < accounts
+        decreases accounts - i
+    {
+        let key = take_account(&plan, &mut c);
+        let added = isi_kernel::add_account(&mut s, key, true);
+        if added == None {
+            setup = false;
+        }
+        i += 1;
+    }
+    let definitions = size(&plan, &mut c);
+    i = 0;
+    while i < definitions
+        decreases definitions - i
+    {
+        let id = take_definition(&plan, &mut c);
+        let owner = take_account(&plan, &mut c);
+        let scale_byte = byte(&plan, &mut c);
+        let scale = if scale_byte == 255 { 28u32 } else { scale_byte as u32 };
+        let mintable = byte(&plan, &mut c);
+        let budget_word = word(&plan, &mut c, 4);
+        let budget = budget_word as u32;
+        let added = isi_kernel::add_definition(
+            &mut s,
+            id,
+            owner,
+            scale,
+            mintable,
+            budget,
+            quantity::zero(),
+        );
+        if added == None {
+            setup = false;
+        }
+        i += 1;
+    }
+    let balances = size(&plan, &mut c);
+    i = 0;
+    while i < balances
+        decreases balances - i
+    {
+        let holder = take_account(&plan, &mut c);
+        let id = take_definition(&plan, &mut c);
+        let amount = decimal(&plan, &mut c);
+        match amount {
+            Some(q) => {
+                let placed = isi_kernel::set_balance(&mut s, id, holder, Some(q));
+                let raised = add_supply(&mut s, id, q);
+                if !placed || !raised {
+                    setup = false;
+                }
+            },
+            None => {
+                setup = false;
+            }
+        }
+        i += 1;
+    }
+    let grants = size(&plan, &mut c);
+    i = 0;
+    while i < grants
+        decreases grants - i
+    {
+        let holder = take_account(&plan, &mut c);
+        let tok = token_of(&plan, &mut c);
+        let added = isi_kernel::add_grant(&mut s, holder, tok);
+        if !added {
+            setup = false;
+        }
+        i += 1;
+    }
+    let roles = size(&plan, &mut c);
+    i = 0;
+    while i < roles
+        decreases roles - i
+    {
+        let id = take_role(&plan, &mut c);
+        let created = isi_kernel::add_role(&mut s, id);
+        if created == None {
+            setup = false;
+        }
+        let permissions = size(&plan, &mut c);
+        let mut p: usize = 0;
+        while p < permissions
+            decreases permissions - p
+        {
+            let tok = token_of(&plan, &mut c);
+            let added = isi_kernel::add_role_permission(&mut s, id, tok);
+            if !added {
+                setup = false;
+            }
+            p += 1;
+        }
+        let members = size(&plan, &mut c);
+        p = 0;
+        while p < members
+            decreases members - p
+        {
+            let member = take_account(&plan, &mut c);
+            let added = isi_kernel::add_member(&mut s, id, member);
+            if !added {
+                setup = false;
+            }
+            p += 1;
+        }
+        i += 1;
+    }
+    let op = byte(&plan, &mut c);
+    let holder = take_account(&plan, &mut c);
+    let id = take_definition(&plan, &mut c);
+    let destination = take_account(&plan, &mut c);
+    let amount = decimal(&plan, &mut c);
+    if !c.ok {
+        return false;
+    }
+    if !setup {
+        print_str("setup refused");
+        println();
+        return true;
+    }
+    let q = match amount {
+        Some(v) => v,
+        None => {
+            print_str("setup refused");
+            println();
+            return true;
+        }
+    };
+    let code = if op == 1 {
+        isi_kernel::mint(&mut s, authority, holder, id, q)
+    } else if op == 2 {
+        isi_kernel::burn(&mut s, authority, holder, id, q)
+    } else if op == 3 {
+        isi_kernel::transfer(&mut s, authority, holder, id, destination, q)
+    } else {
+        isi_kernel::UNKNOWN
+    };
+    if code != isi_kernel::OK {
+        print_str("err ");
+        print_class(isi_kernel::class(code));
+        println();
+        return true;
+    }
+    print_str("ok");
+    println();
+    let printed = observe(&s);
+    printed
+}
+
+// Vector setups state balances; the definition total is their sum.
+fn add_supply(s: &mut State, id: [u8; 16], q: Quantity) -> bool {
+    let d = match isi_kernel::definition_index(&s, id) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let before = isi_kernel::total(&s, d);
+    let after = match quantity::checked_add(before, q) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let set = isi_kernel::set_total(&mut s, d, after);
+    set
+}
+
+fn run(plan: &mut [u8]) -> u8
+    uses io
+{
+    let loaded = read_plan(&mut plan);
+    let used = match loaded {
+        Some(n) => n,
+        None => {
+            print_str("unreadable plan");
+            println();
+            return 2;
+        }
+    };
+    let mut c = Cursor { at: 0, end: used, ok: true };
+    let magic = word(&plan, &mut c, 4);
+    // "ISV1" little-endian.
+    if magic != 0x31565349 {
+        print_str("bad plan");
+        println();
+        return 2;
+    }
+    let counted = word(&plan, &mut c, 2);
+    let cases = counted as usize;
+    let mut i: usize = 0;
+    while i < cases
+        decreases cases - i
+    {
+        let ran = run_case(&plan, &mut c);
+        if !ran {
+            print_str("malformed plan");
+            println();
+            return 2;
+        }
+        print_str("end");
+        println();
+        i += 1;
+    }
+    if c.at != used {
+        print_str("trailing plan bytes");
+        println();
+        return 2;
+    }
+    0
+}
+
+fn main() -> u8
+    uses io
+{
+    let status = run(&mut scratch_bytes(1048576));
+    status
+}

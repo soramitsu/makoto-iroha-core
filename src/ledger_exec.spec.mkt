@@ -2,18 +2,6 @@ use quantity::Quantity;
 use world_snapshot::Lattice;
 use fee_receipt::Schedule;
 
-/// Balances and supplies of the selected rows: 4 definitions by 16 accounts.
-/// A slot is `definition * 16 + account`. Unknown slots cannot be executed.
-#[derive(Copy)]
-pub struct Tables {
-    known: [bool; 64],
-    present: [bool; 64],
-    magnitudes: [u8; 4096],
-    scales: [u32; 64],
-    totals: [u8; 256],
-    total_scales: [u32; 4],
-}
-
 /// Independent execution state: the complete World commitment of the applied cut and
 /// the authenticated originals of every row the supported instructions can change.
 #[derive(Copy)]
@@ -34,13 +22,9 @@ pub struct Ledger {
     definitions: usize,
     originals: [u8; 8192],
     lengths: [usize; 4],
-    max_scales: [u32; 4],
-    infinite: [bool; 4],
-    owners: [u8; 128],
-    owned: [bool; 4],
-    required: [bool; 4],
-    bound: [bool; 64],
-    tables: Tables,
+    /// Selected balances, totals and definition rules, executed by the instruction kernel that
+    /// the Lean conformance vectors exercise. Account and definition indices equal the ledger's.
+    state: isi_kernel::State,
     schedule: [u8; 16384],
     schedule_len: usize,
     /// Complete direct permission sets and the registered role table, proven by authenticate.
@@ -86,11 +70,11 @@ pub fn set_holding(
 pub fn set_parameters(ledger: &mut Ledger, parameters: &[u8], used: usize) -> bool;
 /// Select the exact bare ConsensusSchedule World value of the applied cut.
 pub fn set_schedule(ledger: &mut Ledger, value: &[u8], used: usize) -> bool;
-/// Select a selected account's complete bare direct permission set. Mint and burn grants in it
-/// authorize the account once authenticate proves the set.
+/// Select a selected account's complete bare direct permission set. Mint, burn and transfer
+/// grants in it authorize the account once authenticate proves the set.
 pub fn add_permissions(ledger: &mut Ledger, original: &[u8], used: usize, key: [u8; 32]) -> bool;
 /// Select the complete bare registered role table. Authenticate proves the table and each role
-/// a selected account holds; mint and burn grants of those roles then authorize it.
+/// a selected account holds; mint, burn and transfer grants of every such role then authorize it.
 pub fn add_roles(ledger: &mut Ledger, original: &[u8], used: usize) -> bool;
 /// Compute the complete World commitment from the snapshot and authenticate every selected
 /// original against it. The returned state carries no externally supplied root.
@@ -102,11 +86,12 @@ pub fn holding(ledger: &Ledger, id: [u8; 16], key: [u8; 32]) -> Option<Option<Qu
 /// Read a selected definition's total supply.
 pub fn supply(ledger: &Ledger, id: [u8; 16]) -> Option<Quantity>;
 
-/// Execute the next certified resultless proposal at height + 1. Each transaction is applied
-/// whole or rolled back whole, then its fee is burned. outcomes[i] is 1 for applied, 0 for an
-/// insufficient transfer, 130 for a fee-custody or burn shortfall, 131 for a zero mint and
-/// 2 plus the account index for an issuer-binding refusal. None means the block is outside
-/// the supported projection or malformed; the state is then unchanged.
+/// Execute the next certified resultless proposal at height + 1. Each instruction runs through
+/// `isi_kernel`; each transaction is applied whole or rolled back whole, then its fee is burned.
+/// outcomes[i] is 1 for applied, 0 for an insufficient transfer, 130 for a fee-custody or burn
+/// shortfall, 131 for a zero mint and 2 plus the account index for an issuer-binding refusal.
+/// None means the block is outside the supported projection (including any other refusal, whose
+/// Rust decision has not been compared) or malformed; the state is then unchanged.
 pub fn execute(
     ledger: &mut Ledger,
     proposal: &[u8],

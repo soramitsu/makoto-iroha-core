@@ -1,0 +1,1328 @@
+// Instruction-level execution of the initial executor's numeric asset family.
+//
+// The check order follows the registered Lean models `Iroha.Isi.Asset.Numeric.Mint.exec`,
+// `Burn.exec` and `Transfer.exec` and the Rust handlers they are pinned to. Guards over
+// structures this state does not hold (routing, retail day usage, custody escrows, bonds,
+// private reserves, UID activity, moderation, transfer controls) are vacuous for every state this
+// module can represent; a caller that may meet them must not use this module for that row.
+
+// Tri-state answer for a row that may lie outside a partial projection.
+const NO: u8 = GRANT_NO;
+const YES: u8 = GRANT_YES;
+const UNSEEN: u8 = GRANT_UNSEEN;
+
+pub fn class(code: u8) -> u8 {
+    if code == UNKNOWN { UNKNOWN } else { code & 15 }
+}
+
+pub fn empty(complete: bool) -> State {
+    State {
+        complete: complete,
+        accounts: 0,
+        keys: [0u8; ACCOUNTS * 32],
+        registered: [false; ACCOUNTS],
+        grants_known: [false; ACCOUNTS],
+        definitions: 0,
+        ids: [0u8; DEFINITIONS * 16],
+        owners: [0u8; DEFINITIONS * 32],
+        scales: [0u32; DEFINITIONS],
+        mintable: [0u8; DEFINITIONS],
+        budgets: [0u32; DEFINITIONS],
+        issuer_required: [false; DEFINITIONS],
+        totals: [0u8; DEFINITIONS * 64],
+        total_scales: [0u32; DEFINITIONS],
+        known: [false; SLOTS],
+        present: [false; SLOTS],
+        bound: [false; SLOTS],
+        magnitudes: [0u8; SLOTS * 64],
+        balance_scales: [0u32; SLOTS],
+        tokens: 0,
+        holders: [0u8; TOKENS],
+        kinds: [0u8; TOKENS],
+        token_definitions: [0u8; TOKENS * 16],
+        token_accounts: [0u8; TOKENS * 32],
+        roles: 0,
+        role_ids: [0u8; ROLES * 32],
+        members: 0,
+        member_roles: [0u8; MEMBERS],
+        member_accounts: [0u8; MEMBERS],
+    }
+}
+
+fn slot(definition: usize, account: usize) -> usize {
+    definition * ACCOUNTS + account
+}
+
+fn same32(table: &[u8], at: usize, key: [u8; 32]) -> bool {
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        if table[at + i] != key[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn same16(table: &[u8], at: usize, id: [u8; 16]) -> bool {
+    let mut i: usize = 0;
+    while i < 16
+        decreases 16 - i
+    {
+        if table[at + i] != id[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn read32(table: &[u8], at: usize) -> [u8; 32] {
+    let mut k = [0u8; 32];
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        k[i] = table[at + i];
+        i += 1;
+    }
+    k
+}
+
+fn read16(table: &[u8], at: usize) -> [u8; 16] {
+    let mut k = [0u8; 16];
+    let mut i: usize = 0;
+    while i < 16
+        decreases 16 - i
+    {
+        k[i] = table[at + i];
+        i += 1;
+    }
+    k
+}
+
+pub fn account_index(s: &State, key: [u8; 32]) -> Option<usize> {
+    let mut i: usize = 0;
+    while i < s.accounts && i < ACCOUNTS
+        decreases ACCOUNTS - i
+    {
+        if same32(&s.keys, i * 32, key) {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+pub fn definition_index(s: &State, id: [u8; 16]) -> Option<usize> {
+    let mut i: usize = 0;
+    while i < s.definitions && i < DEFINITIONS
+        decreases DEFINITIONS - i
+    {
+        if same16(&s.ids, i * 16, id) {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn role_index(s: &State, id: [u8; 32]) -> Option<usize> {
+    let mut i: usize = 0;
+    while i < s.roles && i < ROLES
+        decreases ROLES - i
+    {
+        if same32(&s.role_ids, i * 32, id) {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+// Registration of an account: YES, NO, or UNSEEN outside a partial projection.
+fn registered(s: &State, key: [u8; 32]) -> u8 {
+    match account_index(&s, key) {
+        Some(i) => if s.registered[i] { YES } else { NO },
+        None => if s.complete { NO } else { UNSEEN },
+    }
+}
+
+pub fn add_account(s: &mut State, key: [u8; 32], registered: bool) -> Option<usize> {
+    if s.accounts >= ACCOUNTS || account_index(&s, key) != None || (!registered && !s.complete) {
+        return None;
+    }
+    let at = s.accounts;
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        s.keys[at * 32 + i] = key[i];
+        i += 1;
+    }
+    s.registered[at] = registered;
+    s.grants_known[at] = s.complete;
+    s.accounts = at + 1;
+    // A complete state knows every balance of a new identity: none exist yet.
+    if s.complete {
+        let mut d: usize = 0;
+        while d < DEFINITIONS
+            decreases DEFINITIONS - d
+        {
+            s.known[slot(d, at)] = true;
+            d += 1;
+        }
+    }
+    Some(at)
+}
+
+fn write_total(s: &mut State, d: usize, q: Quantity) {
+    s.total_scales[d] = q.scale;
+    let mut i: usize = 0;
+    while i < 64
+        decreases 64 - i
+    {
+        s.totals[d * 64 + i] = q.magnitude[i];
+        i += 1;
+    }
+}
+
+pub fn total(s: &State, index: usize) -> Quantity {
+    let mut q = quantity::zero();
+    if index >= DEFINITIONS {
+        return q;
+    }
+    q.scale = s.total_scales[index];
+    let mut i: usize = 0;
+    while i < 64
+        decreases 64 - i
+    {
+        q.magnitude[i] = s.totals[index * 64 + i];
+        i += 1;
+    }
+    q
+}
+
+pub fn add_definition(
+    s: &mut State,
+    id: [u8; 16],
+    owner: [u8; 32],
+    scale: u32,
+    mintable: u8,
+    budget: u32,
+    total: Quantity,
+) -> Option<usize> {
+    if s.definitions >= DEFINITIONS
+        || definition_index(&s, id) != None
+        || scale > 28
+        || !quantity::valid(total)
+        || total.scale > scale
+        || (mintable == MINT_LIMITED && budget == 0) {
+        return None;
+    }
+    let d = s.definitions;
+    let mut i: usize = 0;
+    while i < 16
+        decreases 16 - i
+    {
+        s.ids[d * 16 + i] = id[i];
+        i += 1;
+    }
+    i = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        s.owners[d * 32 + i] = owner[i];
+        i += 1;
+    }
+    s.scales[d] = scale;
+    s.mintable[d] = mintable;
+    s.budgets[d] = if mintable == MINT_LIMITED { budget } else { 0 };
+    s.issuer_required[d] = false;
+    write_total(&mut s, d, total);
+    s.definitions = d + 1;
+    if s.complete {
+        let mut a: usize = 0;
+        while a < ACCOUNTS
+            decreases ACCOUNTS - a
+        {
+            s.known[slot(d, a)] = true;
+            a += 1;
+        }
+    }
+    Some(d)
+}
+
+pub fn set_total(s: &mut State, index: usize, total: Quantity) -> bool {
+    if index >= s.definitions || index >= DEFINITIONS || !admits(&s, index, total) {
+        return false;
+    }
+    write_total(&mut s, index, total);
+    true
+}
+
+pub fn set_issuer_required(s: &mut State, id: [u8; 16], required: bool) -> bool {
+    match definition_index(&s, id) {
+        Some(d) => {
+            s.issuer_required[d] = required;
+            true
+        },
+        None => false,
+    }
+}
+
+fn get(s: &State, at: usize) -> Option<Quantity> {
+    if at >= SLOTS || !s.present[at] {
+        return None;
+    }
+    let mut q = quantity::zero();
+    q.scale = s.balance_scales[at];
+    let mut i: usize = 0;
+    while i < 64
+        decreases 64 - i
+    {
+        q.magnitude[i] = s.magnitudes[at * 64 + i];
+        i += 1;
+    }
+    Some(q)
+}
+
+// Store a balance; a zero balance is stored as an absent row.
+fn put(s: &mut State, at: usize, value: Option<Quantity>) {
+    if at >= SLOTS {
+        return;
+    }
+    let zero = quantity::zero();
+    let q = match value {
+        Some(v) => v,
+        None => zero,
+    };
+    s.present[at] = value != None && q != zero;
+    s.balance_scales[at] = if s.present[at] { q.scale } else { 0 };
+    let mut i: usize = 0;
+    while i < 64
+        decreases 64 - i
+    {
+        s.magnitudes[at * 64 + i] = if s.present[at] { q.magnitude[i] } else { 0 };
+        i += 1;
+    }
+}
+
+pub fn set_balance(s: &mut State, id: [u8; 16], key: [u8; 32], balance: Option<Quantity>) -> bool {
+    let d = match definition_index(&s, id) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let a = match account_index(&s, key) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let at = slot(d, a);
+    if s.present[at] || (s.known[at] && !s.complete) {
+        return false;
+    }
+    match balance {
+        Some(q) => {
+            if q == quantity::zero() || !quantity::valid(q) || q.scale > s.scales[d] {
+                return false;
+            }
+        },
+        None => {},
+    }
+    put(&mut s, at, balance);
+    s.known[at] = true;
+    true
+}
+
+pub fn set_bound(s: &mut State, id: [u8; 16], key: [u8; 32], bound: bool) -> bool {
+    let d = match definition_index(&s, id) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    match account_index(&s, key) {
+        Some(a) => {
+            s.bound[slot(d, a)] = bound;
+            true
+        },
+        None => false,
+    }
+}
+
+pub fn set_grants_known(s: &mut State, key: [u8; 32]) -> bool {
+    match account_index(&s, key) {
+        Some(a) => {
+            s.grants_known[a] = true;
+            true
+        },
+        None => false,
+    }
+}
+
+pub fn token(kind: u8, definition: [u8; 16], account: [u8; 32]) -> Token {
+    let uses_definition = kind != OTHER;
+    let uses_account = kind == CAN_MINT_ASSET_TO_ACCOUNT
+        || kind == CAN_BURN_ASSET
+        || kind == CAN_TRANSFER_ASSET;
+    Token {
+        kind: kind,
+        definition: if uses_definition { definition } else { [0u8; 16] },
+        account: if uses_account { account } else { [0u8; 32] },
+    }
+}
+
+pub fn token_at(s: &State, index: usize) -> Token {
+    if index >= TOKENS {
+        return Token { kind: OTHER, definition: [0u8; 16], account: [0u8; 32] };
+    }
+    Token {
+        kind: s.kinds[index],
+        definition: read16(&s.token_definitions, index * 16),
+        account: read32(&s.token_accounts, index * 32),
+    }
+}
+
+fn holds_token(s: &State, holder: u8, t: Token) -> bool {
+    let mut i: usize = 0;
+    while i < s.tokens && i < TOKENS
+        decreases TOKENS - i
+    {
+        if s.holders[i] == holder && token_at(&s, i) == t {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+fn push_token(s: &mut State, holder: u8, t: Token) -> bool {
+    if s.tokens >= TOKENS || holds_token(&s, holder, t) {
+        return false;
+    }
+    let n = s.tokens;
+    s.holders[n] = holder;
+    s.kinds[n] = t.kind;
+    let mut i: usize = 0;
+    while i < 16
+        decreases 16 - i
+    {
+        s.token_definitions[n * 16 + i] = t.definition[i];
+        i += 1;
+    }
+    i = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        s.token_accounts[n * 32 + i] = t.account[i];
+        i += 1;
+    }
+    s.tokens = n + 1;
+    true
+}
+
+pub fn add_grant(s: &mut State, key: [u8; 32], token: Token) -> bool {
+    match account_index(&s, key) {
+        Some(a) => {
+            if !s.registered[a] {
+                return false;
+            }
+            let pushed = push_token(&mut s, a as u8, token);
+            pushed
+        },
+        None => false,
+    }
+}
+
+pub fn add_role(s: &mut State, id: [u8; 32]) -> Option<usize> {
+    if s.roles >= ROLES || role_index(&s, id) != None {
+        return None;
+    }
+    let r = s.roles;
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        s.role_ids[r * 32 + i] = id[i];
+        i += 1;
+    }
+    s.roles = r + 1;
+    Some(r)
+}
+
+pub fn add_role_permission(s: &mut State, role: [u8; 32], token: Token) -> bool {
+    match role_index(&s, role) {
+        Some(r) => {
+            let pushed = push_token(&mut s, (128 + r) as u8, token);
+            pushed
+        },
+        None => false,
+    }
+}
+
+fn is_member(s: &State, r: usize, a: usize) -> bool {
+    let mut i: usize = 0;
+    while i < s.members && i < MEMBERS
+        decreases MEMBERS - i
+    {
+        if s.member_roles[i] as usize == r && s.member_accounts[i] as usize == a {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+pub fn add_member(s: &mut State, role: [u8; 32], key: [u8; 32]) -> bool {
+    let r = match role_index(&s, role) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let a = match account_index(&s, key) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if s.members >= MEMBERS || !s.registered[a] || is_member(&s, r, a) {
+        return false;
+    }
+    let n = s.members;
+    s.member_roles[n] = r as u8;
+    s.member_accounts[n] = a as u8;
+    s.members = n + 1;
+    true
+}
+
+// Whether any role the account holds carries the token.
+fn role_holds(s: &State, a: usize, t: Token) -> bool {
+    let mut i: usize = 0;
+    while i < s.members && i < MEMBERS
+        decreases MEMBERS - i
+    {
+        if s.member_accounts[i] as usize == a {
+            let holder = 128u8 + s.member_roles[i];
+            if holds_token(&s, holder, t) {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+// `holds`: a registered account's direct grant, or a permission of any role it is a member of.
+fn holds(s: &State, key: [u8; 32], t: Token) -> u8 {
+    let a = match account_index(&s, key) {
+        Some(v) => v,
+        None => {
+            return if s.complete { NO } else { UNSEEN };
+        }
+    };
+    if !s.grants_known[a] {
+        return UNSEEN;
+    }
+    if (s.registered[a] && holds_token(&s, a as u8, t)) || role_holds(&s, a, t) { YES } else { NO }
+}
+
+// Either of two permissions: YES if one is held, UNSEEN if neither is known to be absent.
+fn holds_either(s: &State, key: [u8; 32], first: Token, second: Token) -> u8 {
+    let one = holds(&s, key, first);
+    if one == YES {
+        return YES;
+    }
+    let two = holds(&s, key, second);
+    if two == YES {
+        return YES;
+    }
+    if one == UNSEEN || two == UNSEEN { UNSEEN } else { NO }
+}
+
+fn owner_is(s: &State, d: usize, key: [u8; 32]) -> bool {
+    same32(&s.owners, d * 32, key)
+}
+
+// Numeric specification admission of a canonical quantity.
+fn admits(s: &State, d: usize, q: Quantity) -> bool {
+    quantity::valid(q) && q.scale <= s.scales[d]
+}
+
+// Definition lookup: Some(index), or the refusal class for a missing or unseen definition.
+#[derive(Copy)]
+struct Found {
+    index: usize,
+    code: u8,
+}
+
+fn find_definition(s: &State, id: [u8; 16]) -> Found {
+    match definition_index(&s, id) {
+        Some(d) => Found { index: d, code: OK },
+        None => Found { index: 0, code: if s.complete { NOT_FOUND } else { UNKNOWN } },
+    }
+}
+
+// Slot of an account identity for a definition, when its balance is loaded.
+fn loaded_slot(s: &State, d: usize, key: [u8; 32]) -> Option<usize> {
+    match account_index(&s, key) {
+        Some(a) => {
+            let at = slot(d, a);
+            if s.known[at] { Some(at) } else { None }
+        },
+        None => None,
+    }
+}
+
+// Balance of an unregistered identity in a complete state: absent.
+fn balance_of(s: &State, d: usize, key: [u8; 32]) -> Option<Option<Quantity>> {
+    match loaded_slot(&s, d, key) {
+        Some(at) => Some(get(&s, at)),
+        None => { if s.complete && account_index(&s, key) == None { Some(None) } else { None } },
+    }
+}
+
+// Issuer usage: every participant needs a binding when the issuer requires one.
+fn issuer_admits(s: &State, d: usize, key: [u8; 32]) -> bool {
+    if !s.issuer_required[d] {
+        return true;
+    }
+    match account_index(&s, key) {
+        Some(a) => s.bound[slot(d, a)],
+        None => false,
+    }
+}
+
+// Ensure an identity is in the account table; returns its index. A complete state adds an
+// unregistered identity so that it can be registered by receiving account admission.
+fn ensure_identity(s: &mut State, key: [u8; 32]) -> Option<usize> {
+    match account_index(&s, key) {
+        Some(a) => Some(a),
+        None => {
+            if !s.complete {
+                return None;
+            }
+            let added = add_account(&mut s, key, false);
+            added
+        },
+    }
+}
+
+// Receiving account admission under the default policy: an unregistered receiver is registered.
+// Returns false when the receiver cannot be represented (partial state or a full table).
+fn admit(s: &mut State, key: [u8; 32]) -> bool {
+    let index = ensure_identity(&mut s, key);
+    match index {
+        Some(a) => {
+            if !s.registered[a] {
+                s.registered[a] = true;
+                s.grants_known[a] = s.complete;
+            }
+            true
+        },
+        None => false,
+    }
+}
+
+// Space for a receiver that is not yet in the account table.
+fn admissible(s: &State, key: [u8; 32]) -> bool {
+    account_index(&s, key) != None || (s.complete && s.accounts < ACCOUNTS)
+}
+
+pub fn mint(
+    s: &mut State,
+    authority: [u8; 32],
+    holder: [u8; 32],
+    definition: [u8; 16],
+    amount: Quantity,
+) -> u8 {
+    let granted = holds_either(
+        &s,
+        authority,
+        token(CAN_MINT_ASSET_WITH_DEFINITION, definition, [0u8; 32]),
+        token(CAN_MINT_ASSET_TO_ACCOUNT, definition, holder),
+    );
+    let code = mint_as(&mut s, authority, holder, definition, amount, granted);
+    code
+}
+
+pub fn mint_as(
+    s: &mut State,
+    authority: [u8; 32],
+    holder: [u8; 32],
+    definition: [u8; 16],
+    amount: Quantity,
+    granted: u8,
+) -> u8 {
+    let zero = quantity::zero();
+    // ownerKnown: the definition exists, and its owner or a registered authority submits.
+    let found = find_definition(&s, definition);
+    if found.code != OK {
+        return found.code;
+    }
+    let d = found.index;
+    let owner = owner_is(&s, d, authority);
+    let authority_registered = registered(&s, authority);
+    if !owner {
+        if authority_registered == UNSEEN {
+            return UNKNOWN;
+        }
+        if authority_registered == NO {
+            return NOT_FOUND;
+        }
+    }
+    // supplyAuthority: the owner, or a definition-wide or holder-scoped mint grant.
+    if !owner {
+        if granted == UNSEEN {
+            return UNKNOWN;
+        }
+        if granted == NO {
+            return UNAUTHORIZED;
+        }
+    }
+    // mintPre: a positive quantity.
+    if amount == zero {
+        return POLICY_ZERO;
+    }
+    // admit: the receiver is registered or can be registered.
+    let receiver = registered(&s, holder);
+    if receiver == UNSEEN || !admissible(&s, holder) {
+        return UNKNOWN;
+    }
+    // mintPolicy: numeric specification and issuer usage.
+    if !admits(&s, d, amount) {
+        return SPEC;
+    }
+    if !issuer_admits(&s, d, holder) {
+        return POLICY_ISSUER_HOLDER;
+    }
+    // useMintability.
+    let kind = s.mintable[d];
+    if kind == MINT_UNDECODED {
+        return UNKNOWN;
+    }
+    if kind == MINT_NOT {
+        return POLICY_NOT_MINTABLE;
+    }
+    // credit: the projected balance plus the amount, then the total.
+    let current = match balance_of(&s, d, holder) {
+        Some(v) => match v {
+            Some(q) => q,
+            None => zero,
+        },
+        None => {
+            return UNKNOWN;
+        }
+    };
+    if !admits(&s, d, current) {
+        return SPEC;
+    }
+    let credited = match quantity::checked_add(current, amount) {
+        Some(q) => q,
+        None => {
+            return ARITHMETIC_CREDIT;
+        }
+    };
+    if !admits(&s, d, credited) {
+        return SPEC;
+    }
+    let supply = total(&s, d);
+    if !admits(&s, d, supply) {
+        return SPEC;
+    }
+    let raised = match quantity::checked_add(supply, amount) {
+        Some(q) => q,
+        None => {
+            return ARITHMETIC_SUPPLY;
+        }
+    };
+    // Every check passed: apply admission, the mintability token, the balance and the total.
+    let admitted = admit(&mut s, holder);
+    if !admitted {
+        return UNKNOWN;
+    }
+    if kind == MINT_ONCE {
+        s.mintable[d] = MINT_NOT;
+    } else if kind == MINT_LIMITED {
+        if s.budgets[d] <= 1 {
+            s.mintable[d] = MINT_NOT;
+            s.budgets[d] = 0;
+        } else {
+            s.budgets[d] = s.budgets[d] - 1;
+        }
+    }
+    let at = match account_index(&s, holder) {
+        Some(a) => slot(d, a),
+        None => {
+            return UNKNOWN;
+        }
+    };
+    put(&mut s, at, Some(credited));
+    s.known[at] = true;
+    write_total(&mut s, d, raised);
+    OK
+}
+
+pub fn burn(
+    s: &mut State,
+    authority: [u8; 32],
+    holder: [u8; 32],
+    definition: [u8; 16],
+    amount: Quantity,
+) -> u8 {
+    let granted = holds_either(
+        &s,
+        authority,
+        token(CAN_BURN_ASSET, definition, holder),
+        token(CAN_BURN_ASSET_WITH_DEFINITION, definition, [0u8; 32]),
+    );
+    let code = burn_as(&mut s, authority, holder, definition, amount, granted);
+    code
+}
+
+pub fn burn_as(
+    s: &mut State,
+    authority: [u8; 32],
+    holder: [u8; 32],
+    definition: [u8; 16],
+    amount: Quantity,
+    granted: u8,
+) -> u8 {
+    let zero = quantity::zero();
+    let own = holder == authority;
+    // ownerKnown: a holder burning its own balance passes before any definition lookup.
+    let mut owner = false;
+    if !own {
+        let found = find_definition(&s, definition);
+        if found.code != OK {
+            return found.code;
+        }
+        owner = owner_is(&s, found.index, authority);
+        if !owner {
+            let r = registered(&s, authority);
+            if r == UNSEEN {
+                return UNKNOWN;
+            }
+            if r == NO {
+                return NOT_FOUND;
+            }
+        }
+    }
+    // supplyAuthority: the holder, the owner, or an asset-scoped or definition-wide burn grant.
+    if !own && !owner {
+        if granted == UNSEEN {
+            return UNKNOWN;
+        }
+        if granted == NO {
+            return UNAUTHORIZED;
+        }
+    }
+    // ordinaryBurnPre: the authoritative definition, then the reward-custody debit precheck.
+    let found = find_definition(&s, definition);
+    if found.code != OK {
+        return found.code;
+    }
+    let d = found.index;
+    let stored = match balance_of(&s, d, holder) {
+        Some(v) => v,
+        None => {
+            return UNKNOWN;
+        }
+    };
+    let held = match stored {
+        Some(q) => q,
+        None => zero,
+    };
+    if quantity::checked_sub(held, amount) == None {
+        return POLICY_CUSTODY;
+    }
+    if !admits(&s, d, amount) {
+        return SPEC;
+    }
+    if !issuer_admits(&s, d, holder) {
+        return POLICY_ISSUER_HOLDER;
+    }
+    // debit: a stored source row, exact subtraction and a registered holder of a remainder.
+    let original = match stored {
+        Some(q) => q,
+        None => {
+            return NOT_FOUND_BALANCE;
+        }
+    };
+    if !admits(&s, d, original) {
+        return SPEC;
+    }
+    let remaining = match quantity::checked_sub(original, amount) {
+        Some(q) => q,
+        None => {
+            return ARITHMETIC_DEBIT;
+        }
+    };
+    if !admits(&s, d, remaining) {
+        return SPEC;
+    }
+    if remaining != zero {
+        let r = registered(&s, holder);
+        if r == UNSEEN {
+            return UNKNOWN;
+        }
+        if r == NO {
+            return NOT_FOUND;
+        }
+    }
+    let supply = total(&s, d);
+    if !admits(&s, d, supply) {
+        return SPEC;
+    }
+    let lowered = match quantity::checked_sub(supply, amount) {
+        Some(q) => q,
+        None => {
+            return ARITHMETIC_SUPPLY;
+        }
+    };
+    let at = match loaded_slot(&s, d, holder) {
+        Some(v) => v,
+        None => {
+            return UNKNOWN;
+        }
+    };
+    put(&mut s, at, Some(remaining));
+    write_total(&mut s, d, lowered);
+    OK
+}
+
+pub fn transfer(
+    s: &mut State,
+    authority: [u8; 32],
+    source: [u8; 32],
+    definition: [u8; 16],
+    destination: [u8; 32],
+    amount: Quantity,
+) -> u8 {
+    let granted = holds_either(
+        &s,
+        authority,
+        token(CAN_TRANSFER_ASSET, definition, source),
+        token(CAN_TRANSFER_ASSET_WITH_DEFINITION, definition, [0u8; 32]),
+    );
+    let code = transfer_as(&mut s, authority, source, definition, destination, amount, granted);
+    code
+}
+
+pub fn transfer_as(
+    s: &mut State,
+    authority: [u8; 32],
+    source: [u8; 32],
+    definition: [u8; 16],
+    destination: [u8; 32],
+    amount: Quantity,
+    granted: u8,
+) -> u8 {
+    let zero = quantity::zero();
+    // transferOwner: an authority other than the holder must be a registered account.
+    let own = source == authority;
+    if !own {
+        let r = registered(&s, authority);
+        if r == UNSEEN {
+            return UNKNOWN;
+        }
+        if r == NO {
+            return NOT_FOUND;
+        }
+    }
+    // resolvedOwner: the definition resolves, then sourceAuthority.
+    let found = find_definition(&s, definition);
+    if found.code != OK {
+        return found.code;
+    }
+    let d = found.index;
+    if !own {
+        if granted == UNSEEN {
+            return UNKNOWN;
+        }
+        if granted == NO {
+            return UNAUTHORIZED;
+        }
+    }
+    // preAdmission: a positive quantity and a registered source account.
+    if amount == zero {
+        return POLICY_ZERO;
+    }
+    let source_registered = registered(&s, source);
+    if source_registered == UNSEEN {
+        return UNKNOWN;
+    }
+    if source_registered == NO {
+        return NOT_FOUND;
+    }
+    // ordinaryReceive: the destination is registered or can be registered.
+    let receiver = registered(&s, destination);
+    if receiver == UNSEEN || !admissible(&s, destination) {
+        return UNKNOWN;
+    }
+    // checkMovement: numeric specification and issuer usage of both participants.
+    if !admits(&s, d, amount) {
+        return SPEC;
+    }
+    if !issuer_admits(&s, d, source) {
+        return POLICY_ISSUER_SOURCE;
+    }
+    if !issuer_admits(&s, d, destination) {
+        return POLICY_ISSUER_DESTINATION;
+    }
+    // delta: the stored source balance, exact debit and credit.
+    let stored = match balance_of(&s, d, source) {
+        Some(v) => v,
+        None => {
+            return UNKNOWN;
+        }
+    };
+    let original = match stored {
+        Some(q) => q,
+        None => {
+            return NOT_FOUND_BALANCE;
+        }
+    };
+    if !admits(&s, d, original) {
+        return SPEC;
+    }
+    let debited = match quantity::checked_sub(original, amount) {
+        Some(q) => q,
+        None => {
+            return ARITHMETIC_DEBIT;
+        }
+    };
+    let self_transfer = source == destination;
+    let base = if self_transfer {
+        debited
+    } else {
+        match balance_of(&s, d, destination) {
+            Some(v) => match v {
+                Some(q) => q,
+                None => zero,
+            },
+            None => {
+                return UNKNOWN;
+            }
+        }
+    };
+    if !admits(&s, d, base) {
+        return SPEC;
+    }
+    let credited = match quantity::checked_add(base, amount) {
+        Some(q) => q,
+        None => {
+            return ARITHMETIC_CREDIT;
+        }
+    };
+    if !admits(&s, d, credited) {
+        return SPEC;
+    }
+    let admitted = admit(&mut s, destination);
+    if !admitted {
+        return UNKNOWN;
+    }
+    let from = match loaded_slot(&s, d, source) {
+        Some(v) => v,
+        None => {
+            return UNKNOWN;
+        }
+    };
+    let to = match loaded_slot(&s, d, destination) {
+        Some(v) => v,
+        None => {
+            return UNKNOWN;
+        }
+    };
+    if self_transfer {
+        put(&mut s, to, Some(credited));
+    } else {
+        put(&mut s, from, Some(debited));
+        put(&mut s, to, Some(credited));
+    }
+    OK
+}
+
+pub fn burn_fee(s: &mut State, definition: usize, account: usize, fee: Quantity) -> u8 {
+    if definition >= s.definitions || account >= s.accounts {
+        return UNKNOWN;
+    }
+    let at = slot(definition, account);
+    if !s.known[at] {
+        return UNKNOWN;
+    }
+    let held = match get(&s, at) {
+        Some(q) => q,
+        None => quantity::zero(),
+    };
+    let remaining = match quantity::checked_sub(held, fee) {
+        Some(q) => q,
+        None => {
+            return ARITHMETIC_DEBIT;
+        }
+    };
+    let lowered = match quantity::checked_sub(total(&s, definition), fee) {
+        Some(q) => q,
+        None => {
+            return ARITHMETIC_SUPPLY;
+        }
+    };
+    put(&mut s, at, Some(remaining));
+    write_total(&mut s, definition, lowered);
+    OK
+}
+
+pub fn issuer_admitted(s: &State, definition: usize, account: usize) -> bool {
+    definition < s.definitions
+        && account < s.accounts
+        && (!s.issuer_required[definition] || s.bound[slot(definition, account)])
+}
+
+pub fn account_count(s: &State) -> usize {
+    s.accounts
+}
+
+pub fn account_key(s: &State, index: usize) -> [u8; 32] {
+    if index >= ACCOUNTS {
+        return [0u8; 32];
+    }
+    read32(&s.keys, index * 32)
+}
+
+pub fn account_registered(s: &State, index: usize) -> bool {
+    index < ACCOUNTS && index < s.accounts && s.registered[index]
+}
+
+pub fn definition_count(s: &State) -> usize {
+    s.definitions
+}
+
+pub fn definition_id(s: &State, index: usize) -> [u8; 16] {
+    if index >= DEFINITIONS {
+        return [0u8; 16];
+    }
+    read16(&s.ids, index * 16)
+}
+
+pub fn definition_owner(s: &State, index: usize) -> [u8; 32] {
+    if index >= DEFINITIONS {
+        return [0u8; 32];
+    }
+    read32(&s.owners, index * 32)
+}
+
+pub fn mintability(s: &State, index: usize) -> u8 {
+    if index >= DEFINITIONS {
+        return MINT_UNDECODED;
+    }
+    s.mintable[index]
+}
+
+pub fn budget(s: &State, index: usize) -> u32 {
+    if index >= DEFINITIONS {
+        return 0;
+    }
+    s.budgets[index]
+}
+
+pub fn balance(s: &State, definition: usize, account: usize) -> Option<Option<Quantity>> {
+    if definition >= DEFINITIONS || account >= ACCOUNTS {
+        return None;
+    }
+    let at = slot(definition, account);
+    if !s.known[at] {
+        return None;
+    }
+    Some(get(&s, at))
+}
+
+pub fn token_count(s: &State) -> usize {
+    s.tokens
+}
+
+pub fn token_holder(s: &State, index: usize) -> u8 {
+    if index >= TOKENS {
+        return 255;
+    }
+    s.holders[index]
+}
+
+pub fn role_count(s: &State) -> usize {
+    s.roles
+}
+
+pub fn role_id(s: &State, index: usize) -> [u8; 32] {
+    if index >= ROLES {
+        return [0u8; 32];
+    }
+    read32(&s.role_ids, index * 32)
+}
+
+pub fn member_count(s: &State) -> usize {
+    s.members
+}
+
+pub fn member_role(s: &State, index: usize) -> usize {
+    if index >= MEMBERS {
+        return ROLES;
+    }
+    s.member_roles[index] as usize
+}
+
+pub fn member_account(s: &State, index: usize) -> usize {
+    if index >= MEMBERS {
+        return ACCOUNTS;
+    }
+    s.member_accounts[index] as usize
+}
+
+fn test_key(n: u8) -> [u8; 32] {
+    let mut k = [0u8; 32];
+    k[0] = 0xC0;
+    k[1] = n;
+    k
+}
+
+fn test_id(n: u8) -> [u8; 16] {
+    let mut k = [0u8; 16];
+    k[0] = 0xD0;
+    k[1] = n;
+    k
+}
+
+fn test_role(n: u8) -> [u8; 32] {
+    let mut k = [0u8; 32];
+    k[0] = 0xA0;
+    k[1] = n;
+    k
+}
+
+// Owner 1 holds 100 of definition 10; accounts 1, 2 and 3 are registered with known grants.
+fn test_world(complete: bool) -> State {
+    let mut s = empty(complete);
+    let mut n: u8 = 1;
+    while n < 4
+        decreases 4 - n
+    {
+        let _setup1 = add_account(&mut s, test_key(n), true);
+        let _setup2 = set_grants_known(&mut s, test_key(n));
+        n += 1;
+    }
+    let _setup3 = add_definition(
+        &mut s,
+        test_id(10),
+        test_key(1),
+        28,
+        MINT_INFINITELY,
+        0,
+        quantity::from_u64(100),
+    );
+    let _setup4 = set_balance(&mut s, test_id(10), test_key(1), Some(quantity::from_u64(100)));
+    let _setup5 = set_balance(&mut s, test_id(10), test_key(2), None);
+    let _setup6 = set_balance(&mut s, test_id(10), test_key(3), None);
+    s
+}
+
+#[test]
+fn burn_is_delegated_through_the_second_of_two_held_roles() {
+    let mut s = test_world(true);
+    let _setup7 = add_role(&mut s, test_role(1));
+    let _setup8 = add_role(&mut s, test_role(2));
+    let unrelated = token(CAN_MINT_ASSET_WITH_DEFINITION, test_id(10), [0u8; 32]);
+    let burner = token(CAN_BURN_ASSET_WITH_DEFINITION, test_id(10), [0u8; 32]);
+    let _setup9 = add_role_permission(&mut s, test_role(1), unrelated);
+    let _setup10 = add_role_permission(&mut s, test_role(2), burner);
+    let _setup11 = add_member(&mut s, test_role(1), test_key(2));
+    let five = quantity::from_u64(5);
+    // Account 2 holds only the role without a burn grant: refused, nothing changes.
+    let refused = burn(&mut s, test_key(2), test_key(1), test_id(10), five);
+    let unchanged = balance(&s, 0, 0) == Some(Some(quantity::from_u64(100)));
+    let _setup12 = add_member(&mut s, test_role(2), test_key(2));
+    let granted = burn(&mut s, test_key(2), test_key(1), test_id(10), five);
+    let after = balance(&s, 0, 0) == Some(Some(quantity::from_u64(95)));
+    // Account 3 holds neither role.
+    let other = burn(&mut s, test_key(3), test_key(1), test_id(10), five);
+    assert refused == UNAUTHORIZED && unchanged && granted == OK && after && other == UNAUTHORIZED;
+    let supply = total(&s, 0) == quantity::from_u64(95);
+    assert supply;
+}
+
+#[test]
+fn transfer_by_a_non_holder_needs_a_transfer_grant() {
+    let mut s = test_world(true);
+    let five = quantity::from_u64(5);
+    let refused = transfer(&mut s, test_key(2), test_key(1), test_id(10), test_key(3), five);
+    let exact = token(CAN_TRANSFER_ASSET, test_id(10), test_key(1));
+    let _setup13 = add_grant(&mut s, test_key(2), exact);
+    let moved = transfer(&mut s, test_key(2), test_key(1), test_id(10), test_key(3), five);
+    let source = balance(&s, 0, 0) == Some(Some(quantity::from_u64(95)));
+    let destination = balance(&s, 0, 2) == Some(Some(five));
+    // The exact grant names holder 1 only: account 3's holding stays out of reach.
+    let elsewhere = transfer(&mut s, test_key(2), test_key(3), test_id(10), test_key(2), five);
+    assert refused == UNAUTHORIZED && moved == OK && source && destination;
+    assert elsewhere == UNAUTHORIZED;
+}
+
+#[test]
+fn reasons_keep_their_class_and_refusals_change_nothing() {
+    let mut s = test_world(true);
+    let before: State = s;
+    let short = transfer(
+        &mut s,
+        test_key(1),
+        test_key(1),
+        test_id(10),
+        test_key(2),
+        quantity::from_u64(101),
+    );
+    let zero = mint(&mut s, test_key(1), test_key(2), test_id(10), quantity::zero());
+    let custody = burn(&mut s, test_key(1), test_key(1), test_id(10), quantity::from_u64(101));
+    let classes = class(short) == ARITHMETIC
+        && class(zero) == POLICY
+        && class(custody) == POLICY
+        && class(UNKNOWN) == UNKNOWN;
+    assert short == ARITHMETIC_DEBIT && zero == POLICY_ZERO && custody == POLICY_CUSTODY && classes;
+    let held = balance(&s, 0, 0);
+    let held_before = balance(&before, 0, 0);
+    let supply = total(&s, 0);
+    let supply_before = total(&before, 0);
+    let receiver = balance(&s, 0, 1);
+    assert held == held_before && supply == supply_before && receiver == Some(None);
+}
+
+#[test]
+fn a_partial_state_refuses_decisions_on_unloaded_rows() {
+    let mut s = test_world(false);
+    let five = quantity::from_u64(5);
+    // Account 4 and definition 11 are outside the projection.
+    let stranger = transfer(&mut s, test_key(1), test_key(1), test_id(10), test_key(4), five);
+    let unseen = mint(&mut s, test_key(1), test_key(2), test_id(11), five);
+    // A non-owner whose grants are unknown cannot be decided either.
+    let _setup14 = add_account(&mut s, test_key(5), true);
+    let undecided = mint(&mut s, test_key(5), test_key(2), test_id(10), five);
+    let decided = mint_as(&mut s, test_key(5), test_key(2), test_id(10), five, GRANT_YES);
+    assert stranger == UNKNOWN && unseen == UNKNOWN && undecided == UNKNOWN && decided == OK;
+    let held = balance(&s, 0, 1);
+    let supply = total(&s, 0) == quantity::from_u64(105);
+    assert held == Some(Some(five)) && supply;
+}
+
+#[test]
+fn a_fee_burn_lowers_the_holding_and_the_total() {
+    let mut s = test_world(false);
+    let paid = burn_fee(&mut s, 0, 0, quantity::from_u64(40));
+    let short = burn_fee(&mut s, 0, 0, quantity::from_u64(61));
+    let unloaded = burn_fee(&mut s, 0, 7, quantity::from_u64(1));
+    assert paid == OK && short == ARITHMETIC_DEBIT && unloaded == UNKNOWN;
+    let sixty = quantity::from_u64(60);
+    let held = balance(&s, 0, 0);
+    let supply = total(&s, 0);
+    let admitted = issuer_admitted(&s, 0, 0);
+    assert held == Some(Some(sixty)) && supply == sixty && admitted;
+}

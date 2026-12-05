@@ -7,7 +7,7 @@ edition = "2027"
 makoto = "0.1.0"
 
 [library]
-modules = ["release_confidential", "asset_balance", "asset_rows", "issuer_policy", "kura", "root_fee_policy", "fee_supply", "world_snapshot", "supply_custody", "supply_authority", "grant_history", "proof_registry", "ledger_exec"]
+modules = ["release_confidential", "asset_balance", "asset_rows", "issuer_policy", "kura", "root_fee_policy", "fee_supply", "world_snapshot", "supply_custody", "supply_authority", "grant_history", "proof_registry", "isi_kernel", "ledger_exec"]
 
 [dependencies]
 iroha_sccp = { path = "../iroha_sccp" }
