@@ -1,0 +1,230 @@
+use compact_record::reader;
+use compact_record::field;
+use compact_record::done;
+use compact_record::word;
+
+fn exact(data: &[u8], a: Span, b: Span) -> bool {
+    let n = a.end - a.start;
+    if n != b.end - b.start {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        if data[a.start + i] != data[b.start + i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+#[derive(Copy)]
+struct Slot {
+    epoch: Span,
+    cadence: u64,
+    maximum: u64,
+    window_maximum: u64,
+}
+
+fn ready(data: &[u8], entry: Span, height: u64) -> Option<Slot> {
+    let body = match compact_record::variant(&data, entry, 0) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut r = reader(&data, body);
+    let h = field(&data, &mut r);
+    let epoch = field(&data, &mut r);
+    let params = field(&data, &mut r);
+    if !done(&r) || word(&data, h, 8) != Some(height) {
+        return None;
+    }
+    let mut p = reader(&data, params);
+    let mut i: usize = 0;
+    let mut cadence = 0u64;
+    let mut max_payload = 0u64;
+    while i < 6
+        decreases 6 - i
+    {
+        let f = field(&data, &mut p);
+        let width = if i == 4 { 4usize } else { 8usize };
+        let v = match word(&data, f, width) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if i == 0 {
+            cadence = v;
+        }
+        if i == 1 && (v == 0 || v < cadence) {
+            return None;
+        }
+        if i == 4 {
+            if v > 16777216 {
+                return None;
+            }
+            max_payload = v;
+        }
+        i += 1;
+    }
+    if !done(&p) {
+        return None;
+    }
+    Some(Slot { epoch: epoch, cadence: cadence, maximum: max_payload, window_maximum: max_payload })
+}
+
+fn initial_slot(schedule: &[u8], size: usize) -> Option<Slot> {
+    let mut r = reader(&schedule, Span { start: 0, end: size });
+    let seq = field(&schedule, &mut r);
+    if !done(&r) {
+        return None;
+    }
+    let mut rs = reader(&schedule, seq);
+    let n = compact_record::count(&schedule, &mut rs);
+    if n != 3 {
+        return None;
+    }
+    let mut i: usize = 0;
+    let mut epoch = Span { start: 0, end: 0 };
+    let mut second = Slot { epoch: epoch, cadence: 0, maximum: 0, window_maximum: 0 };
+    let mut largest = 0u64;
+    while i < 3
+        decreases 3 - i
+    {
+        let f = field(&schedule, &mut rs);
+        let slot = match ready(&schedule, f, 1 + (i as u64)) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if i == 0 {
+            epoch = slot.epoch;
+        } else if !exact(&schedule, epoch, slot.epoch) {
+            return None;
+        }
+        if slot.maximum > largest {
+            largest = slot.maximum;
+        }
+        if i == 1 {
+            second = slot;
+        }
+        i += 1;
+    }
+    second.window_maximum = largest;
+    if done(&rs) { Some(second) } else { None }
+}
+
+fn drift(parameters: &[u8], size: usize) -> Option<u64> {
+    let mut r = reader(&parameters, Span { start: 0, end: size });
+    let s = field(&parameters, &mut r);
+    let mut params = reader(&parameters, s);
+    let cadence = field(&parameters, &mut params);
+    let allowed = field(&parameters, &mut params);
+    if !r.ok || !params.ok || word(&parameters, cadence, 8) == None {
+        return None;
+    }
+    match word(&parameters, allowed, 8) {
+        Some(v) => { if v <= 60000 { Some(v) } else { None } },
+        None => None,
+    }
+}
+
+pub fn initial(
+    instance: [u8; 32],
+    network: [u8; 32],
+    parent_height: u64,
+    parent_iroha_hash: [u8; 32],
+    schema: [u8; 32],
+    parent_world_root: [u8; 32],
+    snapshot: &[u8],
+    snapshot_len: usize,
+    schedule: &[u8],
+    schedule_len: usize,
+    parameters: &[u8],
+    params_len: usize,
+) -> Option<Initial> {
+    if parent_height != 1
+        || parent_iroha_hash != network
+        || (network[31] & 1) == 0
+        || instance == [0u8; 32] {
+        return None;
+    }
+    let cv = match world_snapshot::value_hash(&schedule, 0, schedule_len) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let pv = match world_snapshot::value_hash(&parameters, 0, params_len) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut claims = [0u8; 192];
+    let c = b"world.consensus_schedule";
+    let p = b"world.parameters";
+    let a = world_snapshot::cell(&mut claims, 0, &c, cv);
+    let b = world_snapshot::cell(&mut claims, 1, &p, pv);
+    if !a
+        || !b
+        || !world_snapshot::verify(&snapshot, snapshot_len, schema, parent_world_root, &claims, 2) {
+        return None;
+    }
+    let slot = match initial_slot(&schedule, schedule_len) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let allowance = match drift(&parameters, params_len) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let e = match epoch_boundary::initial_epoch(&schedule, slot.epoch, instance, network) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if slot.window_maximum > (e.layout.max_payload as u64) {
+        return None;
+    }
+    let round = match height_two_topology::initial(
+        e.context,
+        &e.admitted,
+        &e.keys,
+        e.key_bytes,
+        e.leader_seed,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    Some(Initial {
+        context: e.context,
+        admitted: e.admitted,
+        keys: e.keys,
+        key_bytes: e.key_bytes,
+        layout: e.layout,
+        seats: round.seats,
+        permutation: round.permutation,
+        leader: round.leader,
+        set_a: round.set_a,
+        max_block_bytes: slot.maximum as usize,
+        block_time_ms: slot.cadence,
+        drift_ms: allowance,
+    })
+}
+
+pub fn eligible(initial: &Initial, seat: usize) -> bool {
+    seat < initial.seats && seat < 31 && (initial.set_a & (1u32 << (seat as u32))) != 0
+}

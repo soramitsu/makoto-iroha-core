@@ -1,0 +1,43 @@
+use payload::Span;
+use sumeragi::Context;
+use qc_wire::AdmittedRoster;
+use da_manifest::DaLayout;
+
+/// Initial Global voting round, derived from the authenticated genesis World. Every
+/// seat index names the same PoP-admitted canonical roster used for signing.
+#[derive(Copy)]
+pub struct Initial {
+    pub context: Context,
+    pub admitted: AdmittedRoster,
+    pub keys: [u8; 1554],
+    pub key_bytes: usize,
+    pub layout: DaLayout,
+    pub seats: usize,
+    pub permutation: [u8; 31],
+    pub leader: usize,
+    pub set_a: u32,
+    pub max_block_bytes: usize,
+    pub block_time_ms: u64,
+    pub drift_ms: u64,
+}
+
+/// Requires an independently authenticated Global instance and genesis checkpoint.
+/// Match the envelope's consensus parent separately. This checks its Iroha parent,
+/// both World cells, the three ready slots and generation-zero authority. Block time
+/// and payload limits use the scheduled slot, while clock drift uses the parent State.
+pub fn initial(
+    instance: [u8; 32],
+    network: [u8; 32],
+    parent_height: u64,
+    parent_iroha_hash: [u8; 32],
+    schema: [u8; 32],
+    parent_world_root: [u8; 32],
+    snapshot: &[u8],
+    snapshot_len: usize,
+    schedule: &[u8],
+    schedule_len: usize,
+    parameters: &[u8],
+    params_len: usize,
+) -> Option<Initial>;
+
+pub fn eligible(initial: &Initial, seat: usize) -> bool;
