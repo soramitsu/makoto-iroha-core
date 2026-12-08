@@ -375,6 +375,13 @@ fn unscoped(definition: &[u8], used: usize, id: [u8; 16]) -> bool {
     reader.ok && compact_record::word(&definition, domain, 1) == Some(0u64)
 }
 
+pub fn event_supply(definition: &[u8], used: usize, id: [u8; 16]) -> Option<Quantity> {
+    if !unscoped(&definition, used, id) {
+        return None;
+    }
+    fee_supply::opening(&definition, used, id)
+}
+
 pub fn root(
     proposal: &[u8],
     used: usize,
@@ -393,6 +400,7 @@ pub fn root(
     event_count: &mut u64,
 ) -> Option<[u8; 32]> {
     let removed = no_removals();
+    let other = asset_totals::empty();
     let commitment = root_with_removed(
         &proposal,
         used,
@@ -410,6 +418,7 @@ pub fn root(
         parent_ms,
         block_ms,
         &removed,
+        &other,
         &mut event_count,
     );
     commitment
@@ -445,6 +454,7 @@ pub fn root_with_removed(
     parent_ms: u64,
     block_ms: u64,
     removed: &Removed,
+    other_supplies: &asset_totals::Table,
     event_count: &mut u64,
 ) -> Option<[u8; 32]> {
     if transactions == 0
@@ -463,12 +473,17 @@ pub fn root_with_removed(
             return None;
         }
     };
-    let mut business_supply = match fee_supply::opening(&definition, definition_size, selected) {
+    let mut totals: asset_totals::Table = other_supplies;
+    let business_supply = match fee_supply::opening(&definition, definition_size, selected) {
         Some(q) => q,
         None => {
             return None;
         }
     };
+    let primary = asset_totals::set(&mut totals, selected, business_supply);
+    if !primary {
+        return None;
+    }
     let entries = match transfer_input::entries(&proposal, used) {
         Some(s) => s,
         None => {
@@ -538,7 +553,8 @@ pub fn root_with_removed(
                         return None;
                     }
                 };
-                if leg.asset.definition != selected {
+                if leg.asset.definition != policy.asset
+                    && asset_totals::amount(&totals, leg.asset.definition) == None {
                     return None;
                 }
                 let creates = if by_instruction {
@@ -562,31 +578,42 @@ pub fn root_with_removed(
                         emitted += 3 + creates as u64;
                     } else {
                         let mint = leg.kind == Kind::Mint;
-                        let opening = if selected == policy.asset {
+                        let id = leg.asset.definition;
+                        let opening = if id == policy.asset {
                             supply
                         } else {
-                            business_supply
+                            match asset_totals::amount(&totals, id) {
+                                Some(v) => v,
+                                None => {
+                                    return None;
+                                }
+                            }
                         };
-                        let updated = if mint {
+                        let changed_supply = if mint {
                             quantity::checked_add(opening, leg.amount)
                         } else {
                             quantity::checked_sub(opening, leg.amount)
                         };
-                        business_supply = match updated {
+                        let current = match changed_supply {
                             Some(v) => v,
                             None => {
                                 return None;
                             }
                         };
-                        if selected == policy.asset {
-                            supply = business_supply;
+                        if id == policy.asset {
+                            supply = current;
+                        } else {
+                            let updated = asset_totals::set(&mut totals, id, current);
+                            if !updated {
+                                return None;
+                            }
                         }
                         let changed = supply_change(
                             &mut tree,
-                            selected,
+                            id,
                             leg.asset.holder,
                             leg.amount,
-                            business_supply,
+                            current,
                             mint,
                             creates == 1,
                         );

@@ -1,0 +1,13 @@
+use quantity::Quantity;
+/// Distinct Global definitions in first-encounter order, with a per-definition running supply.
+#[derive(Copy)]
+pub struct Table {
+    pub count: usize,
+    ids: [u8; 2048],
+    magnitudes: [u8; 8192],
+    scales: [u32; 128],
+}
+pub fn empty() -> Table;
+pub fn id_at(table: &Table, i: usize) -> Option<[u8; 16]>;
+pub fn amount(table: &Table, id: [u8; 16]) -> Option<Quantity>;
+pub fn set(table: &mut Table, id: [u8; 16], amount: Quantity) -> bool;

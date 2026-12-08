@@ -1,0 +1,73 @@
+pub fn empty() -> Table {
+    Table { count: 0, ids: [0u8; 2048], magnitudes: [0u8; 8192], scales: [0u32; 128] }
+}
+pub fn id_at(table: &Table, i: usize) -> Option<[u8; 16]> {
+    if i >= table.count || i >= 128 {
+        return None;
+    }
+    let mut id = [0u8; 16];
+    let mut j: usize = 0;
+    while j < 16
+        decreases 16 - j
+    {
+        id[j] = table.ids[16 * i + j];
+        j += 1;
+    }
+    Some(id)
+}
+fn index(table: &Table, id: [u8; 16]) -> usize {
+    if table.count > 128 {
+        return 128;
+    }
+    let mut i: usize = 0;
+    while i < table.count
+        decreases table.count - i
+    {
+        if id_at(&table, i) == Some(id) {
+            return i;
+        }
+        i += 1;
+    }
+    i
+}
+pub fn amount(table: &Table, id: [u8; 16]) -> Option<Quantity> {
+    let i = index(&table, id);
+    if i >= table.count || i >= 128 {
+        return None;
+    }
+    let mut q = quantity::zero();
+    q.scale = table.scales[i];
+    let mut j: usize = 0;
+    while j < 64
+        decreases 64 - j
+    {
+        q.magnitude[j] = table.magnitudes[64 * i + j];
+        j += 1;
+    }
+    Some(q)
+}
+pub fn set(table: &mut Table, id: [u8; 16], amount: Quantity) -> bool {
+    let i = index(&table, id);
+    if i >= 128 || !quantity::valid(amount) {
+        return false;
+    }
+    let mut j: usize = 0;
+    if i == table.count {
+        while j < 16
+            decreases 16 - j
+        {
+            table.ids[i * 16 + j] = id[j];
+            j += 1;
+        }
+        table.count += 1;
+    }
+    table.scales[i] = amount.scale;
+    j = 0;
+    while j < 64
+        decreases 64 - j
+    {
+        table.magnitudes[64 * i + j] = amount.magnitude[j];
+        j += 1;
+    }
+    true
+}

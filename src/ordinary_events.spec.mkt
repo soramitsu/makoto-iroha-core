@@ -51,6 +51,9 @@ pub fn remember(removed: &mut Removed, data: &[u8], original: payload::Span) -> 
 /// Each distinct offset owns a distinct bit. Refusal preserves all bytes.
 pub fn record_creation(bits: &mut [u8], offset: usize) -> bool
     ensures !result ==> bits == old(bits);
+/// Authenticate the supported Global event scope and return the definition's original supply.
+pub fn event_supply(definition: &[u8], used: usize, id: [u8; 16]) -> Option<quantity::Quantity>;
+
 /// Require one prior value per applied RemoveKeyValue and exhaust the journal exactly.
 /// With by_instruction, each original InstructionBox start indexes one creation bit.
 /// Rolled-back instructions contribute no events irrespective of their provisional bits.
@@ -71,5 +74,6 @@ pub fn root_with_removed(
     parent_ms: u64,
     block_ms: u64,
     removed: &Removed,
+    other_supplies: &asset_totals::Table,
     event_count: &mut u64,
 ) -> Option<[u8; 32]>;
