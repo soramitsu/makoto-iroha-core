@@ -100,3 +100,30 @@ pub fn materialize(
     root_out: &mut [u8; 32],
 ) -> Option<usize>
     ensures result == None ==> (output == old(output) && root_out == old(root_out));
+
+/// Store one actual cell or table entry for construction of a complete snapshot.
+/// Names use 193 bytes per entry and rows use 96 bytes. The V1 bound is 262,144 rows.
+pub fn source_row(
+    names: &mut [u8],
+    rows: &mut [u8],
+    index: usize,
+    field: &[u8],
+    used: usize,
+    key: Option<[u8; 32]>,
+    value: [u8; 32],
+) -> bool;
+
+/// Build an original canonical snapshot from the complete unordered census, including singleton cells.
+/// Reject duplicate positions, mixed cell/table kinds, invalid originals and insufficient workspace.
+/// order needs eight bytes per row. On refusal output and root remain unchanged.
+pub fn construct(
+    schema: [u8; 32],
+    names: &[u8],
+    rows: &[u8],
+    count: usize,
+    order: &mut [u8],
+    scratch: &mut [u8],
+    output: &mut [u8],
+    root_out: &mut [u8; 32],
+) -> Option<usize>
+    ensures result == None ==> output == old(output) && root_out == old(root_out);

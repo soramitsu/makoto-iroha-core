@@ -1,0 +1,59 @@
+fn byte() -> u8
+    uses io
+{
+    match read_byte() {
+        Some(v) => v,
+        None => { assert false; return 0; }
+    }
+}
+fn word() -> usize
+    uses io
+{
+    let mut number: usize = 0;
+    let mut i: usize = 0;
+    while i < 4 decreases 4 - i {
+        let n = byte();
+        number |= (n as usize) << (i * 8) as u32;
+        i += 1;
+    }
+    number
+}
+fn read(data: &mut [u8], n: usize)
+    uses io
+{
+    assert n <= data.len();
+    let mut i: usize = 0;
+    while i < n decreases n - i {
+        let b = byte();
+        data[i] = b;
+        i += 1;
+    }
+}
+fn case(tag:u8,names:&mut[u8],rows:&mut[u8],order:&mut[u8],stage:&mut[u8],output:&mut[u8])->bool uses io{
+    let mut schema=[0u8;32];read(&mut schema,32);
+    let count=word();let mut good=true;let mut i:usize=0;
+    while i<count decreases count-i {
+        let n=byte() as usize;let mut field=[0u8;255];read(&mut field,n);
+        let kind=byte();let mut key=[0u8;32];if kind==1 {read(&mut key,32);}
+        let mut value=[0u8;32];read(&mut value,32);
+        let added=world_snapshot::source_row(&mut names,&mut rows,i,&field,n,if kind==1{Some(key)}else{None},value);
+        good=good && added;i+=1;
+    }
+    let mut published=[0xeeu8;32];output[0]=0xab;
+    let used=if good{world_snapshot::construct(schema,&names,&rows,count,&mut order,&mut stage,&mut output,&mut published)}else{None};
+    if tag==2{return used==None && output[0]==0xab && published==[0xeeu8;32];}
+    let mut root=[0u8;32];read(&mut root,32);let size=word();
+    if used!=Some(size)||root!=published{return false;}
+    i=0;while i<size decreases size-i {let expected=byte();if output[i]!=expected{return false;}i+=1;}
+    let mut short_out=[0xabu8;7];published=[0xeeu8;32];
+    let unavailable=world_snapshot::construct(schema,&names,&rows,count,&mut order,&mut stage,&mut short_out,&mut published);
+    if unavailable!=None || short_out!=[0xabu8;7] || published!=[0xeeu8;32]{return false;}
+    true
+}
+fn main()->u8 uses io {
+    let mut i:usize=0;while i<256 decreases 256-i {
+        let tag=byte();if tag==0{print_uint(i as u64);println();return 0;}
+        let ok=case(tag,&mut scratch_bytes(3162112),&mut scratch_bytes(1572864),&mut scratch_bytes(131072),&mut scratch_bytes(4194304),&mut scratch_bytes(4194304));
+        if !ok{print_uint(i as u64);println();return 1;}i+=1;
+    }2
+}
