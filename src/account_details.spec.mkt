@@ -2,7 +2,9 @@ use payload::Span;
 pub fn initial() -> [u8; 22];
 /// Authenticate a plain AccountValue, including its complete, sorted ordinary Metadata.
 pub fn claim(claims: &mut [u8], index: usize, key: [u8; 32], data: &[u8], original: Span) -> bool;
-/// Apply an ordinary metadata insertion or replacement to the exact original, preserving other fields.
+/// Return the original bare Json for a present key, or an empty span for a missing key, from a complete ordinary AccountValue.
+pub fn prior_value(current: &[u8], original: Span, source: &[u8], key: Span) -> Option<Span>;
+/// Apply an ordinary metadata insertion, replacement or removal to the exact original, preserving other fields.
 pub fn set(
     current: &[u8],
     original: Span,

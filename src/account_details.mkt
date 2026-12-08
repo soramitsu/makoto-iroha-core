@@ -106,6 +106,36 @@ fn entry(w: &mut encoder::Writer, wire: &mut [u8], data: &[u8], ch: account_meta
     bytes(&mut w, &mut wire, &data, ch.json);
     encoder::finish_field(&mut w, &mut wire, item);
 }
+// The table original is already authenticated; distinguish a missing entry (empty span)
+// from a malformed account or request (None).
+pub fn prior_value(current: &[u8], original: Span, source: &[u8], key: Span) -> Option<Span> {
+    if !account_metadata::ordinary_name(&source, key) {
+        return None;
+    }
+    let meta = match map(&current, original) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut seq = reader(&current, meta);
+    let count = compact_record::count(&current, &mut seq);
+    let name = text(&source, key);
+    let mut i: usize = 0;
+    while i < count
+        decreases count - i
+    {
+        let item = field(&current, &mut seq);
+        let mut row = reader(&current, item);
+        let old_key = field(&current, &mut row);
+        let json = field(&current, &mut row);
+        if order(&current, text(&current, old_key), &source, name) == 0 {
+            return Some(json);
+        }
+        i += 1;
+    }
+    Some(Span { start: 0, end: 0 })
+}
 pub fn set(
     current: &[u8],
     original: Span,
@@ -113,7 +143,10 @@ pub fn set(
     change: account_metadata::Change,
     out: &mut [u8],
 ) -> Option<usize> {
-    if change.native || !account_metadata::ordinary_entry(&source, change.name, change.json) {
+    if change.native
+        || !account_metadata::ordinary_name(&source, change.name)
+        || (!change.remove
+            && !account_metadata::ordinary_entry(&source, change.name, change.json)) {
         return None;
     }
     let meta = match map(&current, original) {
@@ -140,12 +173,21 @@ pub fn set(
         matched = order(&current, text(&current, current_name), &source, key) == 0;
         i += 1;
     }
-    if !matched && n >= 256 {
+    if !matched && (change.remove || n >= 256) {
         return None;
     }
-    let final_count = if matched { n } else { n + 1 };
+    let final_count = if change.remove {
+        if n == 0 {
+            return None;
+        }
+        n - 1
+    } else if matched {
+        n
+    } else {
+        n + 1
+    };
     encoder::write_count(&mut w, &mut scratch, final_count as u64);
-    let mut inserted = false;
+    let mut inserted = change.remove;
     i = 0;
     while i < n
         decreases n - i

@@ -1,5 +1,5 @@
 /// A successful initial-executor account registration emits AccountEvent::Created before fee events.
-/// Accepted metadata updates emit MetadataInserted, including replacements.
+/// Accepted metadata updates emit MetadataInserted, including replacements. Removal needs locally retained prior values.
 /// A rejected transaction discards its complete staged account-event list.
 /// Rebuild the ordinary event commitment for one-instruction unscoped Global asset
 /// transactions. The caller authenticates the policy and both asset definition
@@ -29,5 +29,35 @@ pub fn root(
     transactions: usize,
     parent_ms: u64,
     block_ms: u64,
+    event_count: &mut u64,
+) -> Option<[u8; 32]>;
+
+/// The execution overlay appends the original, bare Json of every accepted metadata removal in order.
+/// A rejected transaction discards the entries staged by its instructions.
+#[derive(Copy)]
+pub struct Removed {
+    pub wire: [u8; 32768],
+    pub used: usize,
+}
+pub fn no_removals() -> Removed;
+pub fn remember(removed: &mut Removed, data: &[u8], original: payload::Span) -> bool
+    ensures !result ==> removed == old(removed);
+/// Require one prior value per applied RemoveKeyValue and exhaust the journal exactly.
+pub fn root_with_removed(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    selected: [u8; 16],
+    definition: &[u8],
+    definition_size: usize,
+    fee_definition: &[u8],
+    fee_size: usize,
+    policy: fee_receipt::Schedule,
+    verdicts: &[u8],
+    destination_created: &[u8],
+    transactions: usize,
+    parent_ms: u64,
+    block_ms: u64,
+    removed: &Removed,
     event_count: &mut u64,
 ) -> Option<[u8; 32]>;

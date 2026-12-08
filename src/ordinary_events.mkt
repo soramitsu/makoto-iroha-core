@@ -114,11 +114,52 @@ fn time_event(tree: &mut Frontier, parent_ms: u64, block_ms: u64) -> bool {
     ok
 }
 
+pub fn no_removals() -> Removed {
+    Removed { wire: [0u8; 32768], used: 0 }
+}
+pub fn remember(removed: &mut Removed, data: &[u8], original: Span) -> bool {
+    if original.start >= original.end
+        || original.end > data.len()
+        || removed.used > removed.wire.len() {
+        return false;
+    }
+    let n = original.end - original.start;
+    let at = removed.used;
+    let room = removed.wire.len() - at;
+    if n > 65535 || room < 2 || n > room - 2 {
+        return false;
+    }
+    removed.wire[at] = (n & 255) as u8;
+    removed.wire[at + 1] = (n >> 8) as u8;
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        removed.wire[at + 2 + i] = data[original.start + i];
+        i += 1;
+    }
+    removed.used = at + 2 + n;
+    true
+}
+fn next_removed(removed: &Removed, at: &mut usize) -> Option<Span> {
+    if removed.used > removed.wire.len() || at > removed.used || removed.used - at < 2 {
+        return None;
+    }
+    let n = removed.wire[at] as usize | (removed.wire[at + 1] as usize) << 8;
+    let start = at + 2;
+    if n == 0 || n > removed.used - start {
+        return None;
+    }
+    at = start + n;
+    Some(Span { start: start, end: at })
+}
 fn account_events(
     tree: &mut Frontier,
     proposal: &[u8],
     batch: transfer_input::Batch,
     metadata: bool,
+    removed: &Removed,
+    at: &mut usize,
 ) -> bool {
     let mut cursor = batch;
     while cursor.remaining > 0
@@ -132,6 +173,8 @@ fn account_events(
             }
         };
         let mut original = Span { start: 0, end: 0 };
+        let mut previous = Span { start: 0, end: 0 };
+        let mut removal = false;
         if metadata {
             let op = match account_metadata::decode(&proposal, wrapped) {
                 Some(v) => v,
@@ -143,6 +186,16 @@ fn account_events(
                 return false;
             }
             original = op.body;
+            removal = op.remove;
+            if removal {
+                let captured = next_removed(&removed, &mut at);
+                previous = match captured {
+                    Some(v) => v,
+                    None => {
+                        return false;
+                    }
+                };
+            }
         } else {
             let op = match account_registration::decode(&proposal, wrapped) {
                 Some(v) => v,
@@ -163,7 +216,11 @@ fn account_events(
         let payload = encoder::begin_field(&mut w, &mut wire);
         encoder::write_tag(&mut w, &mut wire, 2); // DataEvent::Account
         let category = encoder::begin_field(&mut w, &mut wire);
-        encoder::write_tag(&mut w, &mut wire, if metadata { 7u32 } else { CREATED });
+        encoder::write_tag(
+            &mut w,
+            &mut wire,
+            if removal { 8u32 } else if metadata { 7u32 } else { CREATED },
+        );
         let body = encoder::begin_field(&mut w, &mut wire);
         if !metadata {
             encoder::write_length(&mut w, &mut wire, (original.end - original.start) as u64);
@@ -174,6 +231,16 @@ fn account_events(
         {
             encoder::write_word(&mut w, &mut wire, 1, proposal[j] as u64);
             j += 1;
+        }
+        if removal {
+            encoder::write_length(&mut w, &mut wire, (previous.end - previous.start) as u64);
+            let mut i = previous.start;
+            while i < previous.end
+                decreases previous.end - i
+            {
+                encoder::write_word(&mut w, &mut wire, 1, removed.wire[i] as u64);
+                i += 1;
+            }
         }
         encoder::finish_field(&mut w, &mut wire, body);
         encoder::finish_field(&mut w, &mut wire, category);
@@ -292,6 +359,45 @@ pub fn root(
     block_ms: u64,
     event_count: &mut u64,
 ) -> Option<[u8; 32]> {
+    let removed = no_removals();
+    let commitment = root_with_removed(
+        &proposal,
+        used,
+        network,
+        selected,
+        &definition,
+        definition_size,
+        &fee_definition,
+        fee_size,
+        policy,
+        &verdicts,
+        &destination_created,
+        transactions,
+        parent_ms,
+        block_ms,
+        &removed,
+        &mut event_count,
+    );
+    commitment
+}
+pub fn root_with_removed(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    selected: [u8; 16],
+    definition: &[u8],
+    definition_size: usize,
+    fee_definition: &[u8],
+    fee_size: usize,
+    policy: fee_receipt::Schedule,
+    verdicts: &[u8],
+    destination_created: &[u8],
+    transactions: usize,
+    parent_ms: u64,
+    block_ms: u64,
+    removed: &Removed,
+    event_count: &mut u64,
+) -> Option<[u8; 32]> {
     if transactions == 0
         || transactions > verdicts.len()
         || transactions > destination_created.len()
@@ -318,6 +424,7 @@ pub fn root(
     }
     let mut tree = iroha_merkle::empty();
     let mut emitted = 0u64;
+    let mut at: usize = 0;
     let mut i: usize = 0;
     while i < transactions
         decreases transactions - i
@@ -345,7 +452,7 @@ pub fn root(
             }
         };
         if (op.registrations || op.metadata) && verdicts[i] == 1 {
-            let added = account_events(&mut tree, &proposal, batch, op.metadata);
+            let added = account_events(&mut tree, &proposal, batch, op.metadata, &removed, &mut at);
             if !added {
                 return None;
             }
@@ -402,7 +509,7 @@ pub fn root(
         emitted += 2;
         i += 1;
     }
-    if !compact_record::done(&r) {
+    if !compact_record::done(&r) || at != removed.used {
         return None;
     }
     let clock = time_event(&mut tree, parent_ms, block_ms);

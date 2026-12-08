@@ -1,24 +1,28 @@
--- @goal account_details::set#s10.postcondition.1 sha256:efa611d03624e7ade77dca9b17cd15e2fc9c8c41a696b267ece77224f6d659a0
+-- @goal account_details::set#s21.postcondition.1 sha256:855212a63c4c1611c06d24e97b642ab1b55301bd2dd11ce154b7c173ae098b35
 intros
 first | rfl | contradiction | simp_all
 
--- @goal account_details::set#s15.postcondition.1 sha256:b851d0f9d42a2cc40f04ec57312445cd7d2a6462652ca91212e05318cd306933
+-- @goal account_details::set#s26.postcondition.1 sha256:c0d7aa2c1b78f105830ca9f56d26a5231d49dd74eb1a3221525f3578f70d7d06
 intros
 first | rfl | contradiction | simp_all
 
--- @goal account_details::set#s59.postcondition.1 sha256:4e8afb988ff0fe0c3075ca3099635aaeb74ea276443861ac913a1e4ff8433ef3
+-- @goal account_details::set#s74.postcondition.1 sha256:fc779d068804a79f4417559e0413a749e3b33dddef538674bc2c00b148b4611b
 intros
 first | rfl | contradiction | simp_all
 
--- @goal account_details::set#s108.postcondition.1 sha256:8e00117b9eeabc1b6285169c89d808364ca73e6c52e5f140bc9548079813a8bd
+-- @goal account_details::set#s80.postcondition.1 sha256:c4839b46270afb8d086c3d85c48ff93b7921f9e66f1fb4a0dbc97f740a27a074
 intros
 first | rfl | contradiction | simp_all
 
--- @goal account_details::set#s122.postcondition.1 sha256:6abab8564be0a6fce93227f74655fd978b0a9600a07bafae49bcd8607fa62cab
+-- @goal account_details::set#s131.postcondition.1 sha256:c30db03c08d35663a9de14e0aedd599e0af4a43a232552ecd0cb33900781ca67
 intros
 first | rfl | contradiction | simp_all
 
--- @goal account_details::set#s136.postcondition.1 sha256:cf6a32bd8bb65382a0af4d2cf1038b10f60f4828561b0550e5c7551be328b7b3
+-- @goal account_details::set#s145.postcondition.1 sha256:7bc3847abf16781bf9f941744b52f8437c39f364ec2706178351b2048d03f5ac
+intros
+first | rfl | contradiction | simp_all
+
+-- @goal account_details::set#s159.postcondition.1 sha256:2360b5582d10cc6ef0dae24eac0b8f67f4a3fef2759ec2d9b2b6b6389e3d21a3
 intros
 rename_i returned _ refused
 have impossible := returned.symm.trans refused

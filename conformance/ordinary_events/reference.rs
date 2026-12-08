@@ -26,21 +26,20 @@ fn main() {
     let tip: u64 = env::args().nth(3).unwrap().parse().unwrap();
     if env::args().nth(4).as_deref() == Some("handlers") {
         assert!(!events.iter().any(|e| matches!(e, EventBox::Time(_))));
-        events.push(EventBox::Time(TimeEvent {
-            interval: TimeInterval::new(
-                Duration::from_millis(parent),
-                Duration::from_millis(tip - parent),
-            ),
-        }));
+        events.push(EventBox::Time(TimeEvent::new(TimeInterval::new(
+            Duration::from_millis(parent),
+            Duration::from_millis(tip - parent),
+        ))));
     }
     let mut reversed = events.clone();
     reversed.swap(0, 1);
     let omitted = &events[1..];
     let mut clamped = events.clone();
     assert!(matches!(clamped.last().unwrap(), EventBox::Time(_)));
-    *clamped.last_mut().unwrap() = EventBox::Time(TimeEvent {
-        interval: TimeInterval::new(Duration::from_millis(tip), Duration::ZERO),
-    });
+    *clamped.last_mut().unwrap() = EventBox::Time(TimeEvent::new(TimeInterval::new(
+        Duration::from_millis(tip),
+        Duration::ZERO,
+    )));
     for group in [
         events.as_slice(),
         reversed.as_slice(),

@@ -39,10 +39,9 @@ pub fn write_receipt(
 /// the verdict. The ordered source index, complete typed result and direct fee
 /// are committed, including empty trigger, batch receipt and emission lists.
 /// Also return the typed external entrypoint digest, which binds the signed
-/// payload and excludes signatures. rejected is the one-based index of the native
-/// failed registration for codes 131 (duplicate), 132 (registration metadata), 133 (unauthorized metadata)
-/// and 134 (reserved deployment state), zero otherwise.
-/// The typed rejection embeds the exact original AccountId for a repetition.
+/// payload and excludes signatures. For local outcomes 131 through 136 the one-based
+/// rejected position selects the original instruction. Repetition embeds its AccountId;
+/// a missing metadata key embeds its original Name. Other outcomes use position zero.
 /// Refusal leaves both destinations untouched.
 pub fn write_output(
     proposal: &[u8],
