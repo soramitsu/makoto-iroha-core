@@ -117,6 +117,7 @@ fn ready_parameters(schedule: &[u8], span: Span) -> bool {
 }
 
 fn write_schedule(
+    control: &epoch_pulse_world::Control,
     w: &mut Writer,
     wire: &mut [u8],
     schedule: &[u8],
@@ -145,6 +146,38 @@ fn write_schedule(
         decreases 3 - i
     {
         let item = field(&schedule, &mut r);
+        if i == 2 && epoch_pulse_world::present(&control) {
+            let tag = match payload::read_tag(&schedule, item.start, item.end, Layout::Compact) {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+            if tag.value != 1 {
+                return false;
+            }
+            let mut pending = reader(&schedule, Span { start: tag.next, end: item.end });
+            let at = field(&schedule, &mut pending);
+            let boundary = field(&schedule, &mut pending);
+            let predecessor = field(&schedule, &mut pending);
+            let params = field(&schedule, &mut pending);
+            let expected = epoch_pulse_world::context(&control);
+            if !done(&pending)
+                || word(&schedule, at, 8) != Some(height + 2)
+                || word(&schedule, boundary, 8) != Some(height + 1)
+                || !equal(
+                    &schedule,
+                    predecessor,
+                    &expected.epoch_context,
+                    Span { start: 0, end: 32 },
+                )
+                || !ready_parameters(&schedule, params) {
+                return false;
+            }
+            bytes_field(&mut w, &mut wire, &schedule, item);
+            encoder::finish_field(&mut w, &mut wire, outcome);
+            return done(&r);
+        }
         let content = match compact_record::variant(&schedule, item, 0) {
             Some(v) => v,
             None => {
@@ -161,7 +194,24 @@ fn write_schedule(
             return false;
         }
         if i == 0 {
-            if !retained_schedule::authorizes(&schedule, context, network, height) {
+            if epoch_pulse_world::present(&control) {
+                let expected = epoch_pulse_world::context(&control);
+                let active = match epoch_boundary::admitted_epoch(
+                    &schedule,
+                    context,
+                    expected.instance,
+                    network,
+                    height,
+                ) {
+                    Some(v) => v,
+                    None => {
+                        return false;
+                    }
+                };
+                if active.context != expected || !active.npos || active.last_height != height + 1 {
+                    return false;
+                }
+            } else if !retained_schedule::authorizes(&schedule, context, network, height) {
                 return false;
             }
             incumbent = context;
@@ -521,7 +571,67 @@ pub fn write(
     out: &mut [u8],
     result_hash: &mut [u8; 32],
 ) -> Option<usize> {
-    if transactions == 0
+    let none = epoch_pulse_world::absent();
+    write_control(
+        &none,
+        &proposal,
+        used,
+        network,
+        height,
+        &world_after,
+        world_size,
+        schema,
+        parent_world_root,
+        world_root,
+        &schedule_after,
+        schedule_size,
+        witness,
+        &native_lane,
+        lane_size,
+        &siblings,
+        event_root,
+        event_count,
+        input_root,
+        output_root,
+        transactions,
+        &executed_wire,
+        executed_size,
+        &mut scratch,
+        &mut out,
+        &mut result_hash,
+    )
+}
+
+pub fn write_control(
+    control: &epoch_pulse_world::Control,
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    height: u64,
+    world_after: &[u8],
+    world_size: usize,
+    schema: [u8; 32],
+    parent_world_root: [u8; 32],
+    world_root: [u8; 32],
+    schedule_after: &[u8],
+    schedule_size: usize,
+    witness: witness_smt::Roots,
+    native_lane: &[u8],
+    lane_size: usize,
+    siblings: &[u8],
+    event_root: [u8; 32],
+    event_count: u64,
+    input_root: [u8; 32],
+    output_root: [u8; 32],
+    transactions: u64,
+    executed_wire: &[u8],
+    executed_size: usize,
+    scratch: &mut [u8],
+    out: &mut [u8],
+    result_hash: &mut [u8; 32],
+) -> Option<usize> {
+    if !epoch_pulse_world::encodable(&control, height, network, parent_world_root)
+        || transactions == 0
         || event_count == 0
         || !marked(parent_world_root)
         || !marked(world_root)
@@ -573,6 +683,7 @@ pub fn write(
     tree_field(&mut w, &mut scratch, output_root, transactions);
     encoder::finish_field(&mut w, &mut scratch, execution);
     let scheduled = write_schedule(
+        &control,
         &mut w,
         &mut scratch,
         &schedule_after,
@@ -583,8 +694,7 @@ pub fn write(
     if !scheduled {
         return None;
     }
-    let none = [0u8; 1];
-    encoder::write_field(&mut w, &mut scratch, &none);
+    epoch_pulse_world::write_beacon(&control, &mut w, &mut scratch);
     let lanes = write_lanes(
         &mut w,
         &mut scratch,

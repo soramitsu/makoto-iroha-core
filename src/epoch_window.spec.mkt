@@ -47,3 +47,7 @@ pub fn certified_round(
     preimage: &[u8],
     used: usize,
 ) -> Option<Frozen>;
+
+/// A pulse is mandatory exactly one position before the incumbent NPoS boundary.
+pub fn pulse_due(npos: bool, height: u64, boundary: u64) -> bool
+    ensures result == (npos && boundary > 0 && height == boundary - 1);

@@ -27,7 +27,13 @@ fn number(data: &[u8], r: &mut Reader, width: usize) -> Option<u64> {
 
 // The authenticated retained World owns the canonical committee, PoPs and epoch.
 // A continuation copies those exact bytes and has no authority to cross the end.
-fn payload_limit(data: &[u8], context: Span, network: [u8; 32], height: u64) -> Option<u64> {
+fn payload_limit(
+    data: &[u8],
+    context: Span,
+    network: [u8; 32],
+    first_slot: u64,
+    last_slot: u64,
+) -> Option<u64> {
     let mut r = compact_record::reader(&data, context);
     let layout = compact_record::field(&data, &mut r);
     let version = number(&data, &mut r, 2);
@@ -55,7 +61,7 @@ fn payload_limit(data: &[u8], context: Span, network: [u8; 32], height: u64) -> 
     }
     match first {
         Some(f) => {
-            if f == 0 || height - 1 < f {
+            if f == 0 || first_slot < f {
                 return None;
             }
         }
@@ -65,7 +71,7 @@ fn payload_limit(data: &[u8], context: Span, network: [u8; 32], height: u64) -> 
     }
     match last {
         Some(l) => {
-            if height + 2 > l {
+            if last_slot > l {
                 return None;
             }
         }
@@ -207,7 +213,7 @@ pub fn advance(
     if !compact_record::done(&r) {
         return false;
     }
-    let max = match payload_limit(&schedule, epoch, network, height) {
+    let max = match payload_limit(&schedule, epoch, network, height - 1, height + 2) {
         Some(v) => v,
         None => {
             return false;
@@ -255,5 +261,5 @@ pub fn advance(
 pub fn authorizes(schedule: &[u8], context: payload::Span, network: [u8; 32], height: u64) -> bool {
     height >= 2
         && height <= u64::MAX - 2
-        && payload_limit(&schedule, context, network, height) != None
+        && payload_limit(&schedule, context, network, height, height + 2) != None
 }

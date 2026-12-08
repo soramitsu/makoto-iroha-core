@@ -80,10 +80,8 @@ pub fn writes(
     at: usize,
 ) -> Option<beacon_pulse::Link> {
     let h = current.context.height;
-    if !current.npos
-        || h < 2
-        || h == u64::MAX
-        || h + 1 != current.last_height
+    if h < 2
+        || !epoch_window::pulse_due(current.npos, h, current.last_height)
         || before.len() / 96 < 2
         || after.len() / 96 < 2
         || at > before.len() / 96 - 2
@@ -217,4 +215,181 @@ pub fn writes(
         i += 1;
     }
     Some(link)
+}
+
+pub fn absent() -> Control {
+    let zero = [0u8; 32];
+    let context = sumeragi::Context { instance: zero, epoch: 0, epoch_context: zero, height: 0 };
+    Control {
+        context: context,
+        network: zero,
+        root: zero,
+        bare: [0u8; 1024],
+        used: 0,
+        before: [0u8; 192],
+        after: [0u8; 192],
+    }
+}
+pub fn present(control: &Control) -> bool {
+    control.used > 0
+}
+
+pub fn admit(
+    world: &[u8],
+    world_len: usize,
+    root: [u8; 32],
+    network: [u8; 32],
+    context: sumeragi::Context,
+    schedule: &[u8],
+    schedule_size: usize,
+    parent: &beacon_pulse::Parent,
+    active: [u8; 32],
+    retained: &[u8],
+    retained_len: usize,
+    previous: &[u8],
+    previous_len: usize,
+    message: &[u8],
+    span: payload::Span,
+) -> Option<Control> {
+    if span.start > span.end
+        || span.end > message.len()
+        || span.end - span.start > 1024
+        || span.end - span.start <= 40
+        || schedule_size > schedule.len() {
+        return None;
+    }
+    let mut r = compact_record::reader(&schedule, payload::Span { start: 0, end: schedule_size });
+    let list = compact_record::field(&schedule, &mut r);
+    if !compact_record::done(&r) {
+        return None;
+    }
+    let mut l = compact_record::reader(&schedule, list);
+    let n = compact_record::count(&schedule, &mut l);
+    let earlier = compact_record::field(&schedule, &mut l);
+    let current = compact_record::field(&schedule, &mut l);
+    let future = compact_record::field(&schedule, &mut l);
+    if n != 3 || !compact_record::done(&l) {
+        return None;
+    }
+    let entry = match compact_record::variant(&schedule, current, 0) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut data = compact_record::reader(&schedule, entry);
+    let at = compact_record::field(&schedule, &mut data);
+    let epoch = compact_record::field(&schedule, &mut data);
+    let params = compact_record::field(&schedule, &mut data);
+    if !compact_record::done(&data)
+        || compact_record::word(&schedule, at, 8) != Some(context.height) {
+        return None;
+    }
+    let authority = match epoch_boundary::admitted_epoch(
+        &schedule,
+        epoch,
+        context.instance,
+        network,
+        context.height,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if authority.context != context {
+        return None;
+    }
+    let mut checked_control = absent();
+    checked_control.context = context;
+    checked_control.network = network;
+    checked_control.root = root;
+    checked_control.used = span.end - span.start;
+    let mut i: usize = 0;
+    while i < checked_control.used
+        decreases checked_control.used - i
+    {
+        checked_control.bare[i] = message[span.start + i];
+        i += 1;
+    }
+    let mut before = [0u8; 192];
+    let mut after = [0u8; 192];
+    let checked = writes(
+        &world,
+        world_len,
+        root,
+        network,
+        &authority,
+        &parent,
+        active,
+        &retained,
+        retained_len,
+        &previous,
+        previous_len,
+        &checked_control.bare,
+        checked_control.used,
+        &mut before,
+        &mut after,
+        0,
+    );
+    checked_control.before = before;
+    checked_control.after = after;
+    match checked {
+        Some(v) => Some(checked_control),
+        None => None,
+    }
+}
+pub fn claims(
+    control: &Control,
+    context: sumeragi::Context,
+    network: [u8; 32],
+    root: [u8; 32],
+    before: &mut [u8],
+    after: &mut [u8],
+    at: usize,
+) -> bool {
+    if !present(&control)
+        || control.context != context
+        || control.network != network
+        || control.root != root
+        || before.len() / 96 < 2
+        || after.len() / 96 < 2
+        || at > before.len() / 96 - 2
+        || at > after.len() / 96 - 2 {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < 192
+        decreases 192 - i
+    {
+        before[at * 96 + i] = control.before[i];
+        after[at * 96 + i] = control.after[i];
+        i += 1;
+    }
+    true
+}
+pub fn encodable(control: &Control, height: u64, network: [u8; 32], root: [u8; 32]) -> bool {
+    !present(&control)
+        || (control.context.height == height && control.network == network && control.root == root)
+}
+pub fn context(control: &Control) -> sumeragi::Context {
+    control.context
+}
+pub fn write_beacon(control: &Control, w: &mut encoder::Writer, out: &mut [u8]) {
+    if !present(&control) {
+        let none = [0u8; 1];
+        encoder::write_field(&mut w, &mut out, &none);
+        return;
+    }
+    let frame = encoder::begin_field(&mut w, &mut out);
+    encoder::write_word(&mut w, &mut out, 1, 1);
+    encoder::write_length(&mut w, &mut out, (control.used - 40) as u64);
+    let mut i: usize = 40;
+    while i < control.used
+        decreases control.used - i
+    {
+        encoder::write_word(&mut w, &mut out, 1, control.bare[i] as u64);
+        i += 1;
+    }
+    encoder::finish_field(&mut w, &mut out, frame);
 }

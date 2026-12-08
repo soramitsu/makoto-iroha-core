@@ -1268,6 +1268,34 @@ pub fn size_after(total: usize, member: bool, revoke: bool) -> Option<usize> {
     Some(total + 1)
 }
 
+pub fn has_permission(current: &[u8], original: Span, data: &[u8], token: Span) -> Option<bool> {
+    let mut set = reader(&current, original);
+    let n = count(&current, &mut set);
+    if !set.ok || n > 511 {
+        return None;
+    }
+    let mut present = false;
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        let entry = field(&current, &mut set);
+        if !set.ok {
+            return None;
+        }
+        match order(&data, token, false, &current, entry) {
+            Some(v) => {
+                present = present || v == 1;
+            }
+            None => {
+                return None;
+            }
+        }
+        i += 1;
+    }
+    if done(&set) { Some(present) } else { None }
+}
+
 pub fn update_permissions(
     current: &[u8],
     original: Span,

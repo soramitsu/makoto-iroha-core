@@ -371,6 +371,7 @@ fn retained(
     };
     Some(Initial {
         context: e.context,
+        pulse_required: epoch_window::pulse_due(e.npos, height, e.last_height),
         admitted: e.admitted,
         keys: e.keys,
         key_bytes: e.key_bytes,

@@ -28,7 +28,7 @@ def main():
         (root / "src").mkdir()
         (root / "src/main.mkt").write_bytes((HERE / "driver.mkt").read_bytes())
         manifest = '[package]\nname="grants"\nversion="0.1.0"\nedition="2027"\n[toolchain]\nmakoto="0.1.0"\n[capabilities]\nio=true\n[dependencies]\n'
-        for lib in ("iroha_core", "iroha_executor_data_model", "norito"):
+        for lib in ("iroha_core", "iroha_executor_data_model", "iroha_data_model", "norito"):
             manifest += f'{lib}={{path={json.dumps(os.path.relpath(libraries / lib, root))}}}\n'
         (root / "Kamotsu.toml").write_text(manifest)
         subprocess.run([args.kamotsu.resolve(),"--package",root,"build"],check=True)

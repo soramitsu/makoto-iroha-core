@@ -290,3 +290,7 @@ pub fn certified_round(
     };
     Some(Frozen { authority: next, round: round, proxy_tail: roles.proxy_tail })
 }
+
+pub fn pulse_due(npos: bool, height: u64, boundary: u64) -> bool {
+    npos && height < u64::MAX && height + 1 == boundary
+}

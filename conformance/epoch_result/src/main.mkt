@@ -1,0 +1,178 @@
+fn byte() -> u8
+    uses io
+{
+    match read_byte() {
+        Some(n) => n,
+        None => {
+            assert false;
+            return 0;
+        }
+    }
+}
+
+fn word() -> u64
+    uses io
+{
+    let mut value = 0u64;
+    let mut i: usize = 0;
+    while i < 8
+        decreases 8 - i
+    {
+        let x = byte();
+        value |= (x as u64) << ((i * 8) as u32);
+        i += 1;
+    }
+    value
+}
+
+fn read(data: &mut [u8], n: usize)
+    uses io
+{
+    assert n <= data.len();
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        data[i] = byte();
+        i += 1;
+    }
+}
+
+fn digest() -> [u8; 32]
+    uses io
+{
+    let mut out = [0u8; 32];
+    read(&mut out, 32);
+    out
+}
+
+fn sized(dst: &mut [u8]) -> usize
+    uses io
+{
+    let n = word() as usize;
+    read(&mut dst, n);
+    n
+}
+
+fn run(world: &mut [u8], out: &mut [u8], scratch: &mut [u8]) -> u8
+    uses io
+{
+    let h = word();
+    let network = digest();
+    let root = digest();
+    let closing = digest();
+    let mut ctl = epoch_pulse_world::absent();
+    let mode = byte();
+    if mode != 0 {
+        let context = sumeragi::Context {
+            instance: digest(),
+            epoch: word(),
+            epoch_context: digest(),
+            height: h,
+        };
+        let parent = beacon_pulse::Parent {
+            core: digest(),
+            result_hash: digest(),
+            iroha: digest(),
+        };
+        let active = digest();
+        let mut schedule = [0u8; 32768];
+        let mut retained = [0u8; 65535];
+        let mut latest = [0u8; 84];
+        let mut pulse = [0u8; 1024];
+        let w = sized(&mut world);
+        let s = sized(&mut schedule);
+        let d = sized(&mut retained);
+        let l = sized(&mut latest);
+        let n = sized(&mut pulse);
+        ctl = match epoch_pulse_world::admit(
+            &world,
+            w,
+            root,
+            network,
+            context,
+            &schedule,
+            s,
+            &parent,
+            active,
+            &retained,
+            d,
+            &latest,
+            l,
+            &pulse,
+            payload::Span { start: 0, end: n },
+        ) {
+            Some(v) => v,
+            None => {
+                return 1;
+            }
+        };
+    }
+    let mut proposal = [0u8; 8192];
+    let ps = sized(&mut proposal);
+    let mut executed = [0u8; 8192];
+    let xs = sized(&mut executed);
+    let ws = sized(&mut world);
+    let mut schedule = [0u8; 32768];
+    let ss = sized(&mut schedule);
+    let witness = witness_smt::Roots { parent: digest(), post: digest(), writes: digest() };
+    let mut lane = [0u8; 1024];
+    let ls = sized(&mut lane);
+    let mut siblings = [0u8; 8192];
+    read(&mut siblings, 8192);
+    let events = digest();
+    let count = word();
+    let inputs = digest();
+    let outputs = digest();
+    let tx = word();
+    let mut original = [0u8; 65535];
+    let length = sized(&mut original);
+    let expected = digest();
+    let mut got = [0u8; 32];
+    let wrote = ordinary_result_commitment::write_control(
+        &ctl,
+        &proposal,
+        ps,
+        network,
+        h,
+        &world,
+        ws,
+        asset_rows::baseline_schema(),
+        root,
+        closing,
+        &schedule,
+        ss,
+        witness,
+        &lane,
+        ls,
+        &siblings,
+        events,
+        count,
+        inputs,
+        outputs,
+        tx,
+        &executed,
+        xs,
+        &mut scratch,
+        &mut out,
+        &mut got,
+    );
+    if wrote != Some(length) || expected != got {
+        return 2;
+    }
+    let mut i: usize = 0;
+    while i < length
+        decreases length - i
+    {
+        if out[i] != original[i] {
+            return 3;
+        }
+        i += 1;
+    }
+    0
+}
+fn main() -> u8
+    uses io
+{
+    run(&mut scratch_bytes(131072), &mut scratch_bytes(65536), &mut scratch_bytes(65536))
+}

@@ -38,3 +38,34 @@ pub fn write(
     out: &mut [u8],
     result_hash: &mut [u8; 32],
 ) -> Option<usize>;
+
+/// Derive the same execution commitment with an independently admitted pre-boundary pulse.
+/// Its exact original binds the pending B+1 slot and the canonical beacon field.
+pub fn write_control(
+    control: &epoch_pulse_world::Control,
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    height: u64,
+    world_after: &[u8],
+    world_size: usize,
+    schema: [u8; 32],
+    parent_world_root: [u8; 32],
+    world_root: [u8; 32],
+    schedule_after: &[u8],
+    schedule_size: usize,
+    witness: witness_smt::Roots,
+    native_lane: &[u8],
+    lane_size: usize,
+    siblings: &[u8],
+    event_root: [u8; 32],
+    event_count: u64,
+    input_root: [u8; 32],
+    output_root: [u8; 32],
+    transactions: u64,
+    executed_wire: &[u8],
+    executed_size: usize,
+    scratch: &mut [u8],
+    out: &mut [u8],
+    result_hash: &mut [u8; 32],
+) -> Option<usize>;

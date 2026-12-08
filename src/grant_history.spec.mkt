@@ -62,6 +62,9 @@ pub struct Mutation {
     pub status: Status,
     pub size: usize,
 }
+/// Test exact permission membership in a complete authenticated set using native token ordering.
+pub fn has_permission(current: &[u8], original: Span, data: &[u8], token: Span) -> Option<bool>;
+
 /// Apply an ordinary grant or revocation to the authenticated entire predecessor set.
 /// Duplicate and missing memberships preserve the existing bytes. An applied eight-byte original encodes
 /// the empty set and requires deletion of the corresponding World row.

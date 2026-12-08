@@ -81,11 +81,13 @@ pub struct Facts {
 }
 
 /// Append the locally committed business transfer, then append its fee burn separately.
+/// Bind the signer into both authority digests and the physical source holder into the debit.
 pub fn transfer(
     journal: &mut Journal,
     asset: [u8; 16],
     incarnation: [u8; 32],
-    payer: [u8; 32],
+    signer: [u8; 32],
+    source: [u8; 32],
     destination: [u8; 32],
     amount: quantity::Quantity,
     facts: Facts,

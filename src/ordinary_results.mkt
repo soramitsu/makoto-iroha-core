@@ -98,7 +98,7 @@ fn outcome(
             return false;
         }
     } else {
-        if verdict < 131 || verdict > 141 || rejected == 0 || rejected as usize > batch.count {
+        if verdict < 131 || verdict > 142 || rejected == 0 || rejected as usize > batch.count {
             return false;
         }
         let mut cursor = batch;
@@ -123,7 +123,7 @@ fn outcome(
                 if earlier.reserved {
                     return false;
                 }
-            } else if verdict >= 139 {
+            } else if verdict >= 139 && verdict <= 141 {
                 let op = match grant_history::direct_instruction(&proposal, wrapped) {
                     Some(v) => v,
                     None => {
@@ -134,14 +134,16 @@ fn outcome(
                     return false;
                 }
                 id = op.token;
-            } else if verdict == 137 || verdict == 138 {
+            } else if verdict == 137 || verdict == 138 || verdict == 142 {
                 let leg = match asset_amount_isi::decode(&proposal, wrapped) {
                     Some(v) => v,
                     None => {
                         return false;
                     }
                 };
-                if (verdict == 137 && leg.kind != Kind::Mint)
+                if (verdict == 142
+                    && (leg.kind != Kind::Transfer || leg.asset.holder == batch.authority))
+                    || (verdict == 137 && leg.kind != Kind::Mint)
                     || (verdict == 138
                         && (leg.kind != Kind::Burn || leg.asset.holder == batch.authority)) {
                     return false;
@@ -184,14 +186,48 @@ fn outcome(
         || verdict == 135
         || verdict == 137
         || verdict == 138
-        || verdict == 141 {
+        || verdict == 141
+        || verdict == 142 {
         encoder::write_tag(&mut w, &mut wire, 0); // NotPermitted
         let detail = encoder::begin_field(&mut w, &mut wire);
         if verdict == 132 {
             let message = b"account registration cannot seed reserved native metadata";
             encoder::write_string(&mut w, &mut wire, &message);
         } else if verdict == 141 {
-            let message = b"authority cannot grant or revoke permission `CanModifyAccountMetadata`";
+            let mut token = compact_record::reader(&proposal, id);
+            let raw = compact_record::field(&proposal, &mut token);
+            let name = match payload::read_string(&proposal, raw.start, raw.end, Layout::Compact) {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+            if !token.ok || name.end != raw.end {
+                return false;
+            }
+            let prefix = b"authority cannot grant or revoke permission `";
+            encoder::write_length(
+                &mut w,
+                &mut wire,
+                (prefix.len() + name.end - name.start + 1) as u64,
+            );
+            let mut j: usize = 0;
+            while j < prefix.len()
+                decreases prefix.len() - j
+            {
+                encoder::write_word(&mut w, &mut wire, 1, prefix[j] as u64);
+                j += 1;
+            }
+            let mut i = name.start;
+            while i < name.end
+                decreases name.end - i
+            {
+                encoder::write_word(&mut w, &mut wire, 1, proposal[i] as u64);
+                i += 1;
+            }
+            encoder::write_word(&mut w, &mut wire, 1, 96);
+        } else if verdict == 142 {
+            let message = b"Can't transfer asset: source asset owner must sign the transaction";
             encoder::write_string(&mut w, &mut wire, &message);
         } else if verdict == 137 {
             let message = b"Can't mint an asset without owning its definition or an exact mint permission";
@@ -369,7 +405,7 @@ pub fn add_gas(total: u64, cost: u64) -> Option<u64> {
 
 fn permits_decision(kind: OperationKind, code: u8) -> bool {
     match kind {
-        OperationKind::Transfer => code == 0 || code == 130,
+        OperationKind::Transfer => code == 0 || code == 130 || code == 142,
         OperationKind::Mint => code == 137 || code == 130,
         OperationKind::Burn => code == 138 || code == 130,
         OperationKind::Register => code == 131 || code == 132,
