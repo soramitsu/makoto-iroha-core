@@ -47,35 +47,29 @@ fn increasing(a: &[u8; 32], b: &[u8; 32]) -> bool {
     false
 }
 
-// Rows are created by ordinary_results::write_output. Read back their fee source
-// so transcript membership can be checked without verifying a signature twice.
-fn fee_source(data: &[u8], row: Span) -> Option<[u8; 32]> {
-    let network = match compact_record::variant(&data, row, 0) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
-    let mut n = reader(&data, network);
-    let index = field(&data, &mut n);
-    let result_row = field(&data, &mut n);
-    let mut tx = reader(&data, result_row);
-    let outcome = field(&data, &mut tx);
-    let legs = field(&data, &mut tx);
-    let option = field(&data, &mut tx);
-    let receipt = match payload::read_option(&data, option.start, option.end, Layout::Compact) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
-    if !n.ok || !tx.ok || receipt.tag != 1 || receipt.end != option.end {
-        return None;
+// Accepted ordinary transactions commit their business fragment. A refusal only
+// commits a fragment if its independent root-fee settlement actually ran.
+fn committed_fragment(row: &[u8], size: usize, verdict: u8) -> bool {
+    if verdict == 1 {
+        return true;
     }
-    let mut r = reader(&data, Span { start: receipt.start, end: receipt.end });
-    let version = field(&data, &mut r);
-    let source = field(&data, &mut r);
-    digest(&data, source)
+    let network = match compact_record::variant(&row, Span { start: 0, end: size }, 0) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut n = reader(&row, network);
+    let index = field(&row, &mut n);
+    let transaction = field(&row, &mut n);
+    let mut tx = reader(&row, transaction);
+    let outcome = field(&row, &mut tx);
+    let legs = field(&row, &mut tx);
+    let optional = field(&row, &mut tx);
+    match payload::read_option(&row, optional.start, optional.end, Layout::Compact) {
+        Some(v) => n.ok && tx.ok && v.tag == 1 && v.end == optional.end,
+        None => false,
+    }
 }
 
 // These fields have different Norito representations: raw 32-byte roots,
@@ -239,7 +233,7 @@ fn valid_map(
     if !r.ok
         || n != applied
         || flags > scratch.len()
-        || total > (scratch.len() - flags) / 4
+        || total > (scratch.len() - flags) / 36
         || index > flags
         || n > (flags - index) / 37 {
         return false;
@@ -290,7 +284,7 @@ fn valid_map(
         decreases total - i
     {
         let row = field(&scratch, &mut output);
-        let start = flags + 4 * i;
+        let start = flags + 36 * i;
         let expected = match compact_record::word(
             &scratch,
             Span { start: start, end: start + 4 },
@@ -302,7 +296,7 @@ fn valid_map(
             }
         };
         if expected != 0 {
-            let key = match fee_source(&scratch, row) {
+            let key = match digest(&scratch, Span { start: start + 4, end: start + 36 }) {
                 Some(v) => v,
                 None => {
                     return false;
@@ -401,10 +395,11 @@ fn result_fields(
     let mut w = encoder::start(Layout::Compact, 8);
     let group = encoder::begin_field(&mut w, &mut scratch);
     encoder::write_count(&mut w, &mut scratch, n as u64);
-    if n > scratch.len() / 4 {
+    if n > scratch.len() / 36 {
         return None;
     }
-    let flags = scratch.len() - n * 4;
+    let flags = scratch.len() - n * 36;
+    let mut fragments = 0u64;
     let mut applied: usize = 0;
     let mut i: usize = 0;
     let mut bare = [0u8; 1024];
@@ -433,15 +428,22 @@ fn result_fields(
                 return None;
             }
         };
+        if committed_fragment(&bare, size, verdicts[i]) {
+            fragments += 1;
+        }
         let added = iroha_merkle::append(&mut inputs, &source);
         if !added {
             return None;
         }
         range_field(&mut w, &mut scratch, &bare, Span { start: 0, end: size });
-        let stored = payload::write_word(&mut scratch, flags + 4 * i, 4, transferred as u64);
-        if stored != Some(flags + 4 * i + 4) {
+        // Transcript keys bind the original signed external intent even when a
+        // zero computed fee leaves the transaction result without a receipt.
+        let info = flags + 36 * i;
+        let stored = payload::write_word(&mut scratch, info, 4, transferred as u64);
+        if stored != Some(info + 4) {
             return None;
         }
+        copy(&mut scratch, info + 4, &source, 0, 32);
         if transferred != 0 {
             applied += 1;
         }
@@ -467,7 +469,7 @@ fn result_fields(
         return None;
     }
     encoder::write_length(&mut w, &mut scratch, 8);
-    encoder::write_word(&mut w, &mut scratch, 8, n as u64);
+    encoder::write_word(&mut w, &mut scratch, 8, fragments);
     range_field(&mut w, &mut scratch, &transcripts, Span { start: 0, end: transcript_size });
     let empty = [0u8; 8];
     encoder::write_field(&mut w, &mut scratch, &empty); // AXT envelopes

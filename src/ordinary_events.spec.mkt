@@ -49,6 +49,7 @@ pub fn remember(removed: &mut Removed, data: &[u8], original: payload::Span) -> 
 /// Each distinct offset owns a distinct bit. Refusal preserves all bytes.
 pub fn record_creation(bits: &mut [u8], offset: usize) -> bool
     ensures !result ==> bits == old(bits);
+/// A zero computed fee emits no fee burn or supply event.
 /// Require one prior value per applied RemoveKeyValue and exhaust the journal exactly.
 /// With by_instruction, each original InstructionBox start indexes one creation bit.
 /// Rolled-back instructions contribute no events irrespective of their provisional bits.
