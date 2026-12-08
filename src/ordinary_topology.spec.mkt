@@ -3,7 +3,7 @@ use sumeragi::Context;
 use qc_wire::AdmittedRoster;
 use da_manifest::DaLayout;
 
-/// Initial Global voting round, derived from the authenticated genesis World. Every
+/// Initial view of a Global height, derived from its authenticated parent World. Every
 /// seat index names the same PoP-admitted canonical roster used for signing.
 #[derive(Copy)]
 pub struct Initial {
@@ -16,6 +16,8 @@ pub struct Initial {
     pub permutation: [u8; 31],
     pub leader: usize,
     pub set_a: u32,
+    pub stage: u8,
+    pub eligible_mask: u32,
     pub max_block_bytes: usize,
     pub block_time_ms: u64,
     pub drift_ms: u64,
@@ -41,3 +43,37 @@ pub fn initial(
 ) -> Option<Initial>;
 
 pub fn eligible(initial: &Initial, seat: usize) -> bool;
+
+/// Start the opening view of height three after the local height-two commit. The
+/// parent hash and R come from the trusted local tip. The supplied local QC must
+/// verify under its H2 authority. R must authenticate this exact post-World and
+/// unchanged epoch. A different boundary, beacon, or active SCCP configuration refuses.
+/// At H3 the demotion window remains empty. A signer outside the H2 QC view's
+/// Set A starts H3 in stage one, where every admitted voter is eligible.
+pub fn after_first(
+    parent: &Initial,
+    parent_block: [u8; 32],
+    parent_result: [u8; 32],
+    stored_qc: &qc_wire::Certificate,
+    preimage: &[u8],
+    preimage_len: usize,
+    network: [u8; 32],
+    schema: [u8; 32],
+    snapshot: &[u8],
+    snapshot_len: usize,
+    schedule: &[u8],
+    schedule_len: usize,
+    parameters: &[u8],
+    params_len: usize,
+) -> Option<Initial>;
+
+/// Authenticate the actual attachments of the fresh H3 proposal. A justify TC is
+/// forbidden and a parent CommitQC is required. Its quorum or view can differ from
+/// the local QC that determined the voting stage. The output is the exact signed ad.
+pub fn parent_attachment(
+    parent: &Initial,
+    parent_block: [u8; 32],
+    parent_result: [u8; 32],
+    has_justify: bool,
+    attached: Option<qc_wire::Certificate>,
+) -> Option<[u8; 32]>;

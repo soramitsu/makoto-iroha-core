@@ -1,0 +1,226 @@
+fn byte() -> u8
+    uses io
+{
+    match read_byte() {
+        Some(v) => v,
+        None => {
+            assert false;
+            return 0;
+        }
+    }
+}
+fn word(width: usize) -> u64
+    uses io
+{
+    let mut value = 0u64;
+    let mut i: usize = 0;
+    while i < width
+        decreases width - i
+    {
+        let b = byte();
+        value |= (b as u64) << (8 * i) as u32;
+        i += 1;
+    }
+    value
+}
+fn read(data: &mut [u8], size: usize)
+    uses io
+{
+    assert size <= data.len();
+    let mut i: usize = 0;
+    while i < size
+        decreases size - i
+    {
+        let b = byte();
+        data[i] = b;
+        i += 1;
+    }
+}
+fn region(data: &mut [u8]) -> usize
+    uses io
+{
+    let n = word(4) as usize;
+    read(&mut data, n);
+    n
+}
+fn hash() -> [u8; 32]
+    uses io
+{
+    let mut h = [0u8; 32];
+    read(&mut h, 32);
+    h
+}
+fn qc() -> Option<qc_wire::Certificate>
+    uses io
+{
+    let mut data = [0u8; 8192];
+    let used = region(&mut data);
+    if used == 0 {
+        return None;
+    }
+    qc_wire::decode_frame(&data, used)
+}
+fn run(
+    first_world: &mut [u8],
+    first_schedule: &mut [u8],
+    first_params: &mut [u8],
+    world: &mut [u8],
+    schedule: &mut [u8],
+    params: &mut [u8],
+    preimage: &mut [u8],
+) -> u8
+    uses io
+{
+    let instance = hash();
+    let network = hash();
+    let schema = hash();
+    let root = hash();
+    let block = hash();
+    let result_hash = hash();
+    let w = region(&mut first_world);
+    let s = region(&mut first_schedule);
+    let p = region(&mut first_params);
+    let n = region(&mut world);
+    let c = region(&mut schedule);
+    let v = region(&mut params);
+    let r = region(&mut preimage);
+    let prior = match ordinary_topology::initial(
+        instance,
+        network,
+        1,
+        network,
+        schema,
+        root,
+        &first_world,
+        w,
+        &first_schedule,
+        s,
+        &first_params,
+        p,
+    ) {
+        Some(cut) => cut,
+        None => {
+            return 2;
+        }
+    };
+    let mut i: usize = 0;
+    while i < 255
+        decreases 255 - i
+    {
+        let flag = byte();
+        if flag == 0 {
+            print_uint(i as u64);
+            println();
+            return 0;
+        }
+        let mode = byte();
+        let justify = byte() == 1;
+        let want_cut = byte() == 1;
+        let want_att = byte() == 1;
+        let local = match qc() {
+            Some(v) => v,
+            None => {
+                return 3;
+            }
+        };
+        let attached = qc();
+        let mut h = block;
+        let mut rh = result_hash;
+        let mut net = network;
+        if mode == 1 {
+            h[0] ^= 2;
+        }
+        if mode == 2 {
+            rh[0] ^= 2;
+        }
+        if mode == 3 {
+            net[0] ^= 2;
+        }
+        let mut rl = if mode == 4 { r - 1 } else { r };
+        if mode >= 8 {
+            rh = hash();
+            rl = region(&mut preimage);
+        }
+        let sl = if mode == 5 { c - 1 } else { c };
+        let wl = if mode == 6 { n - 1 } else { n };
+        let pl = if mode == 7 { v - 1 } else { v };
+        let next = ordinary_topology::after_first(
+            &prior,
+            h,
+            rh,
+            &local,
+            &preimage,
+            rl,
+            net,
+            schema,
+            &world,
+            wl,
+            &schedule,
+            sl,
+            &params,
+            pl,
+        );
+        let ad = ordinary_topology::parent_attachment(&prior, h, rh, justify, attached);
+        let mut ok = (next != None) == want_cut && (ad != None) == want_att;
+        if want_cut {
+            let leader = byte() as usize;
+            let stage = byte();
+            match next {
+                Some(a) => {
+                    ok = ok
+                        && a.leader == leader
+                        && a.stage == stage
+                        && a.context.height == 3
+                        && a.context.epoch_context == prior.context.epoch_context
+                        && qc_wire::roster_matches(
+                            &a.admitted,
+                            a.context,
+                            &prior.keys,
+                            prior.key_bytes,
+                        );
+                    let mut j: usize = 0;
+                    while j < prior.seats
+                        decreases prior.seats - j
+                    {
+                        let set = byte() == 1;
+                        let vote = byte() == 1;
+                        ok = ok
+                            && ((a.set_a & (1u32 << (j as u32))) != 0) == set
+                            && ordinary_topology::eligible(&a, j) == vote;
+                        j += 1;
+                    }
+                },
+                None => {
+                    print_uint(i as u64);
+                    println();
+                    return 4;
+                }
+            }
+        }
+        if want_att {
+            let expected = hash();
+            ok = ok && ad == Some(expected);
+        }
+        if !ok {
+            print_uint(i as u64);
+            println();
+            return 1;
+        }
+        i += 1;
+    }
+    5
+}
+fn main() -> u8
+    uses io
+{
+    let code = run(
+        &mut scratch_bytes(4194304),
+        &mut scratch_bytes(32768),
+        &mut scratch_bytes(262144),
+        &mut scratch_bytes(4194304),
+        &mut scratch_bytes(32768),
+        &mut scratch_bytes(262144),
+        &mut scratch_bytes(65536),
+    );
+    code
+}

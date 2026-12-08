@@ -3,7 +3,7 @@ use compact_record::field;
 use compact_record::done;
 use compact_record::word;
 
-fn exact(data: &[u8], a: Span, b: Span) -> bool {
+fn equal(data: &[u8], a: Span, other: &[u8], b: Span) -> bool {
     let n = a.end - a.start;
     if n != b.end - b.start {
         return false;
@@ -12,7 +12,7 @@ fn exact(data: &[u8], a: Span, b: Span) -> bool {
     while i < n
         decreases n - i
     {
-        if data[a.start + i] != data[b.start + i] {
+        if data[a.start + i] != other[b.start + i] {
             return false;
         }
         i += 1;
@@ -23,6 +23,7 @@ fn exact(data: &[u8], a: Span, b: Span) -> bool {
 #[derive(Copy)]
 struct Slot {
     epoch: Span,
+    parameters: Span,
     cadence: u64,
     maximum: u64,
     window_maximum: u64,
@@ -74,10 +75,25 @@ fn ready(data: &[u8], entry: Span, height: u64) -> Option<Slot> {
     if !done(&p) {
         return None;
     }
-    Some(Slot { epoch: epoch, cadence: cadence, maximum: max_payload, window_maximum: max_payload })
+    Some(Slot {
+        epoch: epoch,
+        parameters: params,
+        cadence: cadence,
+        maximum: max_payload,
+        window_maximum: max_payload,
+    })
 }
 
-fn initial_slot(schedule: &[u8], size: usize) -> Option<Slot> {
+fn retained_slot(
+    schedule: &[u8],
+    size: usize,
+    height: u64,
+    prior: &[u8],
+    cut: Option<certified_outputs::OrdinaryWorld>,
+) -> Option<Slot> {
+    if height != 2 && height != 3 {
+        return None;
+    }
     let mut r = reader(&schedule, Span { start: 0, end: size });
     let seq = field(&schedule, &mut r);
     if !done(&r) {
@@ -90,21 +106,38 @@ fn initial_slot(schedule: &[u8], size: usize) -> Option<Slot> {
     }
     let mut i: usize = 0;
     let mut epoch = Span { start: 0, end: 0 };
-    let mut second = Slot { epoch: epoch, cadence: 0, maximum: 0, window_maximum: 0 };
+    let mut second = Slot {
+        epoch: epoch,
+        parameters: epoch,
+        cadence: 0,
+        maximum: 0,
+        window_maximum: 0,
+    };
     let mut largest = 0u64;
     while i < 3
         decreases 3 - i
     {
         let f = field(&schedule, &mut rs);
-        let slot = match ready(&schedule, f, 1 + (i as u64)) {
+        let slot = match ready(&schedule, f, height - 1 + (i as u64)) {
             Some(v) => v,
             None => {
                 return None;
             }
         };
+        match cut {
+            Some(v) => {
+                if (i == 0 && !equal(&schedule, slot.epoch, &prior, v.epoch))
+                    || (i == 1 && !equal(&schedule, slot.parameters, &prior, v.next_parameters))
+                    || (i == 2
+                        && !equal(&schedule, slot.parameters, &prior, v.following_parameters)) {
+                    return None;
+                }
+            },
+            None => {}
+        }
         if i == 0 {
             epoch = slot.epoch;
-        } else if !exact(&schedule, epoch, slot.epoch) {
+        } else if !equal(&schedule, epoch, &schedule, slot.epoch) {
             return None;
         }
         if slot.maximum > largest {
@@ -154,6 +187,39 @@ pub fn initial(
         || instance == [0u8; 32] {
         return None;
     }
+    let empty = [0u8; 0];
+    retained(
+        instance,
+        network,
+        2,
+        schema,
+        parent_world_root,
+        &snapshot,
+        snapshot_len,
+        &schedule,
+        schedule_len,
+        &parameters,
+        params_len,
+        &empty,
+        None,
+    )
+}
+
+fn retained(
+    instance: [u8; 32],
+    network: [u8; 32],
+    height: u64,
+    schema: [u8; 32],
+    parent_world_root: [u8; 32],
+    snapshot: &[u8],
+    snapshot_len: usize,
+    schedule: &[u8],
+    schedule_len: usize,
+    parameters: &[u8],
+    params_len: usize,
+    prior: &[u8],
+    cut: Option<certified_outputs::OrdinaryWorld>,
+) -> Option<Initial> {
     let cv = match world_snapshot::value_hash(&schedule, 0, schedule_len) {
         Some(v) => v,
         None => {
@@ -176,7 +242,7 @@ pub fn initial(
         || !world_snapshot::verify(&snapshot, snapshot_len, schema, parent_world_root, &claims, 2) {
         return None;
     }
-    let slot = match initial_slot(&schedule, schedule_len) {
+    let slot = match retained_slot(&schedule, schedule_len, height, &prior, cut) {
         Some(v) => v,
         None => {
             return None;
@@ -194,7 +260,7 @@ pub fn initial(
             return None;
         }
     };
-    if slot.window_maximum > (e.layout.max_payload as u64) {
+    if e.last_height < height + 1 || slot.window_maximum > (e.layout.max_payload as u64) {
         return None;
     }
     let round = match height_two_topology::initial(
@@ -219,6 +285,8 @@ pub fn initial(
         permutation: round.permutation,
         leader: round.leader,
         set_a: round.set_a,
+        stage: 0,
+        eligible_mask: round.set_a,
         max_block_bytes: slot.maximum as usize,
         block_time_ms: slot.cadence,
         drift_ms: allowance,
@@ -226,5 +294,101 @@ pub fn initial(
 }
 
 pub fn eligible(initial: &Initial, seat: usize) -> bool {
-    seat < initial.seats && seat < 31 && (initial.set_a & (1u32 << (seat as u32))) != 0
+    seat < initial.seats && seat < 31 && (initial.eligible_mask & (1u32 << (seat as u32))) != 0
+}
+
+pub fn after_first(
+    parent: &Initial,
+    parent_block: [u8; 32],
+    parent_result: [u8; 32],
+    stored_qc: &qc_wire::Certificate,
+    preimage: &[u8],
+    preimage_len: usize,
+    network: [u8; 32],
+    schema: [u8; 32],
+    snapshot: &[u8],
+    snapshot_len: usize,
+    schedule: &[u8],
+    schedule_len: usize,
+    parameters: &[u8],
+    params_len: usize,
+) -> Option<Initial> {
+    if parent.context.height != 2 || parent.context.epoch != 0 {
+        return None;
+    }
+    let r = match round_parent::successor(
+        &parent.permutation,
+        parent.seats,
+        parent.context,
+        &parent.admitted,
+        parent_block,
+        parent_result,
+        &stored_qc,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let cut = match certified_outputs::ordinary_world(
+        &preimage,
+        preimage_len,
+        2,
+        network,
+        parent_result,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut next = match retained(
+        parent.context.instance,
+        network,
+        3,
+        schema,
+        cut.root,
+        &snapshot,
+        snapshot_len,
+        &schedule,
+        schedule_len,
+        &parameters,
+        params_len,
+        &preimage,
+        Some(cut),
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if next.permutation != parent.permutation
+        || next.seats != parent.seats
+        || next.context != parent.context
+        || !qc_wire::roster_matches(&parent.admitted, next.context, &next.keys, next.key_bytes) {
+        return None;
+    }
+    next.context.height = 3;
+    next.leader = r.leader;
+    next.set_a = r.set_a;
+    next.stage = r.stage;
+    next.eligible_mask = r.eligible_mask;
+    Some(next)
+}
+
+pub fn parent_attachment(
+    parent: &Initial,
+    parent_block: [u8; 32],
+    parent_result: [u8; 32],
+    has_justify: bool,
+    attached: Option<qc_wire::Certificate>,
+) -> Option<[u8; 32]> {
+    round_parent::attachment(
+        parent.context,
+        &parent.admitted,
+        parent_block,
+        parent_result,
+        has_justify,
+        attached,
+    )
 }
