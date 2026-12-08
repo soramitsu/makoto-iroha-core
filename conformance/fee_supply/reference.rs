@@ -67,5 +67,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     out.write_all(
         world_state_value_hash_v1(&AccountValue::new(AccountDetails::default()))?.as_ref(),
     )?;
+    let encoded = norito::codec::encode_adaptive(&stored);
+    out.write_all(&(u32::try_from(encoded.len())?).to_le_bytes())?;
+    out.write_all(&encoded)?;
     Ok(())
 }

@@ -24,3 +24,14 @@ pub fn claim_total(
     id: [u8; 16],
     total: Quantity,
 ) -> bool;
+
+/// Rebuild the stored definition original after an ordinary supply change. Normalize
+/// any query alias, preserve all other fields, and return the exact new byte length.
+/// The caller authenticates the original before using the result as a successor.
+pub fn materialize_total(
+    definition: &[u8],
+    used: usize,
+    id: [u8; 16],
+    total: Quantity,
+    output: &mut [u8],
+) -> Option<usize>;

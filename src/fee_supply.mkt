@@ -194,3 +194,63 @@ fn direct_burn_matches_rust_fee_supply_and_excludes_the_query_alias() {
     let invalid_scale = claim(&mut claims, 0, &definition, definition.len(), id, excess);
     assert wrong == None && truncated == None && !underflow && !invalid_scale;
 }
+
+pub fn materialize_total(
+    definition: &[u8],
+    used: usize,
+    id: [u8; 16],
+    total: Quantity,
+    output: &mut [u8],
+) -> Option<usize> {
+    let fields = match asset_rows::definition_fields(&definition, used, id) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if total.scale > fields.scale || original(&definition, fields) == None {
+        return None;
+    }
+    let mut encoded = [0u8; 75];
+    let written = asset_rows::write_quantity(total, &mut encoded);
+    let n = match written {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    // Each span is bounded by the input. The normalized alias is a compact None.
+    let kept = used - (fields.alias.end - fields.alias.start) - (fields.supply.end - fields.prefix);
+    if kept > output.len() || n + 3 > output.len() - kept {
+        return None;
+    }
+    let mut at: usize = 0;
+    let mut i: usize = 0;
+    while i < used
+        decreases used - i
+    {
+        if i == fields.alias.start {
+            output[at] = 1;
+            output[at + 1] = 0;
+            at += 2;
+            i = fields.alias.end;
+        } else if i == fields.prefix {
+            output[at] = n as u8;
+            at += 1;
+            let mut j: usize = 0;
+            while j < n
+                decreases n - j
+            {
+                output[at] = encoded[j];
+                at += 1;
+                j += 1;
+            }
+            i = fields.supply.end;
+        } else {
+            output[at] = definition[i];
+            at += 1;
+            i += 1;
+        }
+    }
+    Some(at)
+}

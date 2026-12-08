@@ -37,6 +37,18 @@ fn amount() -> Quantity
         }
     }
 }
+fn exact(definition: &[u8], n: usize, id: [u8; 16], total: Quantity, size: usize, restored: &mut [u8])
+    uses io
+{
+    let wrote = fee_supply::materialize_total(&definition, n, id, total, &mut restored);
+    assert wrote == Some(size);
+    let mut pos: usize = 0;
+    while pos < size decreases size - pos {
+        let expected = byte();
+        assert restored[pos] == expected;
+        pos += 1;
+    }
+}
 fn main() -> u8
     uses io
 {
@@ -60,6 +72,14 @@ fn main() -> u8
     let mut account=[0u8;64];
     fill(&mut owner,32);
     fill(&mut account,64);
+    fill(&mut header, 4);
+    let size = (header[0] as usize) | ((header[1] as usize) << 8)
+        | ((header[2] as usize) << 16) | ((header[3] as usize) << 24);
+    exact(&definition, n, id, total, size, &mut scratch_bytes(65611));
+    let mut small = [77u8; 1];
+    let no_room = fee_supply::materialize_total(&definition, n, id, total, &mut small);
+    let empty = fee_supply::materialize_total(&definition, 0, id, total, &mut small);
+    assert no_room == None && empty == None && small == [77u8; 1];
     let eof = read_byte();
     assert eof == None;
     let decoded = fee_supply::opening(&definition, n, id);
