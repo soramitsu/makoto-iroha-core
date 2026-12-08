@@ -14,3 +14,7 @@ pub fn advance(
     params_size: usize,
     next: &mut [u8],
 ) -> bool;
+
+/// Validate that a retained epoch context authorizes this entire ordinary window
+/// on the supplied network and that its payload budget is well formed.
+pub fn authorizes(schedule: &[u8], context: payload::Span, network: [u8; 32], height: u64) -> bool;

@@ -1,0 +1,34 @@
+-- @goal ordinary_result_commitment::right_branch#s0.overflow.1 sha256:d1a07e63cd0b68e1a6af8f32dbf2e6f1569500a499fde14350ab2c0e6130d9ea
+intros
+subst_vars
+simp_all <;> omega
+
+-- @goal ordinary_result_commitment::right_branch#s1.div_zero.1 sha256:3342997c5e39f2e5b9242ad568fafd2a8559e205706a88fbf2398b34cca215eb
+intros
+subst_vars
+simp_all <;> omega
+
+-- @goal ordinary_result_commitment::right_branch#s2.bounds.1 sha256:70671baeae009b65c2e3f00030cb03e8152936b3c0a3d440a9560f94081af3a1
+intros
+subst_vars
+simp_all <;> omega
+
+-- @goal ordinary_result_commitment::right_branch#s4.div_zero.1 sha256:2134ce1eb838ae5f92fe2edc91a509ac2a4c522fee86e33c6a0a1d2b3ecbe551
+intros
+subst_vars
+simp_all <;> omega
+
+-- @goal ordinary_result_commitment::right_branch#s5.overflow.1 sha256:ab9e4465b70ffd0413b6177cf2bef5e252294c4a77dd46eadae1792e78fa3cbc
+intros
+subst_vars
+simp_all <;> omega
+
+-- @goal ordinary_result_commitment::right_branch#s6.shift.1 sha256:4b8bac57b5bf73b1464f5f739689b84ba203fdde3eaae4109128a2888d2495fd
+intros
+subst_vars
+simp_all <;> omega
+
+-- @goal ordinary_result_commitment::right_branch#s6.overflow.1 sha256:1424fbdbd24075b886ad188849a16b10c0ce3fc2be8786d3827320d9e310a7e5
+intro path level bit a b c d shift h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 h16
+have cases8 : shift = 0 ∨ shift = 1 ∨ shift = 2 ∨ shift = 3 ∨ shift = 4 ∨ shift = 5 ∨ shift = 6 ∨ shift = 7 := by omega
+rcases cases8 with h | h | h | h | h | h | h | h <;> rw [h] <;> decide

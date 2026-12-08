@@ -1,0 +1,40 @@
+use payload::Span;
+
+/// Produce the complete ordinary Global R preimage for the execution height.
+/// The caller supplies the locally derived event, transaction and witness roots,
+/// the actual executed wire, the post-execution World original, and the 256
+/// bottom-up siblings of the original framed native lane write. The proposal
+/// and executed block share the exact unsigned payload; the proposal beacon
+/// is absent. Its height and timestamp determine the SCCP Finality V1 X header.
+/// The complete World authenticates SCCP parameters None and the three ready
+/// slots in the supplied nonboundary schedule. The lane proof reconstructs the
+/// local ordinary writes root. The transaction count binds both Network trees.
+/// R is raw SHA-256 of RESULT_TAG, X and the marked digest of RESULT_BODY_TAG
+/// and the canonical body. On refusal neither destination is changed.
+pub fn write(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    height: u64,
+    world_after: &[u8],
+    world_size: usize,
+    schema: [u8; 32],
+    parent_world_root: [u8; 32],
+    world_root: [u8; 32],
+    schedule_after: &[u8],
+    schedule_size: usize,
+    witness: witness_smt::Roots,
+    native_lane: &[u8],
+    lane_size: usize,
+    siblings: &[u8],
+    event_root: [u8; 32],
+    event_count: u64,
+    input_root: [u8; 32],
+    output_root: [u8; 32],
+    transactions: u64,
+    executed_wire: &[u8],
+    executed_size: usize,
+    scratch: &mut [u8],
+    out: &mut [u8],
+    result_hash: &mut [u8; 32],
+) -> Option<usize>;

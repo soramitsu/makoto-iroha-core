@@ -1,0 +1,621 @@
+use compact_record::reader;
+use compact_record::field;
+use compact_record::done;
+use compact_record::count;
+use compact_record::word;
+use payload::Layout;
+use encoder::Writer;
+
+fn equal(a: &[u8], left: Span, b: &[u8], right: Span) -> bool {
+    if left.start > left.end
+        || right.start > right.end
+        || left.end > a.len()
+        || right.end > b.len() {
+        return false;
+    }
+    let n = left.end - left.start;
+    if n != right.end - right.start {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        if a[left.start + i] != b[right.start + i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn bytes_field(w: &mut Writer, wire: &mut [u8], data: &[u8], s: Span) {
+    encoder::write_length(&mut w, &mut wire, (s.end - s.start) as u64);
+    let mut i = s.start;
+    while i < s.end
+        decreases s.end - i
+    {
+        encoder::write_word(&mut w, &mut wire, 1, data[i] as u64);
+        i += 1;
+    }
+}
+
+fn u64_field(w: &mut Writer, wire: &mut [u8], v: u64) {
+    encoder::write_length(&mut w, &mut wire, 8);
+    encoder::write_word(&mut w, &mut wire, 8, v);
+}
+
+fn tree_field(w: &mut Writer, wire: &mut [u8], hash: [u8; 32], leaves: u64) {
+    // Some(MerkleTreeCommitment { root, leaf_count }).
+    let f = encoder::begin_field(&mut w, &mut wire);
+    encoder::write_word(&mut w, &mut wire, 1, 1);
+    let c = encoder::begin_field(&mut w, &mut wire);
+    encoder::write_field(&mut w, &mut wire, &hash);
+    u64_field(&mut w, &mut wire, leaves);
+    encoder::finish_field(&mut w, &mut wire, c);
+    encoder::finish_field(&mut w, &mut wire, f);
+}
+
+fn marked(hash: [u8; 32]) -> bool {
+    (hash[31] & 1) == 1
+}
+
+fn authenticated_world(
+    world: &[u8],
+    used: usize,
+    schema: [u8; 32],
+    root: [u8; 32],
+    schedule: &[u8],
+    size: usize,
+) -> bool {
+    let absent = [0u8; 1];
+    let sccp = b"world.sccp_parameters";
+    let slots = b"world.consensus_schedule";
+    let none = match world_snapshot::value_hash(&absent, 0, 1) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let retained = match world_snapshot::value_hash(&schedule, 0, size) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut claims = [0u8; 192];
+    let a = world_snapshot::cell(&mut claims, 0, &sccp, none);
+    let b = world_snapshot::cell(&mut claims, 1, &slots, retained);
+    a && b && world_snapshot::verify(&world, used, schema, root, &claims, 2)
+}
+
+fn ready_parameters(schedule: &[u8], span: Span) -> bool {
+    let mut r = reader(&schedule, span);
+    let mut i: usize = 0;
+    let mut block_ms = 0u64;
+    while i < 6
+        decreases 6 - i
+    {
+        let f = field(&schedule, &mut r);
+        let width = if i == 4 { 4usize } else { 8usize };
+        let value = match word(&schedule, f, width) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        if i == 0 {
+            block_ms = value;
+        }
+        // Sumeragi §9.4. Its transport frame admits 16 MiB of payload plus both fixed allowances.
+        if (i == 1 && (value == 0 || block_ms > value)) || (i == 4 && value > 16777216) {
+            return false;
+        }
+        i += 1;
+    }
+    done(&r)
+}
+
+fn write_schedule(
+    w: &mut Writer,
+    wire: &mut [u8],
+    schedule: &[u8],
+    used: usize,
+    network: [u8; 32],
+    height: u64,
+) -> bool {
+    if height < 2 || height > u64::MAX - 2 {
+        return false;
+    }
+    let mut outer = reader(&schedule, Span { start: 0, end: used });
+    let entries = field(&schedule, &mut outer);
+    if !done(&outer) {
+        return false;
+    }
+    let mut r = reader(&schedule, entries);
+    let n = count(&schedule, &mut r);
+    if n != 3 || !r.ok {
+        return false;
+    }
+    let outcome = encoder::begin_field(&mut w, &mut wire);
+    u64_field(&mut w, &mut wire, height);
+    let mut incumbent = Span { start: 0, end: 0 };
+    let mut i: usize = 0;
+    while i < 3
+        decreases 3 - i
+    {
+        let item = field(&schedule, &mut r);
+        let content = match compact_record::variant(&schedule, item, 0) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let mut fields = reader(&schedule, content);
+        let position = field(&schedule, &mut fields);
+        let context = field(&schedule, &mut fields);
+        let params = field(&schedule, &mut fields);
+        if !done(&fields)
+            || word(&schedule, position, 8) != Some(height + i as u64)
+            || !ready_parameters(&schedule, params) {
+            return false;
+        }
+        if i == 0 {
+            if !retained_schedule::authorizes(&schedule, context, network, height) {
+                return false;
+            }
+            incumbent = context;
+            bytes_field(&mut w, &mut wire, &schedule, context);
+            let none = [0u8; 1];
+            encoder::write_field(&mut w, &mut wire, &none);
+        } else {
+            if !equal(&schedule, incumbent, &schedule, context) {
+                return false;
+            }
+            let slot = encoder::begin_field(&mut w, &mut wire);
+            // SlotWire::Ready has named fields directly after the discriminant.
+            encoder::write_tag(&mut w, &mut wire, 0);
+            u64_field(&mut w, &mut wire, height + i as u64);
+            bytes_field(&mut w, &mut wire, &schedule, params);
+            encoder::finish_field(&mut w, &mut wire, slot);
+        }
+        i += 1;
+    }
+    encoder::finish_field(&mut w, &mut wire, outcome);
+    done(&r)
+}
+
+fn node(tag: u8, left: [u8; 32], right: [u8; 32]) -> [u8; 32] {
+    let mut raw = [0u8; 65];
+    raw[0] = tag;
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        raw[1 + i] = left[i];
+        raw[33 + i] = right[i];
+        i += 1;
+    }
+    iroha_hash::hash_bytes(&raw)
+}
+
+// Siblings arrive leaf-to-root. Within each of the 32 path bytes the tree
+// addresses bits least significant first from root to leaf.
+fn right_branch(path: &[u8; 32], level: usize) -> bool
+    requires level < 256
+{
+    let bit = 255 - level;
+    (path[bit / 8] & (1u8 << (bit % 8) as u32)) != 0
+}
+
+fn write_lanes(
+    w: &mut Writer,
+    wire: &mut [u8],
+    lane: &[u8],
+    used: usize,
+    siblings: &[u8],
+    network: [u8; 32],
+    height: u64,
+    writes: [u8; 32],
+) -> bool {
+    if siblings.len() < 8192 {
+        return false;
+    }
+    let name = b"iroha_data_model::sumeragi_finality::SumeragiLaneStateCommitment";
+    let schema = sha256::schema_hash(&name);
+    let bare = match compact_record::compact_frame(&lane, Span { start: 0, end: used }, &schema) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut r = reader(&lane, bare);
+    let id = field(&lane, &mut r);
+    let at = field(&lane, &mut r);
+    let lanes = field(&lane, &mut r);
+    if !done(&r)
+        || !equal(&lane, id, &network, Span { start: 0, end: 32 })
+        || word(&lane, at, 8) != Some(height)
+        || lanes.end - lanes.start != 32
+        || (lane[lanes.end - 1] & 1) == 0 {
+        return false;
+    }
+    let key = b"iroha:sumeragi:lane-state:v1";
+    let path = iroha_hash::hash_bytes(&key);
+    let value = iroha_hash::hash_prefix(&lane, used);
+    let mut current = node(0, path, value);
+    let native = encoder::begin_field(&mut w, &mut wire);
+    bytes_field(&mut w, &mut wire, &lane, bare);
+    let shape = encoder::begin_field(&mut w, &mut wire);
+    let mut group: usize = 0;
+    while group < 8
+        decreases 8 - group
+    {
+        let array = encoder::begin_field(&mut w, &mut wire);
+        let mut j: usize = 0;
+        while j < 32
+            decreases 32 - j
+        {
+            let level = group * 32 + j;
+            let at = level * 32;
+            let mut sister = [0u8; 32];
+            let mut k: usize = 0;
+            while k < 32
+                decreases 32 - k
+            {
+                sister[k] = siblings[at + k];
+                k += 1;
+            }
+            if !marked(sister) {
+                return false;
+            }
+            encoder::write_field(&mut w, &mut wire, &sister);
+            current = if right_branch(&path, level) {
+                node(1, sister, current)
+            } else {
+                node(1, current, sister)
+            };
+            j += 1;
+        }
+        encoder::finish_field(&mut w, &mut wire, array);
+        group += 1;
+    }
+    encoder::finish_field(&mut w, &mut wire, shape);
+    encoder::finish_field(&mut w, &mut wire, native);
+    current == writes
+}
+
+fn proposal_time(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    height: u64,
+    input_root: [u8; 32],
+    transactions: u64,
+    executed: &[u8],
+    size: usize,
+    output_root: [u8; 32],
+) -> Option<u64> {
+    let entries = match transfer_input::entries(&proposal, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut inputs = reader(&proposal, entries);
+    let n = count(&proposal, &mut inputs);
+    if !inputs.ok || n as u64 != transactions {
+        return None;
+    }
+    let bare = match compact_record::signed_block(&proposal, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut s = reader(&proposal, bare);
+    let signatures = field(&proposal, &mut s);
+    let payload = field(&proposal, &mut s);
+    let mut p = reader(&proposal, payload);
+    let header = field(&proposal, &mut p);
+    let mut i: usize = 0;
+    while i < 5
+        decreases 5 - i
+    {
+        let skip = field(&proposal, &mut p);
+        i += 1;
+    }
+    let beacon = field(&proposal, &mut p);
+    if !p.ok || word(&proposal, beacon, 1) != Some(0) || header.end - header.start > 512 {
+        return None;
+    }
+    let mut bytes = [0u8; 512];
+    i = 0;
+    while i < header.end - header.start
+        decreases header.end - header.start - i
+    {
+        bytes[i] = proposal[header.start + i];
+        i += 1;
+    }
+    let h = match block_header::decode(&bytes, header.end - header.start) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if h.height != height || h.entry_root != input_root || !marked(network) {
+        return None;
+    }
+    let full = match compact_record::signed_block(&executed, size) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut e = reader(&executed, full);
+    let sig = field(&executed, &mut e);
+    let body = field(&executed, &mut e);
+    let results = field(&executed, &mut e);
+    let cert = field(&executed, &mut e);
+    if !done(&e)
+        || !equal(&proposal, signatures, &executed, sig)
+        || !equal(&proposal, payload, &executed, body)
+        || word(&executed, cert, 1) != Some(0) {
+        return None;
+    }
+    let option = match payload::read_option(
+        &executed,
+        results.start,
+        results.end,
+        Layout::Compact,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if option.tag != 1 || option.end != results.end {
+        return None;
+    }
+    let mut retained = reader(&executed, Span { start: option.start, end: option.end });
+    let rows = field(&executed, &mut retained);
+    let mut list = reader(&executed, rows);
+    let outputs = count(&executed, &mut list);
+    if !retained.ok || !list.ok || outputs != n {
+        return None;
+    }
+    let mut tree = iroha_merkle::empty();
+    i = 0;
+    while i < outputs
+        decreases outputs - i
+    {
+        let one = field(&executed, &mut list);
+        if !list.ok {
+            return None;
+        }
+        let hash = match iroha_hash::hash_range(&executed, one.start, one.end - one.start) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let added = iroha_merkle::append(&mut tree, &hash);
+        if !added {
+            return None;
+        }
+        i += 1;
+    }
+    if !done(&list) || iroha_merkle::root(&tree) != Some(output_root) {
+        return None;
+    }
+    Some(h.creation_time_ms)
+}
+
+fn size_of_preimage(body: usize) -> Option<usize>
+    ensures match result {
+        Some(n) => n == 221 + body && n <= 65536,
+        None => body == 0 || body > 65315,
+    }
+{
+    if body == 0 || body > 65315 {
+        return None;
+    }
+    Some(221 + body)
+}
+
+fn finalize(
+    body: &[u8],
+    used: usize,
+    network: [u8; 32],
+    height: u64,
+    time: u64,
+    out: &mut [u8],
+    result_hash: &mut [u8; 32],
+) -> Option<usize> {
+    let total = match size_of_preimage(used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if total > out.len() || used > body.len() {
+        return None;
+    }
+    let body_tag = b"iroha/sumeragi/result-body/v1";
+    let outer_tag = b"iroha/sumeragi/result/v1";
+    let mut state = blake2::start();
+    let tag_ok = blake2::update(&mut state, &body_tag, 0, body_tag.len());
+    let body_ok = blake2::update(&mut state, &body, 0, used);
+    if !tag_ok || !body_ok {
+        return None;
+    }
+    let mut digest = blake2::finish(&state);
+    digest[31] |= 1;
+    let magic = b"SCCP/FINALITY/V1";
+    let mut x = [0u8; 221];
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        if i < 16 {
+            x[i] = magic[i];
+        }
+        if i < 8 {
+            let shift = (8 * (7 - i)) as u32;
+            x[48 + i] = (height >> shift) as% u8;
+            x[56 + i] = (time >> shift) as% u8;
+        }
+        x[16 + i] = network[i];
+        i += 1;
+    }
+    let mut transcript = [0u8; 277];
+    i = 0;
+    while i < 221
+        decreases 221 - i
+    {
+        if i < 24 {
+            transcript[i] = outer_tag[i];
+        }
+        if i < 32 {
+            transcript[245 + i] = digest[i];
+        }
+        transcript[24 + i] = x[i];
+        out[i] = x[i];
+        i += 1;
+    }
+    i = 0;
+    while i < used
+        decreases used - i
+    {
+        out[221 + i] = body[i];
+        i += 1;
+    }
+    result_hash = sha2::digest(&transcript);
+    Some(total)
+}
+
+pub fn write(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    height: u64,
+    world_after: &[u8],
+    world_size: usize,
+    schema: [u8; 32],
+    parent_world_root: [u8; 32],
+    world_root: [u8; 32],
+    schedule_after: &[u8],
+    schedule_size: usize,
+    witness: witness_smt::Roots,
+    native_lane: &[u8],
+    lane_size: usize,
+    siblings: &[u8],
+    event_root: [u8; 32],
+    event_count: u64,
+    input_root: [u8; 32],
+    output_root: [u8; 32],
+    transactions: u64,
+    executed_wire: &[u8],
+    executed_size: usize,
+    scratch: &mut [u8],
+    out: &mut [u8],
+    result_hash: &mut [u8; 32],
+) -> Option<usize> {
+    if transactions == 0
+        || event_count == 0
+        || !marked(parent_world_root)
+        || !marked(world_root)
+        || !marked(witness.parent)
+        || !marked(witness.post)
+        || !marked(witness.writes)
+        || !marked(event_root)
+        || !marked(input_root)
+        || !marked(output_root)
+        || !authenticated_world(
+            &world_after,
+            world_size,
+            schema,
+            world_root,
+            &schedule_after,
+            schedule_size,
+        ) {
+        return None;
+    }
+    let time = match proposal_time(
+        &proposal,
+        used,
+        network,
+        height,
+        input_root,
+        transactions,
+        &executed_wire,
+        executed_size,
+        output_root,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut w = encoder::start(Layout::Compact, 8);
+    u64_field(&mut w, &mut scratch, height);
+    let execution = encoder::begin_field(&mut w, &mut scratch);
+    encoder::write_field(&mut w, &mut scratch, &witness.parent);
+    encoder::write_field(&mut w, &mut scratch, &witness.post);
+    encoder::write_field(&mut w, &mut scratch, &witness.writes);
+    encoder::write_field(&mut w, &mut scratch, &parent_world_root);
+    encoder::write_field(&mut w, &mut scratch, &world_root);
+    tree_field(&mut w, &mut scratch, event_root, event_count);
+    u64_field(&mut w, &mut scratch, executed_size as u64);
+    let wire_hash = iroha_hash::hash_prefix(&executed_wire, executed_size);
+    encoder::write_field(&mut w, &mut scratch, &wire_hash);
+    tree_field(&mut w, &mut scratch, input_root, transactions);
+    tree_field(&mut w, &mut scratch, output_root, transactions);
+    encoder::finish_field(&mut w, &mut scratch, execution);
+    let scheduled = write_schedule(
+        &mut w,
+        &mut scratch,
+        &schedule_after,
+        schedule_size,
+        network,
+        height,
+    );
+    if !scheduled {
+        return None;
+    }
+    let none = [0u8; 1];
+    encoder::write_field(&mut w, &mut scratch, &none);
+    let lanes = write_lanes(
+        &mut w,
+        &mut scratch,
+        &native_lane,
+        lane_size,
+        &siblings,
+        network,
+        height,
+        witness.writes,
+    );
+    if !lanes {
+        return None;
+    }
+    let name = b"iroha_data_model::sumeragi_finality::ExecutionResultCommitment";
+    let digest = sha256::schema_hash(&name);
+    let length = encoder::seal(&w, &mut scratch, &digest);
+    let length = match length {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let finished = finalize(&scratch, length, network, height, time, &mut out, &mut result_hash);
+    finished
+}
+
+#[test]
+fn result_preimage_respects_the_protocol_bound() {
+    let no = size_of_preimage(0);
+    let first = size_of_preimage(1);
+    let last = size_of_preimage(65315);
+    let over = size_of_preimage(65316);
+    assert no == None && first == Some(222usize) && last == Some(65536usize) && over == None;
+}

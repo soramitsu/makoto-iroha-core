@@ -1,0 +1,328 @@
+fn byte() -> u8
+    uses io
+{
+    match read_byte() {
+        Some(v) => v,
+        None => {
+            assert false;
+            return 0;
+        }
+    }
+}
+fn word(width: usize) -> u64
+    uses io
+{
+    let mut value = 0u64;
+    let mut i: usize = 0;
+    while i < width
+        decreases width - i
+    {
+        let b = byte();
+        value |= (b as u64) << (8 * i) as u32;
+        i += 1;
+    }
+    value
+}
+fn read(data: &mut [u8], size: usize)
+    uses io
+{
+    assert size <= data.len();
+    let mut i: usize = 0;
+    while i < size
+        decreases size - i
+    {
+        let b = byte();
+        data[i] = b;
+        i += 1;
+    }
+}
+fn region(data: &mut [u8]) -> usize
+    uses io
+{
+    let n = word(4) as usize;
+    read(&mut data, n);
+    n
+}
+fn roots_and_proof(
+    arena: &[u8],
+    reads: &[usize],
+    nr: usize,
+    writes: &[usize],
+    nw: usize,
+    lane_idx: usize,
+    siblings: &mut [u8],
+) -> Option<witness_smt::Roots> {
+    let mut nodes = [0u8; 8192];
+    let roots = witness_smt::roots(&arena, &reads, nr, &writes, nw, &mut nodes);
+    let current = match roots {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let inclusion = witness_smt::inclusion(
+        &arena,
+        &writes,
+        nw,
+        lane_idx,
+        &mut nodes,
+        &mut siblings,
+    );
+    if inclusion != Some(current.writes) {
+        return None;
+    }
+    Some(current)
+}
+fn put(arena: &mut [u8], start: usize, rows: &mut [usize], count: usize) -> usize
+    uses io
+{
+    let mut i: usize = 0;
+    let mut end = start;
+    while i < count
+        decreases count - i
+    {
+        let k = word(4) as usize;
+        let mut j: usize = 0;
+        while j < k
+            decreases k - j
+        {
+            let b = byte();
+            arena[end + j] = b;
+            j += 1;
+        }
+        let v = word(4) as usize;
+        let offset = end + k;
+        j = 0;
+        while j < v
+            decreases v - j
+        {
+            let b = byte();
+            arena[offset + j] = b;
+            j += 1;
+        }
+        let ok = witness_smt::row(
+            &mut rows,
+            i,
+            witness_smt::Pair { key: end, key_len: k, value: offset, value_len: v },
+        );
+        assert ok;
+        end = offset + v;
+        i += 1;
+    }
+    end
+}
+fn sample(
+    mode: u8,
+    arena: &mut [u8],
+    block: &mut [u8],
+    executed: &mut [u8],
+    state: &mut [u8],
+    schedule: &mut [u8],
+    original: &mut [u8],
+    scratch: &mut [u8],
+    out: &mut [u8],
+) -> bool
+    uses io
+{
+    let mut network = [0u8; 32];
+    read(&mut network, 32);
+    let height = word(8);
+    let events = word(8);
+    let tx = word(8);
+    let mut schema = [0u8; 32];
+    read(&mut schema, 32);
+    let mut parent = [0u8; 32];
+    read(&mut parent, 32);
+    let mut world = [0u8; 32];
+    read(&mut world, 32);
+    let mut event = [0u8; 32];
+    read(&mut event, 32);
+    let mut input = [0u8; 32];
+    read(&mut input, 32);
+    let mut output = [0u8; 32];
+    read(&mut output, 32);
+    let mut expected = [0u8; 32];
+    read(&mut expected, 32);
+    let mut lane = [0u8; 512];
+    let lane_size = region(&mut lane);
+    let used = region(&mut block);
+    let wire_size = region(&mut executed);
+    let world_size = region(&mut state);
+    let schedule_size = region(&mut schedule);
+    let original_size = region(&mut original);
+    let mut reads = [0usize; 512];
+    let mut writes = [0usize; 512];
+    let nr = word(4) as usize;
+    let start = put(&mut arena, 0, &mut reads, nr);
+    let nw = word(4) as usize;
+    let end = put(&mut arena, start, &mut writes, nw);
+    let target = word(4) as usize;
+    let mut siblings = [0u8; 8192];
+    let got = roots_and_proof(&arena, &reads, nr, &writes, nw, target, &mut siblings);
+    let mut witness = match got {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let variant = byte();
+    if variant == 1 {
+        siblings[513] ^= 2;
+    }
+    if variant == 2 {
+        witness.writes[2] ^= 2;
+    }
+    if variant == 3 {
+        lane[lane_size - 1] ^= 2;
+    }
+    let mut actual = [33u8; 32];
+    let mut i: usize = 0;
+    while i < out.len()
+        decreases out.len() - i
+    {
+        out[i] = 41;
+        i += 1;
+    }
+    let n = ordinary_result_commitment::write(
+        &block,
+        used,
+        network,
+        height,
+        &state,
+        world_size,
+        schema,
+        parent,
+        world,
+        &schedule,
+        schedule_size,
+        witness,
+        &lane,
+        lane_size,
+        &siblings,
+        event,
+        events,
+        input,
+        output,
+        tx,
+        &executed,
+        wire_size,
+        &mut scratch,
+        &mut out,
+        &mut actual,
+    );
+    if mode >= 3 {
+        if n != None || actual != [33u8; 32] {
+            return false;
+        }
+        i = 0;
+        while i < out.len()
+            decreases out.len() - i
+        {
+            if out[i] != 41 {
+                return false;
+            }
+            i += 1;
+        }
+        return true;
+    }
+    let length = match n {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut equal = actual == expected && length == original_size;
+    i = 0;
+    while i < length
+        decreases length - i
+    {
+        if i >= original_size || out[i] != original[i] {
+            equal = false;
+        }
+        i += 1;
+    }
+    equal == (mode == 1) && (length == out.len() || out[length] == 41)
+}
+fn run(
+    mode: u8,
+    arena: &mut [u8],
+    block: &mut [u8],
+    executed: &mut [u8],
+    state: &mut [u8],
+    schedule: &mut [u8],
+    reference: &mut [u8],
+) -> bool
+    uses io
+{
+    if mode == 4 {
+        let b = sample(
+            mode,
+            &mut arena,
+            &mut block,
+            &mut executed,
+            &mut state,
+            &mut schedule,
+            &mut reference,
+            &mut scratch_bytes(16000),
+            &mut scratch_bytes(10462),
+        );
+        return b;
+    }
+    if mode == 5 {
+        let b = sample(
+            mode,
+            &mut arena,
+            &mut block,
+            &mut executed,
+            &mut state,
+            &mut schedule,
+            &mut reference,
+            &mut scratch_bytes(64),
+            &mut scratch_bytes(16000),
+        );
+        return b;
+    }
+    let b = sample(
+        mode,
+        &mut arena,
+        &mut block,
+        &mut executed,
+        &mut state,
+        &mut schedule,
+        &mut reference,
+        &mut scratch_bytes(16000),
+        &mut scratch_bytes(16000),
+    );
+    b
+}
+fn main() -> u8
+    uses io
+{
+    let mut i: usize = 0;
+    while i < 255
+        decreases 255 - i
+    {
+        let mode = byte();
+        if mode == 0 {
+            print_uint(i as u64);
+            println();
+            return 0;
+        }
+        let b = run(
+            mode,
+            &mut scratch_bytes(65536),
+            &mut scratch_bytes(8192),
+            &mut scratch_bytes(8192),
+            &mut scratch_bytes(131072),
+            &mut scratch_bytes(16384),
+            &mut scratch_bytes(16384),
+        );
+        if !b {
+            print_uint(i as u64);
+            println();
+            return 1;
+        }
+        i += 1;
+    }
+    1
+}

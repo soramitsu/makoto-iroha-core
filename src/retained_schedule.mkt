@@ -243,3 +243,9 @@ pub fn advance(
     }
     true
 }
+
+pub fn authorizes(schedule: &[u8], context: payload::Span, network: [u8; 32], height: u64) -> bool {
+    height >= 2
+        && height <= u64::MAX - 2
+        && payload_limit(&schedule, context, network, height) != None
+}
