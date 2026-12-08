@@ -1,0 +1,225 @@
+fn byte() -> u8
+    uses io
+{
+    match read_byte() {
+        Some(v) => v,
+        None => {
+            assert false;
+            return 0;
+        }
+    }
+}
+fn word() -> usize
+    uses io
+{
+    let mut number: usize = 0;
+    let mut i: usize = 0;
+    while i < 4
+        decreases 4 - i
+    {
+        let n = byte();
+        number |= (n as usize) << (i * 8) as u32;
+        i += 1;
+    }
+    number
+}
+fn read(data: &mut [u8], n: usize)
+    uses io
+{
+    assert n <= data.len();
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        let b = byte();
+        data[i] = b;
+        i += 1;
+    }
+}
+fn region(data: &mut [u8]) -> usize
+    uses io
+{
+    let n = word();
+    read(&mut data, n);
+    n
+}
+
+fn equal(a: &[u8], an: usize, b: &[u8], bn: usize) -> bool {
+    if an != bn || an > a.len() || bn > b.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < an
+        decreases an - i
+    {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+fn hash32() -> [u8; 32]
+    uses io
+{
+    let mut out = [0u8; 32];
+    read(&mut out, 32);
+    out
+}
+fn q() -> quantity::Quantity
+    uses io
+{
+    let v = word();
+    quantity::from_u64(v as u64)
+}
+fn check(mode: u8, world: &mut [u8], proposal: &mut [u8]) -> u8
+    uses io
+{
+    let net = hash32();
+    let root = hash32();
+    let h = word() as u64;
+    let time = word() as u64;
+    let mut uid = [0u8; 16];
+    read(&mut uid, 16);
+    let inc = hash32();
+    let payer = hash32();
+    let recip = hash32();
+    let wn = region(&mut world);
+    let n = region(&mut proposal);
+    let authenticated = fastpq_source::verify_assets(&world, wn, root, uid, inc, uid, inc);
+    if mode == 2 {
+        return if authenticated { 2 } else { 0 };
+    }
+    if !authenticated {
+        return 1;
+    }
+    let lane = hash32();
+    let expected_set = hash32();
+    let all = match fastpq_source::wire_set(&proposal, n) {
+        Some(v) => v,
+        None => {
+            return 3;
+        }
+    };
+    if all != expected_set {
+        return 5;
+    }
+    let count = word() as u32;
+    let mut census = fastpq_source::census(net, h, count);
+    let mut i: u32 = 0;
+    while i < count
+        decreases count - i
+    {
+        let src = hash32();
+        let transfer = q();
+        let charge = q();
+        let sb = q();
+        let sa = q();
+        let db = q();
+        let da = q();
+        let fb = q();
+        let fa = q();
+        let tb = q();
+        let ta = q();
+        let facts = fastpq_source::Facts {
+            source_before: sb,
+            source_after: sa,
+            destination_before: db,
+            destination_after: da,
+            fee_before: fb,
+            fee_after: fa,
+            supply_before: tb,
+            supply_after: ta,
+        };
+        let row = fastpq_source::Entry {
+            network: net,
+            height: h,
+            lane_incarnation: lane,
+            input: src,
+        };
+        let mut frame_data = [0u8; 1024];
+        let mut original = [0u8; 1024];
+        let ne = region(&mut original);
+        let opened = fastpq_source::entry(row, &mut frame_data);
+        let xe = match opened {
+            Some(v) => v,
+            None => {
+                return 6;
+            }
+        };
+        if !equal(&frame_data, xe, &original, ne) {
+            return 7;
+        }
+        let mut journal = fastpq_source::begin(row);
+        let zero = quantity::zero();
+        if transfer != zero {
+            let ok = fastpq_source::transfer(&mut journal, uid, inc, payer, recip, transfer, facts);
+            if !ok {
+                return 8;
+            }
+        }
+        let mut inconsistent = facts;
+        inconsistent.fee_after = facts.fee_before;
+        let old_journal = journal;
+        let invalid_fee = fastpq_source::fee(&mut journal, uid, inc, payer, charge, inconsistent);
+        if invalid_fee || journal != old_journal {
+            return 14;
+        }
+        let paid = fastpq_source::fee(&mut journal, uid, inc, payer, charge, facts);
+        if !paid {
+            return 9;
+        }
+        let expected_effect = hash32();
+        let observed = fastpq_source::effects(journal);
+        if observed != Some(expected_effect) {
+            return 10;
+        }
+        let mut incomplete = [0u8; 512];
+        let premature = fastpq_source::close(census, &mut incomplete);
+        if premature != None {
+            return 15;
+        }
+        let perm = [0u8; 32];
+        let added = fastpq_source::observe(&mut census, row, journal, time, perm, all);
+        if !added {
+            return 11;
+        }
+        i += 1;
+    }
+    let mut actual = [0u8; 512];
+    let mut expected = [0u8; 512];
+    let dn = region(&mut expected);
+    let encoded = fastpq_source::close(census, &mut actual);
+    let nn = match encoded {
+        Some(v) => v,
+        None => {
+            return 12;
+        }
+    };
+    if equal(&actual, nn, &expected, dn) { 0 } else { 13 }
+}
+fn main() -> u8
+    uses io
+{
+    let mut i: usize = 0;
+    while i < 100
+        decreases 100 - i
+    {
+        let mode = byte();
+        if mode == 0 {
+            print_uint(i as u64);
+            println();
+            return 0;
+        }
+        let rc = check(mode, &mut scratch_bytes(1048576), &mut scratch_bytes(32768));
+        if rc != 0 {
+            print_uint(i as u64);
+            println();
+            print_uint(rc as u64);
+            println();
+            return rc;
+        }
+        i += 1;
+    }
+    99
+}

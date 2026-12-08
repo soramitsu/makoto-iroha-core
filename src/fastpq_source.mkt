@@ -1,0 +1,696 @@
+use payload::Layout;
+use encoder::Writer;
+use blake2::Stream;
+
+fn word(w: &mut Writer, out: &mut [u8], width: usize, x: u64) {
+    encoder::write_length(&mut w, &mut out, width as u64);
+    encoder::write_word(&mut w, &mut out, width, x);
+}
+
+fn copy(s: &mut Stream, bytes: &[u8]) -> bool {
+    let ok = blake2::update(&mut s, &bytes, 0, bytes.len());
+    ok
+}
+fn little(s: &mut Stream, width: usize, x: u64) -> bool {
+    if width > 8 {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < width
+        decreases width - i
+    {
+        let ok = blake2::push(&mut s, ((x >> ((i * 8) as u32)) & 255) as u8);
+        if !ok {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+fn hash(s: &Stream) -> [u8; 32] {
+    let mut digest = blake2::finish(&s);
+    digest[31] |= 1;
+    digest
+}
+pub fn wire_set(proposal: &[u8], used: usize) -> Option<[u8; 32]> {
+    let entries = match transfer_input::entries(&proposal, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut r = compact_record::reader(&proposal, entries);
+    let n = compact_record::count(&proposal, &mut r);
+    if !r.ok {
+        return None;
+    }
+    let mut state = blake2::start();
+    let domain = b"iroha:axt:ordered-transaction-wire-set:v1\0";
+    let prefix = copy(&mut state, &domain);
+    let count = little(&mut state, 8, n as u64);
+    if !prefix || !count {
+        return None;
+    }
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        let item = compact_record::field(&proposal, &mut r);
+        if !r.ok || item.start >= item.end || item.end > used {
+            return None;
+        }
+        let len = little(&mut state, 8, (item.end - item.start) as u64 + 1);
+        let version = blake2::push(&mut state, 1);
+        let body = blake2::update(&mut state, &proposal, item.start, item.end);
+        if !len || !version || !body {
+            return None;
+        }
+        i += 1;
+    }
+    if compact_record::done(&r) { Some(hash(&state)) } else { None }
+}
+fn head(w: &mut Writer, out: &mut [u8], s: Entry) {
+    encoder::write_field(&mut w, &mut out, &s.network);
+    word(&mut w, &mut out, 8, s.height);
+}
+fn write_route(w: &mut Writer, out: &mut [u8], s: Entry) {
+    let f = encoder::begin_field(&mut w, &mut out);
+    encoder::write_tag(&mut w, &mut out, 1);
+    let lane = encoder::begin_field(&mut w, &mut out);
+    let id = encoder::begin_field(&mut w, &mut out);
+    word(&mut w, &mut out, 4, 0);
+    encoder::finish_field(&mut w, &mut out, id);
+    encoder::write_field(&mut w, &mut out, &s.lane_incarnation);
+    encoder::finish_field(&mut w, &mut out, lane);
+    encoder::finish_field(&mut w, &mut out, f);
+    let space = encoder::begin_field(&mut w, &mut out);
+    word(&mut w, &mut out, 8, 0);
+    encoder::finish_field(&mut w, &mut out, space);
+}
+fn original(w: &mut Writer, out: &mut [u8], s: Entry) {
+    encoder::write_field(&mut w, &mut out, &s.input);
+    word(&mut w, &mut out, 4, 0);
+    write_route(&mut w, &mut out, s);
+}
+fn valid(s: Entry) -> bool {
+    s.height > 0
+        && (s.network[31] & 1) == 1
+        && (s.input[31] & 1) == 1
+        && (s.lane_incarnation[31] & 1) == 1
+}
+fn finish(w: &Writer, out: &mut [u8], name: &[u8]) -> Option<usize> {
+    let schema = sha256::schema_hash(&name);
+    let n = encoder::seal(&w, &mut out, &schema);
+    n
+}
+pub fn entry(source: Entry, out: &mut [u8]) -> Option<usize> {
+    if !valid(source) {
+        return None;
+    }
+    let mut w = encoder::start(Layout::Compact, 8);
+    original(&mut w, &mut out, source);
+    let name = b"iroha_data_model::fastpq::FastpqSourceExecutionEntryV1";
+    let n = finish(&w, &mut out, &name);
+    n
+}
+pub fn context(source: Entry, out: &mut [u8]) -> Option<usize> {
+    if !valid(source) {
+        return None;
+    }
+    let mut w = encoder::start(Layout::Compact, 8);
+    let h = encoder::begin_field(&mut w, &mut out);
+    head(&mut w, &mut out, source);
+    encoder::finish_field(&mut w, &mut out, h);
+    let e = encoder::begin_field(&mut w, &mut out);
+    original(&mut w, &mut out, source);
+    encoder::finish_field(&mut w, &mut out, e);
+    let name = b"iroha_data_model::fastpq::FastpqExecutionEffectContextV1";
+    let n = finish(&w, &mut out, &name);
+    n
+}
+pub fn begin(source: Entry) -> Journal {
+    let empty = b"fastpq:execution-effects:v1:empty|";
+    Journal { source: source, count: 0, chain: iroha_hash::hash_bytes(&empty) }
+}
+fn append_frame(journal: &mut Journal, frame_data: &[u8], size: usize) -> bool {
+    if !valid(journal.source) || journal.count == u32::MAX || size > frame_data.len() {
+        return false;
+    }
+    let mut h = blake2::start();
+    let domain = b"fastpq:execution-effects:v1:effect|";
+    let d = copy(&mut h, &domain);
+    let a = blake2::update(&mut h, &frame_data, 0, size);
+    if !d || !a {
+        return false;
+    }
+    let effect_hash = hash(&h);
+    let mut next = blake2::start();
+    let step = b"fastpq:execution-effects:v1:step|";
+    let l = copy(&mut next, &step);
+    let k = copy(&mut next, &journal.chain);
+    let j = little(&mut next, 4, journal.count as u64);
+    let q = copy(&mut next, &effect_hash);
+    if !l || !k || !j || !q {
+        return false;
+    }
+    journal.chain = hash(&next);
+    journal.count += 1;
+    true
+}
+pub fn effects(journal: Journal) -> Option<[u8; 32]> {
+    let mut out = [0u8; 256];
+    let made = context(journal.source, &mut out);
+    let n = match made {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let domain = b"fastpq:execution-effects:v1:context|";
+    let mut ctx = blake2::start();
+    let d = copy(&mut ctx, &domain);
+    let a = blake2::update(&mut ctx, &out, 0, n);
+    if !d || !a {
+        return None;
+    }
+    let ctx_hash = hash(&ctx);
+    let mut done = blake2::start();
+    let source = b"fastpq:execution-effects:v1:source|";
+    let b = copy(&mut done, &source);
+    let c = copy(&mut done, &ctx_hash);
+    let k = little(&mut done, 4, journal.count as u64);
+    let f = copy(&mut done, &journal.chain);
+    if !b || !c || !k || !f {
+        return None;
+    }
+    Some(hash(&done))
+}
+pub fn statement(leaf: Statement, out: &mut [u8]) -> Option<usize> {
+    if !valid(leaf.entry)
+        || leaf.count == 0
+        || (leaf.effects[31] & 1) == 0
+        || (leaf.wire_set[31] & 1) == 0 {
+        return None;
+    }
+    let mut w = encoder::start(Layout::Compact, 8);
+    let h = encoder::begin_field(&mut w, &mut out);
+    head(&mut w, &mut out, leaf.entry);
+    encoder::finish_field(&mut w, &mut out, h);
+    word(&mut w, &mut out, 4, leaf.ordinal as u64);
+    word(&mut w, &mut out, 4, leaf.position as u64);
+    word(&mut w, &mut out, 4, leaf.count as u64);
+    original(&mut w, &mut out, leaf.entry);
+    encoder::write_field(&mut w, &mut out, &leaf.effects);
+    let nanos = if leaf.time_ms > u64::MAX / 1000000 { u64::MAX } else { leaf.time_ms * 1000000 };
+    word(&mut w, &mut out, 8, nanos);
+    encoder::write_field(&mut w, &mut out, &leaf.permission_root);
+    encoder::write_field(&mut w, &mut out, &leaf.wire_set);
+    let name = b"iroha_data_model::fastpq::FastpqOrdinarySourceStatementLeafV1";
+    let n = finish(&w, &mut out, &name);
+    n
+}
+fn manifest(
+    network: [u8; 32],
+    height: u64,
+    count: u32,
+    entries: [u8; 32],
+    statements: u32,
+    root: [u8; 32],
+    out: &mut [u8],
+) -> Option<usize> {
+    if height == 0
+        || statements > count
+        || (network[31] & 1) == 0
+        || (entries[31] & 1) == 0
+        || (root[31] & 1) == 0 {
+        return None;
+    }
+    let mut w = encoder::start(Layout::Compact, 8);
+    let h = encoder::begin_field(&mut w, &mut out);
+    encoder::write_field(&mut w, &mut out, &network);
+    word(&mut w, &mut out, 8, height);
+    encoder::finish_field(&mut w, &mut out, h);
+    word(&mut w, &mut out, 4, count as u64);
+    encoder::write_field(&mut w, &mut out, &entries);
+    word(&mut w, &mut out, 4, 0);
+    word(&mut w, &mut out, 4, statements as u64);
+    encoder::write_field(&mut w, &mut out, &root);
+    let name = b"iroha_data_model::fastpq::FastpqOrdinarySourceStatementManifestV1";
+    let n = finish(&w, &mut out, &name);
+    n
+}
+
+pub fn census(network: [u8; 32], height: u64, expected: u32) -> Census {
+    let mut state = blake2::start();
+    let d = b"iroha:fastpq:source-execution-entries:v1\0";
+    let used = copy(&mut state, &d);
+    let counted = little(&mut state, 4, expected as u64);
+    assert used && counted;
+    Census {
+        network: network,
+        height: height,
+        expected: expected,
+        entries: 0,
+        statements: 0,
+        hash: state,
+        tree: iroha_merkle::empty(),
+    }
+}
+pub fn observe(
+    c: &mut Census,
+    s: Entry,
+    journal: Journal,
+    time: u64,
+    perm: [u8; 32],
+    txs: [u8; 32],
+) -> bool {
+    if !valid(s)
+        || s.network != c.network
+        || s.height != c.height
+        || s != journal.source
+        || c.entries >= c.expected {
+        return false;
+    }
+    let mut frame_data = [0u8; 512];
+    let written = entry(s, &mut frame_data);
+    let n = match written {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut state = c.hash;
+    let l = little(&mut state, 4, n as u64);
+    let ok = blake2::update(&mut state, &frame_data, 0, n);
+    if !l || !ok {
+        return false;
+    }
+    let mut tree = c.tree;
+    if journal.count != 0 {
+        if c.statements == u32::MAX {
+            return false;
+        }
+        let digest = match effects(journal) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let leaf = Statement {
+            entry: s,
+            position: c.entries,
+            ordinal: c.statements,
+            count: journal.count,
+            effects: digest,
+            time_ms: time,
+            permission_root: perm,
+            wire_set: txs,
+        };
+        let stored = statement(leaf, &mut frame_data);
+        let size = match stored {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let typed = iroha_hash::hash_prefix(&frame_data, size);
+        let added = iroha_merkle::append(&mut tree, &typed);
+        if !added {
+            return false;
+        }
+    }
+    c.hash = state;
+    c.tree = tree;
+    c.entries += 1;
+    if journal.count != 0 {
+        c.statements += 1;
+    }
+    true
+}
+pub fn close(c: Census, out: &mut [u8]) -> Option<usize> {
+    if c.entries != c.expected {
+        return None;
+    }
+    let empty = b"iroha:fastpq:ordinary-source-statements:empty:v1\0";
+    let root = match iroha_merkle::root(&c.tree) {
+        Some(v) => v,
+        None => iroha_hash::hash_bytes(&empty),
+    };
+    let encoded = manifest(
+        c.network,
+        c.height,
+        c.entries,
+        hash(&c.hash),
+        c.statements,
+        root,
+        &mut out,
+    );
+    encoded
+}
+
+fn account(key: [u8; 32]) -> [u8; 79] {
+    let mut acc = [0u8; 79];
+    let end = peer_id::write_ed25519(&mut acc, 4, &key);
+    assert end == Some(79usize);
+    acc
+}
+fn amount(w: &mut Writer, out: &mut [u8], q: quantity::Quantity) -> bool {
+    let mut item = [0u8; 75];
+    let size = quantity::write_bare(q, &mut item);
+    let n = match size {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    encoder::write_length(&mut w, &mut out, n as u64);
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        encoder::write_word(&mut w, &mut out, 1, item[i] as u64);
+        i += 1;
+    }
+    true
+}
+fn string_field(w: &mut Writer, out: &mut [u8], text: &[u8]) {
+    let f = encoder::begin_field(&mut w, &mut out);
+    encoder::write_string(&mut w, &mut out, &text);
+    encoder::finish_field(&mut w, &mut out, f);
+}
+fn authority(acc: [u8; 79]) -> [u8; 32] {
+    let mut s = blake2::start();
+    let d = b"iroha:fastpq:v1:authority|";
+    let x = copy(&mut s, &d);
+    let y = copy(&mut s, &acc);
+    assert x && y;
+    hash(&s)
+}
+fn part(s: &mut Stream, w: &Writer, out: &mut [u8], name: &[u8]) -> bool {
+    let finished = finish(&w, &mut out, &name);
+    let n = match finished {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let len = little(&mut s, 8, n as u64);
+    let raw = blake2::update(&mut s, &out, 0, n);
+    len && raw
+}
+fn transfer_context(
+    acc: [u8; 79],
+    source: [u8; 118],
+    dest: [u8; 118],
+    q: quantity::Quantity,
+) -> Option<[u8; 32]> {
+    let mut state = blake2::start();
+    let d = b"iroha:fastpq:quantity-authorization:v1\0";
+    let domain = copy(&mut state, &d);
+    assert domain;
+    let mut out = [0u8; 512];
+    let mut w = encoder::start(Layout::Compact, 8);
+    let user = b"user";
+    string_field(&mut w, &mut out, &user);
+    let f = encoder::begin_field(&mut w, &mut out);
+    encoder::write_word(&mut w, &mut out, 1, 1);
+    encoder::write_field(&mut w, &mut out, &acc);
+    encoder::finish_field(&mut w, &mut out, f);
+    let debit = b"(alloc::string::String, core::option::Option<iroha_data_model::account::model::AccountId>)";
+    let a = part(&mut state, &w, &mut out, &debit);
+    w = encoder::start(Layout::Compact, 8);
+    let requirement = b"transaction";
+    let tag = b"asset transfer";
+    string_field(&mut w, &mut out, &requirement);
+    string_field(&mut w, &mut out, &tag);
+    word(&mut w, &mut out, 8, 0);
+    let transcript = b"(alloc::string::String, alloc::string::String, alloc::vec::Vec<u8>)";
+    let b = part(&mut state, &w, &mut out, &transcript);
+    w = encoder::start(Layout::Compact, 8);
+    let policy = b"User";
+    string_field(&mut w, &mut out, &policy);
+    word(&mut w, &mut out, 8, 0);
+    let why = b"(alloc::string::String, alloc::vec::Vec<u8>)";
+    let c = part(&mut state, &w, &mut out, &why);
+    w = encoder::start(Layout::Compact, 8);
+    let enforce = b"Enforce";
+    let receive = b"implicit-receive";
+    string_field(&mut w, &mut out, &enforce);
+    string_field(&mut w, &mut out, &receive);
+    let control = b"(alloc::string::String, alloc::string::String)";
+    let e = part(&mut state, &w, &mut out, &control);
+    let account_name = b"iroha_data_model::account::model::AccountId";
+    let schema = sha256::schema_hash(&account_name);
+    let raw = frame::write_frame(&mut out, &schema, Layout::Compact, 8, &acc, 79);
+    let size = match raw {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let f_len = little(&mut state, 8, size as u64);
+    let f_body = blake2::update(&mut state, &out, 0, size);
+    w = encoder::start(Layout::Compact, 8);
+    encoder::write_count(&mut w, &mut out, 1);
+    let t = encoder::begin_field(&mut w, &mut out);
+    encoder::write_field(&mut w, &mut out, &source);
+    encoder::write_field(&mut w, &mut out, &dest);
+    let aq = amount(&mut w, &mut out, q);
+    encoder::finish_field(&mut w, &mut out, t);
+    let bindings = b"alloc::vec::Vec<(iroha_data_model::asset::id::model::AssetId, iroha_data_model::asset::id::model::AssetId, iroha_primitives::numeric::Quantity)>";
+    let g = part(&mut state, &w, &mut out, &bindings);
+    if a && b && c && e && f_len && f_body && aq && g { Some(hash(&state)) } else { None }
+}
+fn fee_context(acc: [u8; 79], id: [u8; 118], q: quantity::Quantity) -> Option<[u8; 32]> {
+    let mut out = [0u8; 512];
+    let mut w = encoder::start(Layout::Compact, 8);
+    let domain = b"iroha:fastpq:supply-authorization:v1";
+    let burn = b"ordinary-burn";
+    string_field(&mut w, &mut out, &domain);
+    word(&mut w, &mut out, 1, 0);
+    string_field(&mut w, &mut out, &burn);
+    word(&mut w, &mut out, 8, 0);
+    encoder::write_field(&mut w, &mut out, &acc);
+    encoder::write_field(&mut w, &mut out, &id);
+    let valid = amount(&mut w, &mut out, q);
+    if !valid {
+        return None;
+    }
+    let name = b"(alloc::string::String, bool, alloc::string::String, alloc::vec::Vec<u8>, iroha_data_model::account::model::AccountId, iroha_data_model::asset::id::model::AssetId, iroha_primitives::numeric::Quantity)";
+    let made = finish(&w, &mut out, &name);
+    match made {
+        Some(n) => Some(iroha_hash::hash_prefix(&out, n)),
+        None => None,
+    }
+}
+fn balance(w: &mut Writer, out: &mut [u8], uid: [u8; 16], inc: [u8; 32], acc: [u8; 79]) {
+    let b = encoder::begin_field(&mut w, &mut out);
+    let a = encoder::begin_field(&mut w, &mut out);
+    let id = encoder::begin_field(&mut w, &mut out);
+    encoder::write_array(&mut w, &mut out, &uid);
+    encoder::finish_field(&mut w, &mut out, id);
+    let epoch = encoder::begin_field(&mut w, &mut out);
+    encoder::write_field(&mut w, &mut out, &inc);
+    encoder::finish_field(&mut w, &mut out, epoch);
+    encoder::finish_field(&mut w, &mut out, a);
+    encoder::write_field(&mut w, &mut out, &acc);
+    word(&mut w, &mut out, 4, 0);
+    encoder::finish_field(&mut w, &mut out, b);
+}
+fn apply_effect(
+    journal: &mut Journal,
+    asset: [u8; 16],
+    inc: [u8; 32],
+    payer: [u8; 32],
+    dest: [u8; 32],
+    q: quantity::Quantity,
+    f: Facts,
+    burn: bool,
+) -> bool {
+    if (inc[31] & 1) == 0 || !quantity::valid(q) || q == quantity::zero() {
+        return false;
+    }
+    let acc = account(payer);
+    let id = match asset_rows::global_asset_id(asset, payer) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let purpose = if burn {
+        fee_context(acc, id, q)
+    } else {
+        let destination = match asset_rows::global_asset_id(asset, dest) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        transfer_context(acc, id, destination, q)
+    };
+    let binding = match purpose {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut w = encoder::start(Layout::Compact, 8);
+    let mut raw = [0u8; 1024];
+    word(&mut w, &mut raw, 4, journal.count as u64);
+    let signer = authority(acc);
+    encoder::write_field(&mut w, &mut raw, &signer);
+    encoder::write_field(&mut w, &mut raw, &binding);
+    let kind = encoder::begin_field(&mut w, &mut raw);
+    let tag = if burn { 2u32 } else { 0u32 };
+    encoder::write_tag(&mut w, &mut raw, tag);
+    let body = encoder::begin_field(&mut w, &mut raw);
+    balance(&mut w, &mut raw, asset, inc, acc);
+    if !burn {
+        balance(&mut w, &mut raw, asset, inc, account(dest));
+    }
+    let a = amount(&mut w, &mut raw, q);
+    let mut b = false;
+    let mut c = false;
+    let mut d = false;
+    let mut e = false;
+    if burn {
+        b = amount(&mut w, &mut raw, f.fee_before);
+        c = amount(&mut w, &mut raw, f.fee_after);
+        d = amount(&mut w, &mut raw, f.supply_before);
+        e = amount(&mut w, &mut raw, f.supply_after);
+    } else {
+        b = amount(&mut w, &mut raw, f.source_before);
+        c = amount(&mut w, &mut raw, f.source_after);
+        d = amount(&mut w, &mut raw, f.destination_before);
+        e = amount(&mut w, &mut raw, f.destination_after);
+    }
+    if !a || !b || !c || !d || !e {
+        return false;
+    }
+    encoder::finish_field(&mut w, &mut raw, body);
+    encoder::finish_field(&mut w, &mut raw, kind);
+    let name = b"iroha_data_model::fastpq::FastpqExecutionEffectV1";
+    let made = finish(&w, &mut raw, &name);
+    let n = match made {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let ok = append_frame(&mut journal, &raw, n);
+    ok
+}
+pub fn transfer(
+    journal: &mut Journal,
+    asset: [u8; 16],
+    incarnation: [u8; 32],
+    payer: [u8; 32],
+    destination: [u8; 32],
+    amount: quantity::Quantity,
+    facts: Facts,
+) -> bool {
+    if quantity::checked_sub(facts.source_before, amount) != Some(facts.source_after)
+        || quantity::checked_add(facts.destination_before, amount)
+            != Some(facts.destination_after) {
+        return false;
+    }
+    let ok = apply_effect(
+        &mut journal,
+        asset,
+        incarnation,
+        payer,
+        destination,
+        amount,
+        facts,
+        false,
+    );
+    ok
+}
+pub fn fee(
+    journal: &mut Journal,
+    asset: [u8; 16],
+    incarnation: [u8; 32],
+    payer: [u8; 32],
+    amount: quantity::Quantity,
+    facts: Facts,
+) -> bool {
+    if quantity::checked_sub(facts.fee_before, amount) != Some(facts.fee_after)
+        || quantity::checked_sub(facts.supply_before, amount) != Some(facts.supply_after) {
+        return false;
+    }
+    let ok = apply_effect(&mut journal, asset, incarnation, payer, payer, amount, facts, true);
+    ok
+}
+fn incarnation(claims: &mut [u8], i: usize, uid: [u8; 16], inc: [u8; 32]) -> bool {
+    if !transfer_input::valid_definition(uid) || (inc[31] & 1) == 0 {
+        return false;
+    }
+    let mut bare = [0u8; 32];
+    let n = payload::write_array(&mut bare, 0, Layout::Compact, &uid);
+    if n != Some(32usize) {
+        return false;
+    }
+    let mut val = [0u8; 33];
+    val[0] = 32;
+    let mut k: usize = 0;
+    while k < 32
+        decreases 32 - k
+    {
+        val[k + 1] = inc[k];
+        k += 1;
+    }
+    let key = match world_snapshot::value_hash(&bare, 0, bare.len()) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let value = match world_snapshot::value_hash(&val, 0, val.len()) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let name = b"world.axt_asset_incarnations";
+    let ok = world_snapshot::claim(&mut claims, i, &name, key, Some(value));
+    ok
+}
+pub fn verify_assets(
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+    asset: [u8; 16],
+    inc: [u8; 32],
+    fee_asset: [u8; 16],
+    fee_inc: [u8; 32],
+) -> bool {
+    let mut claims = [0u8; 288];
+    let roles = b"world.roles";
+    let empty = world_snapshot::table_count(&mut claims, 0, &roles, 0);
+    let primary = incarnation(&mut claims, 1, asset, inc);
+    let mut num: usize = 2;
+    if asset == fee_asset {
+        if inc != fee_inc {
+            return false;
+        }
+    } else {
+        let secondary = incarnation(&mut claims, 2, fee_asset, fee_inc);
+        if !secondary {
+            return false;
+        }
+        num = 3;
+    }
+    if !empty
+        || !primary
+        || !world_snapshot::verify(
+            &world,
+            used,
+            asset_rows::baseline_schema(),
+            root,
+            &claims,
+            num,
+        ) {
+        return false;
+    }
+    true
+}

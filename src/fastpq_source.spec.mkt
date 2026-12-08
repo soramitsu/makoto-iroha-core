@@ -1,0 +1,113 @@
+/// A completed ordinary invocation on static lane zero in the Global dataspace.
+#[derive(Copy)]
+pub struct Entry {
+    pub network: [u8; 32],
+    pub height: u64,
+    pub lane_incarnation: [u8; 32],
+    pub input: [u8; 32],
+}
+
+/// Ordered hash of versioned compact network input wires in the original proposal.
+pub fn wire_set(proposal: &[u8], used: usize) -> Option<[u8; 32]>;
+
+/// Construct the mandatory original source-entry frame for an ordinary network invocation.
+/// The caller obtains lane incarnation from its trusted genesis/runtime lane configuration.
+pub fn entry(source: Entry, out: &mut [u8]) -> Option<usize>;
+
+/// Construct a nominal context frame for the committed complete-effect tape.
+pub fn context(source: Entry, out: &mut [u8]) -> Option<usize>;
+
+/// Start the journal consumed by the local native execution adapter.
+#[derive(Copy)]
+pub struct Journal {
+    source: Entry,
+    count: u32,
+    chain: [u8; 32],
+}
+pub fn begin(source: Entry) -> Journal;
+
+pub fn effects(journal: Journal) -> Option<[u8; 32]>;
+
+#[derive(Copy)]
+pub struct Statement {
+    pub entry: Entry,
+    pub position: u32,
+    pub ordinal: u32,
+    pub count: u32,
+    pub effects: [u8; 32],
+    pub time_ms: u64,
+    pub permission_root: [u8; 32],
+    pub wire_set: [u8; 32],
+}
+/// Encode a nonempty source statement for a completed original quantity tape.
+pub fn statement(leaf: Statement, out: &mut [u8]) -> Option<usize>;
+
+/// Running census of all locally derived invocations and nonempty statement leaves.
+#[derive(Copy)]
+pub struct Census {
+    network: [u8; 32],
+    height: u64,
+    expected: u32,
+    entries: u32,
+    statements: u32,
+    hash: blake2::Stream,
+    tree: iroha_merkle::Frontier,
+}
+pub fn census(network: [u8; 32], height: u64, expected: u32) -> Census;
+/// Append the exact locally generated source and optional nonempty statement in source order.
+pub fn observe(
+    c: &mut Census,
+    s: Entry,
+    journal: Journal,
+    time: u64,
+    perm: [u8; 32],
+    txs: [u8; 32],
+) -> bool;
+/// Finish the mandatory Complete D7 frame after all expected invocations were submitted.
+pub fn close(c: Census, out: &mut [u8]) -> Option<usize>;
+
+/// Physical quantities from local execution in publication order. A missing balance is zero.
+/// source and destination bracket the accepted business transfer; fee values bracket the direct burn.
+#[derive(Copy)]
+pub struct Facts {
+    pub source_before: quantity::Quantity,
+    pub source_after: quantity::Quantity,
+    pub destination_before: quantity::Quantity,
+    pub destination_after: quantity::Quantity,
+    pub fee_before: quantity::Quantity,
+    pub fee_after: quantity::Quantity,
+    pub supply_before: quantity::Quantity,
+    pub supply_after: quantity::Quantity,
+}
+
+/// Append the locally committed business transfer, then append its fee burn separately.
+pub fn transfer(
+    journal: &mut Journal,
+    asset: [u8; 16],
+    incarnation: [u8; 32],
+    payer: [u8; 32],
+    destination: [u8; 32],
+    amount: quantity::Quantity,
+    facts: Facts,
+) -> bool;
+/// Append a retained direct fee burn for an accepted or rejected business invocation.
+pub fn fee(
+    journal: &mut Journal,
+    asset: [u8; 16],
+    incarnation: [u8; 32],
+    payer: [u8; 32],
+    amount: quantity::Quantity,
+    facts: Facts,
+) -> bool;
+
+/// Authenticate the original asset incarnation(s) and the empty role-derived permission tree
+/// against the complete predecessor. The lane incarnation comes from the chain's validated lineage.
+pub fn verify_assets(
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+    asset: [u8; 16],
+    inc: [u8; 32],
+    fee_asset: [u8; 16],
+    fee_inc: [u8; 32],
+) -> bool;
