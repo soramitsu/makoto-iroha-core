@@ -1,0 +1,230 @@
+fn byte() -> u8
+    uses io
+{
+    match read_byte() {
+        Some(n) => n,
+        None => {
+            assert false;
+            return 0;
+        }
+    }
+}
+
+fn word() -> u64
+    uses io
+{
+    let mut value = 0u64;
+    let mut i: usize = 0;
+    while i < 8
+        decreases 8 - i
+    {
+        let x = byte();
+        value |= (x as u64) << ((i * 8) as u32);
+        i += 1;
+    }
+    value
+}
+
+fn read(data: &mut [u8], n: usize)
+    uses io
+{
+    assert n <= data.len();
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        data[i] = byte();
+        i += 1;
+    }
+}
+
+fn digest() -> [u8; 32]
+    uses io
+{
+    let mut out = [0u8; 32];
+    read(&mut out, 32);
+    out
+}
+
+fn sized(dst: &mut [u8]) -> usize
+    uses io
+{
+    let n = word() as usize;
+    read(&mut dst, n);
+    n
+}
+
+/// Compare every verified prefix with the actual stock history under the two explicit opening cuts.
+fn history(world: &mut [u8], schedule: &mut [u8], parameters: &mut [u8], preimage: &mut [u8]) -> u8
+    uses io
+{
+    let network = digest();
+    let instance = digest();
+    let mut prior_world = digest();
+    let mut w = sized(&mut world);
+    let mut s = sized(&mut schedule);
+    let mut p = sized(&mut parameters);
+    let schema = asset_rows::baseline_schema();
+    let mut authority = match ordinary_topology::initial(
+        instance,
+        network,
+        1,
+        network,
+        schema,
+        prior_world,
+        &world,
+        w,
+        &schedule,
+        s,
+        &parameters,
+        p,
+    ) {
+        Some(v) => v,
+        None => {
+            return 1;
+        }
+    };
+    let mut anchor = network;
+    let mut h = 2u64;
+    while h <= 20
+        decreases 21 - h
+    {
+        let block = digest();
+        let r = digest();
+        let iroha_hash = digest();
+        let opening = digest();
+        let closing = digest();
+        let mut qc = [0u8; 2048];
+        let q = sized(&mut qc);
+        let cert = match qc_wire::decode_frame(&qc, q) {
+            Some(v) => v,
+            None => {
+                return 2;
+            }
+        };
+        let n = sized(&mut preimage);
+        let span = payload::Span { start: 0, end: n };
+        let contiguous = certified_outputs::world_extends(&preimage, span, h, r, prior_world);
+        if contiguous != (h != 9)
+            || !certified_outputs::world_extends(&preimage, span, h, r, opening)
+            || certified_outputs::world_extends(&preimage, span, h, r, network) {
+            return 3;
+        }
+        let mut pulse = [0u8; 1024];
+        let used = sized(&mut pulse);
+        let wrong = sized(&mut qc);
+        let original = payload::Span { start: 0, end: used };
+        if !certified_outputs::control_matches(&preimage, span, h, r, &pulse, original)
+            || certified_outputs::control_matches(
+                &preimage,
+                span,
+                h,
+                r,
+                &qc,
+                payload::Span { start: 0, end: wrong },
+            ) {
+            return 4;
+        }
+        w = sized(&mut world);
+        s = sized(&mut schedule);
+        p = sized(&mut parameters);
+        let next = match ordinary_topology::after_epoch(
+            anchor,
+            &authority,
+            0,
+            block,
+            r,
+            &cert,
+            &preimage,
+            n,
+            network,
+            schema,
+            &world,
+            w,
+            &schedule,
+            s,
+            &parameters,
+            p,
+        ) {
+            Some(t) => t,
+            None => {
+                print_uint(h);
+                println();
+                return 5;
+            }
+        };
+        if h == 10 || h == 20 {
+            let denied = ordinary_topology::after_epoch(
+                iroha_hash,
+                &authority,
+                0,
+                block,
+                r,
+                &cert,
+                &preimage,
+                n,
+                network,
+                schema,
+                &world,
+                w,
+                &schedule,
+                s,
+                &parameters,
+                p,
+            );
+            if denied != None {
+                return 6;
+            }
+        }
+        let expected = digest();
+        let epoch = word();
+        let seats = word() as usize;
+        if seats != next.seats
+            || next.context.height != h + 1
+            || next.context.epoch != epoch
+            || next.context.epoch_context != expected {
+            return 7;
+        }
+        let mut i: usize = 0;
+        while i < seats
+            decreases seats - i
+        {
+            let position = word();
+            if next.permutation[i] as u64 != position {
+                return 8;
+            }
+            i += 1;
+        }
+        let leader = word();
+        let proxy = word();
+        let mask = word() as u32;
+        let roles = match round_parent::roles(&next.permutation, next.seats, h + 1, 0, 0) {
+            Some(v) => v,
+            None => {
+                return 9;
+            }
+        };
+        if leader != next.leader as u64
+            || next.set_a != mask
+            || roles.proxy_tail as u64 != proxy
+            || next.eligible_mask != mask
+            || next.stage != 0 {
+            return 10;
+        }
+        prior_world = closing;
+        anchor = iroha_hash;
+        authority = next;
+        h += 1;
+    }
+    0
+}
+fn main() -> u8
+    uses io
+{
+    history(
+        &mut scratch_bytes(131072),
+        &mut scratch_bytes(65535),
+        &mut scratch_bytes(8192),
+        &mut scratch_bytes(65535),
+    )
+}

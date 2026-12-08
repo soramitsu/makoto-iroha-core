@@ -1,0 +1,220 @@
+fn array_hash(value: [u8; 32]) -> Option<[u8; 32]> {
+    let mut packed = [0u8; 64];
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        packed[i * 2] = 1;
+        packed[i * 2 + 1] = value[i];
+        i += 1;
+    }
+    world_snapshot::value_hash(&packed, 0, 64)
+}
+
+fn next_cursor(link: &beacon_pulse::Link, height: u64) -> Option<[u8; 32]> {
+    let mut wire = [0u8; 84];
+    wire[0] = 32;
+    wire[33] = 32;
+    wire[66] = 8;
+    wire[75] = 8;
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        wire[1 + i] = link.id[i];
+        wire[34 + i] = link.seed[i];
+        i += 1;
+    }
+    let okay = payload::write_word(&mut wire, 67, 8, height);
+    if okay != Some(75usize) {
+        return None;
+    }
+    world_snapshot::value_hash(&wire, 0, wire.len())
+}
+
+fn advancing(previous: &[u8], size: usize, height: u64) -> bool {
+    if size == 0 {
+        return true;
+    }
+    if size != 84
+        || size > previous.len()
+        || previous[0] != 32
+        || previous[33] != 32
+        || previous[66] != 8
+        || previous[75] != 8 {
+        return false;
+    }
+    let mut id = false;
+    let mut seed = false;
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        id = id || previous[1 + i] != 0;
+        seed = seed || previous[34 + i] != 0;
+        i += 1;
+    }
+    let earlier = compact_record::word(&previous, payload::Span { start: 67, end: 75 }, 8);
+    match earlier {
+        Some(h) => id && seed && h < height,
+        None => false,
+    }
+}
+
+pub fn writes(
+    world: &[u8],
+    world_len: usize,
+    root: [u8; 32],
+    network: [u8; 32],
+    current: &epoch_boundary::InitialEpoch,
+    parent: &beacon_pulse::Parent,
+    active: [u8; 32],
+    retained: &[u8],
+    retained_len: usize,
+    previous: &[u8],
+    previous_len: usize,
+    pulse: &[u8],
+    pulse_len: usize,
+    before: &mut [u8],
+    after: &mut [u8],
+    at: usize,
+) -> Option<beacon_pulse::Link> {
+    let h = current.context.height;
+    if !current.npos
+        || h < 2
+        || h == u64::MAX
+        || h + 1 != current.last_height
+        || before.len() / 96 < 2
+        || after.len() / 96 < 2
+        || at > before.len() / 96 - 2
+        || at > after.len() / 96 - 2
+        || !advancing(&previous, previous_len, h) {
+        return None;
+    }
+    let retained_value = match world_snapshot::value_hash(&retained, 0, retained_len) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let active_value = match array_hash(active) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let key = [0u8; 8];
+    let singleton = match world_snapshot::value_hash(&key, 0, 8) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let previous_value = if previous_len == 0 {
+        None
+    } else {
+        world_snapshot::value_hash(&previous, 0, previous_len)
+    };
+    let active_name = b"world.global_beacon_active_session";
+    let sessions_name = b"world.global_beacon_key_sessions";
+    let latest_name = b"world.global_beacon_latest_pulse";
+    let pulses_name = b"world.global_beacon_pulses";
+    let mut claims = [0u8; 480];
+    let a = world_snapshot::claim(&mut claims, 0, &active_name, singleton, Some(active_value));
+    let b = world_snapshot::table_count(&mut claims, 1, &active_name, 1);
+    let c = world_snapshot::claim(
+        &mut claims,
+        2,
+        &sessions_name,
+        active_value,
+        Some(retained_value),
+    );
+    let d = world_snapshot::claim(&mut claims, 3, &latest_name, singleton, previous_value);
+    let mut count: usize = 4;
+    if previous_len == 0 {
+        let empty = world_snapshot::table_count(&mut claims, 4, &pulses_name, 0);
+        if !empty {
+            return None;
+        }
+        count = 5;
+    }
+    if !a
+        || !b
+        || !c
+        || !d
+        || !world_snapshot::verify(
+            &world,
+            world_len,
+            asset_rows::baseline_schema(),
+            root,
+            &claims,
+            count,
+        ) {
+        return None;
+    }
+    let session = match beacon_pulse::retained_session(
+        &retained,
+        retained_len,
+        network,
+        active,
+        &current,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let link = match beacon_pulse::verify(&pulse, pulse_len, &session, current.context, &parent) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let pulse_key = match array_hash(link.id) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let pulse_value = match world_snapshot::value_hash(&pulse, 40, pulse_len) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let cursor = match next_cursor(&link, h) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut old_rows = [0u8; 192];
+    let mut new_rows = [0u8; 192];
+    let a = world_snapshot::claim(&mut old_rows, 0, &latest_name, singleton, previous_value);
+    let b = world_snapshot::claim(&mut new_rows, 0, &latest_name, singleton, Some(cursor));
+    let c = world_snapshot::claim(&mut old_rows, 1, &pulses_name, pulse_key, None);
+    let d = world_snapshot::claim(&mut new_rows, 1, &pulses_name, pulse_key, Some(pulse_value));
+    if !a
+        || !b
+        || !c
+        || !d
+        || !world_snapshot::verify(
+            &world,
+            world_len,
+            asset_rows::baseline_schema(),
+            root,
+            &old_rows,
+            2,
+        ) {
+        return None;
+    }
+    let mut i: usize = 0;
+    while i < 192
+        decreases 192 - i
+    {
+        before[at * 96 + i] = old_rows[i];
+        after[at * 96 + i] = new_rows[i];
+        i += 1;
+    }
+    Some(link)
+}

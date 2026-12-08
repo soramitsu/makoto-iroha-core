@@ -44,6 +44,10 @@ fn ready(data: &[u8], entry: Span, height: u64) -> Option<Slot> {
     if !done(&r) || word(&data, h, 8) != Some(height) {
         return None;
     }
+    slot_parameters(&data, epoch, params)
+}
+
+fn slot_parameters(data: &[u8], epoch: Span, params: Span) -> Option<Slot> {
     let mut p = reader(&data, params);
     let mut i: usize = 0;
     let mut cadence = 0u64;
@@ -95,7 +99,7 @@ fn retained_slot(
     size: usize,
     height: u64,
     prior: &[u8],
-    cut: Option<certified_outputs::OrdinaryWorld>,
+    cut: Option<certified_outputs::EpochWorld>,
 ) -> Option<Slot> {
     if height < 2 || height == u64::MAX {
         return None;
@@ -125,6 +129,34 @@ fn retained_slot(
         decreases 3 - i
     {
         let f = field(&schedule, &mut rs);
+        if i == 2 {
+            match cut {
+                Some(v) => {
+                    if v.pending {
+                        if !done(&rs) || !equal(&schedule, f, &prior, v.following) {
+                            return None;
+                        }
+                        let pending = match slot_parameters(
+                            &prior,
+                            epoch,
+                            v.world.following_parameters,
+                        ) {
+                            Some(p) => p,
+                            None => {
+                                return None;
+                            }
+                        };
+                        second.window_maximum = if pending.maximum > largest {
+                            pending.maximum
+                        } else {
+                            largest
+                        };
+                        return Some(second);
+                    }
+                },
+                None => {}
+            }
+        }
         let slot = match ready(&schedule, f, height - 1 + (i as u64)) {
             Some(v) => v,
             None => {
@@ -133,10 +165,16 @@ fn retained_slot(
         };
         match cut {
             Some(v) => {
-                if (i == 0 && !equal(&schedule, slot.epoch, &prior, v.epoch))
-                    || (i == 1 && !equal(&schedule, slot.parameters, &prior, v.next_parameters))
+                if (i == 0 && !equal(&schedule, slot.epoch, &prior, v.world.epoch))
+                    || (i == 1
+                        && !equal(&schedule, slot.parameters, &prior, v.world.next_parameters))
                     || (i == 2
-                        && !equal(&schedule, slot.parameters, &prior, v.following_parameters)) {
+                        && !equal(
+                            &schedule,
+                            slot.parameters,
+                            &prior,
+                            v.world.following_parameters,
+                        )) {
                     return None;
                 }
             },
@@ -145,7 +183,14 @@ fn retained_slot(
         if i == 0 {
             epoch = slot.epoch;
         } else if !equal(&schedule, epoch, &schedule, slot.epoch) {
-            return None;
+            let rollover = match cut {
+                Some(v) => v.boundary,
+                None => false,
+            };
+            if !rollover || i != 1 {
+                return None;
+            }
+            epoch = slot.epoch;
         }
         if slot.maximum > largest {
             largest = slot.maximum;
@@ -250,7 +295,7 @@ fn retained(
     parameters: &[u8],
     params_len: usize,
     prior: &[u8],
-    cut: Option<certified_outputs::OrdinaryWorld>,
+    cut: Option<certified_outputs::EpochWorld>,
 ) -> Option<Initial> {
     let cv = match world_snapshot::value_hash(&schedule, 0, schedule_len) {
         Some(v) => v,
@@ -286,16 +331,33 @@ fn retained(
             return None;
         }
     };
-    let e = match epoch_boundary::initial_epoch(&schedule, slot.epoch, instance, network) {
+    let e = match epoch_boundary::admitted_epoch(&schedule, slot.epoch, instance, network, height) {
         Some(v) => v,
         None => {
             return None;
         }
     };
-    if e.last_height < height + 1 || slot.window_maximum > (e.layout.max_payload as u64) {
+    let admitted_height = match cut {
+        Some(v) => if v.pending {
+            e.npos
+                && e.last_height == height
+                && equal(
+                    &prior,
+                    v.predecessor,
+                    &e.context.epoch_context,
+                    Span { start: 0, end: 32 },
+                )
+        } else if v.boundary {
+            e.npos && e.first_height == height && e.last_height >= height + 1
+        } else {
+            e.last_height >= height + 1
+        },
+        None => height == 2 && e.context.epoch == 0 && e.first_height == 1 && e.last_height >= 3,
+    };
+    if !admitted_height || slot.window_maximum > (e.layout.max_payload as u64) {
         return None;
     }
-    let round = match height_two_topology::initial(
+    let round = match height_two_topology::epoch_round(
         e.context,
         &e.admitted,
         &e.keys,
@@ -424,9 +486,84 @@ pub fn after_retained(
     parameters: &[u8],
     params_len: usize,
 ) -> Option<Initial> {
-    if parent.context.height < 2
-        || parent.context.height > u64::MAX - 2
-        || parent.context.epoch != 0 {
+    advance_certified(
+        &parent,
+        next_demoted,
+        parent_block,
+        parent_result,
+        &stored_qc,
+        &preimage,
+        preimage_len,
+        network,
+        schema,
+        &snapshot,
+        snapshot_len,
+        &schedule,
+        schedule_len,
+        &parameters,
+        params_len,
+        None,
+    )
+}
+
+/// The caller binds the anchor to the actual authenticated preceding Iroha block.
+pub fn after_epoch(
+    anchor: [u8; 32],
+    parent: &Initial,
+    next_demoted: u32,
+    parent_block: [u8; 32],
+    parent_result: [u8; 32],
+    stored_qc: &qc_wire::Certificate,
+    preimage: &[u8],
+    preimage_len: usize,
+    network: [u8; 32],
+    schema: [u8; 32],
+    snapshot: &[u8],
+    snapshot_len: usize,
+    schedule: &[u8],
+    schedule_len: usize,
+    parameters: &[u8],
+    params_len: usize,
+) -> Option<Initial> {
+    advance_certified(
+        &parent,
+        next_demoted,
+        parent_block,
+        parent_result,
+        &stored_qc,
+        &preimage,
+        preimage_len,
+        network,
+        schema,
+        &snapshot,
+        snapshot_len,
+        &schedule,
+        schedule_len,
+        &parameters,
+        params_len,
+        Some(anchor),
+    )
+}
+
+fn advance_certified(
+    parent: &Initial,
+    next_demoted: u32,
+    parent_block: [u8; 32],
+    parent_result: [u8; 32],
+    stored_qc: &qc_wire::Certificate,
+    preimage: &[u8],
+    preimage_len: usize,
+    network: [u8; 32],
+    schema: [u8; 32],
+    snapshot: &[u8],
+    snapshot_len: usize,
+    schedule: &[u8],
+    schedule_len: usize,
+    parameters: &[u8],
+    params_len: usize,
+    anchor: Option<[u8; 32]>,
+) -> Option<Initial> {
+    if parent.context.height < 2 || parent.context.height > u64::MAX - 2 {
         return None;
     }
     let r = match round_parent::with_demotion(
@@ -445,7 +582,7 @@ pub fn after_retained(
             return None;
         }
     };
-    let cut = match certified_outputs::ordinary_world(
+    let cut = match certified_outputs::epoch_world(
         &preimage,
         preimage_len,
         parent.context.height,
@@ -457,12 +594,15 @@ pub fn after_retained(
             return None;
         }
     };
+    if (cut.pending || cut.boundary) && anchor == None {
+        return None;
+    }
     let mut next = match retained(
         parent.context.instance,
         network,
         parent.context.height + 1,
         schema,
-        cut.root,
+        cut.world.root,
         &snapshot,
         snapshot_len,
         &schedule,
@@ -477,6 +617,69 @@ pub fn after_retained(
             return None;
         }
     };
+    if cut.boundary {
+        let expected = match anchor {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let next_epoch = match epoch_boundary::successor(
+            &preimage,
+            preimage_len,
+            &parent_result,
+            parent.context,
+        ) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if next_epoch.selection_anchor != expected
+            || next_epoch.first != next.context.height
+            || next_epoch.epoch != next.context.epoch
+            || next_epoch.context != next.context.epoch_context
+            || !qc_wire::roster_matches(
+                &next_epoch.admitted,
+                next.context,
+                &next.keys,
+                next.key_bytes,
+            )
+            || next.demotion_window != parent.demotion_window {
+            return None;
+        }
+        let same_roster = equal(
+            &next.keys,
+            Span { start: 0, end: next.key_bytes },
+            &parent.keys,
+            Span { start: 0, end: parent.key_bytes },
+        );
+        if !same_roster && next_demoted != 0 {
+            return None;
+        }
+        let roles = match round_parent::roles(
+            &next.permutation,
+            next.seats,
+            next.context.height,
+            0,
+            next_demoted,
+        ) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        next.leader = roles.leader as usize;
+        next.set_a = roles.set_a;
+        next.demoted = next_demoted;
+        next.stage = r.stage;
+        next.eligible_mask = if r.stage == 0 {
+            roles.set_a
+        } else {
+            (1u32 << (next.seats as u32)) - 1
+        };
+        return Some(next);
+    }
     next.context.height = parent.context.height;
     if next.demotion_window != parent.demotion_window
         || next.permutation != parent.permutation

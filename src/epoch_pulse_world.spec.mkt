@@ -1,0 +1,21 @@
+/// Admitted native pulse and the two World-table writes from its original wire.
+/// The caller composes these with the independently derived lagged schedule
+/// and the application's ordinary writes; the sender cannot supply a post-World.
+pub fn writes(
+    world: &[u8],
+    world_len: usize,
+    root: [u8; 32],
+    network: [u8; 32],
+    current: &epoch_boundary::InitialEpoch,
+    parent: &beacon_pulse::Parent,
+    active: [u8; 32],
+    retained: &[u8],
+    retained_len: usize,
+    previous: &[u8],
+    previous_len: usize,
+    pulse: &[u8],
+    pulse_len: usize,
+    before: &mut [u8],
+    after: &mut [u8],
+    at: usize,
+) -> Option<beacon_pulse::Link>;

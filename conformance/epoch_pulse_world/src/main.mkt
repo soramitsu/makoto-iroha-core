@@ -1,0 +1,177 @@
+fn byte() -> u8
+    uses io
+{
+    match read_byte() {
+        Some(n) => n,
+        None => {
+            assert false;
+            return 0;
+        }
+    }
+}
+
+fn word() -> u64
+    uses io
+{
+    let mut value = 0u64;
+    let mut i: usize = 0;
+    while i < 8
+        decreases 8 - i
+    {
+        let x = byte();
+        value |= (x as u64) << ((i * 8) as u32);
+        i += 1;
+    }
+    value
+}
+
+fn read(data: &mut [u8], n: usize)
+    uses io
+{
+    assert n <= data.len();
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        data[i] = byte();
+        i += 1;
+    }
+}
+
+fn digest() -> [u8; 32]
+    uses io
+{
+    let mut out = [0u8; 32];
+    read(&mut out, 32);
+    out
+}
+
+fn sized(dst: &mut [u8]) -> usize
+    uses io
+{
+    let n = word() as usize;
+    read(&mut dst, n);
+    n
+}
+
+fn run(world: &mut [u8]) -> u8
+    uses io
+{
+    let root = digest();
+    let expected = digest();
+    let net = digest();
+    let instance = digest();
+    let context = digest();
+    let height = word();
+    let mut epoch = [0u8; 8192];
+    let n = sized(&mut epoch);
+    let current = match epoch_boundary::admitted_epoch(
+        &epoch,
+        payload::Span { start: 0, end: n },
+        instance,
+        net,
+        height,
+    ) {
+        Some(v) => v,
+        None => {
+            return 1;
+        }
+    };
+    if current.context.epoch_context != context {
+        return 1;
+    }
+    let core = digest();
+    let parent_result = digest();
+    let iroha = digest();
+    let parent = beacon_pulse::Parent { core: core, result_hash: parent_result, iroha: iroha };
+    let active = digest();
+    let mut retained = [0u8; 65535];
+    let session_size = sized(&mut retained);
+    let mut previous = [0u8; 100];
+    let latest_size = sized(&mut previous);
+    let mut pulse = [0u8; 1024];
+    let pulse_size = sized(&mut pulse);
+    let mut schedule = [0u8; 32768];
+    let schedule_size = sized(&mut schedule);
+    let mut params = [0u8; 8192];
+    let params_size = sized(&mut params);
+    let world_size = sized(&mut world);
+    let mut before = [0u8; 288];
+    let mut after = [0u8; 288];
+    let wrote = epoch_pulse_world::writes(
+        &world,
+        world_size,
+        root,
+        net,
+        &current,
+        &parent,
+        active,
+        &retained,
+        session_size,
+        &previous,
+        latest_size,
+        &pulse,
+        pulse_size,
+        &mut before,
+        &mut after,
+        1,
+    );
+    let link = match wrote {
+        Some(v) => v,
+        None => {
+            return 1;
+        }
+    };
+    let mut next = [0u8; 32768];
+    let rolled = epoch_window::pending(
+        &schedule,
+        schedule_size,
+        current.context,
+        net,
+        &params,
+        params_size,
+        &mut next,
+    );
+    let new_size = match rolled {
+        Some(v) => v,
+        None => {
+            return 1;
+        }
+    };
+    let first = match world_snapshot::value_hash(&schedule, 0, schedule_size) {
+        Some(v) => v,
+        None => {
+            return 1;
+        }
+    };
+    let last = match world_snapshot::value_hash(&next, 0, new_size) {
+        Some(v) => v,
+        None => {
+            return 1;
+        }
+    };
+    let path = b"world.consensus_schedule";
+    let a = world_snapshot::cell(&mut before, 0, &path, first);
+    let b = world_snapshot::cell(&mut after, 0, &path, last);
+    if !a || !b {
+        return 1;
+    }
+    let post = world_snapshot::updated_root(
+        &world,
+        world_size,
+        asset_rows::baseline_schema(),
+        root,
+        &before,
+        &after,
+        3,
+    );
+    match post {
+        Some(v) => if v == expected { 0 } else { 2 },
+        None => 1,
+    }
+}
+fn main() -> u8
+    uses io
+{
+    run(&mut scratch_bytes(131072))
+}
