@@ -68,3 +68,11 @@ pub fn write_beacon(control: &Control, w: &mut encoder::Writer, out: &mut [u8]);
 pub fn array_hash(value: [u8; 32]) -> Option<[u8; 32]>;
 /// World value commitment of the verified latest Global pulse cursor, round zero.
 pub fn next_cursor(link: &beacon_pulse::Link, height: u64) -> Option<[u8; 32]>;
+
+/// Read the ready middle slot and bind its epoch to this exact context. The caller authenticates the schedule cell.
+pub fn scheduled_epoch(
+    schedule: &[u8],
+    schedule_size: usize,
+    network: [u8; 32],
+    context: sumeragi::Context,
+) -> Option<epoch_boundary::InitialEpoch>;

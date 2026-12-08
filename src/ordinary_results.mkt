@@ -427,6 +427,13 @@ pub fn meter(data: &[u8], wrapped: Span) -> Option<Meter> {
     if grant_history::direct_instruction(&data, wrapped) != None {
         return Some(Meter { kind: OperationKind::Permission, gas: 96, reserved: false });
     }
+    if beacon_dkg::lifecycle(&data, wrapped) {
+        return Some(Meter {
+            kind: OperationKind::BeaconInstallation,
+            gas: beacon_dkg::gas(),
+            reserved: false,
+        });
+    }
     match asset_amount_isi::ordinary_log_gas(&data, wrapped) {
         Some(n) => Some(Meter { kind: OperationKind::Log, gas: n, reserved: false }),
         None => None,
@@ -452,6 +459,7 @@ fn permits_decision(kind: OperationKind, code: u8) -> bool {
         OperationKind::Metadata => code >= 133 && code <= 136,
         OperationKind::Permission => code >= 139 && code <= 141,
         OperationKind::Log => false,
+        OperationKind::BeaconInstallation => false,
     }
 }
 
@@ -483,6 +491,9 @@ pub fn operation(
                 return None;
             }
         };
+        if item.kind == OperationKind::BeaconInstallation && batch.count != 1 {
+            return None;
+        }
         if decision == Some(1u8) && item.reserved {
             return None;
         }
