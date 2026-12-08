@@ -7,3 +7,8 @@ pub fn claim(parameters: &[u8], used: usize, claims: &mut [u8], index: usize) ->
 /// Stage the Parameters row for ordinary supply replay. It requires the Global handshake with the recommended DA layout,
 /// lane zero alone and no FX corridor or validation-fee custody registry.
 pub fn ordinary_custody(parameters: &[u8], used: usize, claims: &mut [u8], index: usize) -> bool;
+
+/// Project the signed Nexus/AMX fingerprint in the Global handshake from
+/// ordinary Parameters. The caller authenticates this exact Parameters value
+/// against the predecessor World before using it to open a genesis projection.
+pub fn nexus_amx(parameters: &[u8], used: usize) -> Option<[u8; 32]>;

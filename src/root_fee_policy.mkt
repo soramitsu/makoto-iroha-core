@@ -292,6 +292,7 @@ fn read(
     claims: &mut [u8],
     index: usize,
     guard_custody: bool,
+    handshake_text: &mut Span,
 ) -> Option<Schedule> {
     let mut r = compact_record::reader(&parameters, Span { start: 0, end: used });
     let mut i: usize = 0;
@@ -357,6 +358,7 @@ fn read(
                         return None;
                     }
                 };
+                handshake_text = raw;
                 global = recommended_global(&parameters, raw);
                 if !global {
                     return None;
@@ -400,13 +402,28 @@ fn read(
 }
 
 pub fn claim(parameters: &[u8], used: usize, claims: &mut [u8], index: usize) -> Option<Schedule> {
-    let parsed = read(&parameters, used, &mut claims, index, false);
+    let mut text = Span { start: 0, end: 0 };
+    let parsed = read(&parameters, used, &mut claims, index, false, &mut text);
     parsed
 }
 
 pub fn ordinary_custody(parameters: &[u8], used: usize, claims: &mut [u8], index: usize) -> bool {
-    let parsed = read(&parameters, used, &mut claims, index, true);
+    let mut text = Span { start: 0, end: 0 };
+    let parsed = read(&parameters, used, &mut claims, index, true, &mut text);
     parsed != None
+}
+
+pub fn nexus_amx(parameters: &[u8], used: usize) -> Option<[u8; 32]> {
+    let mut claim = [0u8; 96];
+    let mut text = Span { start: 0, end: 0 };
+    let parsed = read(&parameters, used, &mut claim, 0, true, &mut text);
+    if parsed == None {
+        return None;
+    }
+    match genesis_consensus::metadata(&parameters, text) {
+        Some(metadata) => Some(metadata.nexus_amx_context_hash),
+        None => None,
+    }
 }
 
 // Reproduce with conformance/fee_policy_reference.rs.
