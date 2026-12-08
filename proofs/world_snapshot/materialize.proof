@@ -1,24 +1,24 @@
--- @goal world_snapshot::materialize#s4.postcondition.1 sha256:6a91ea3ee821d61da8699808ae7fd55ad53302fbaabd8bfeb9e42d0e476eecc1
+-- @goal world_snapshot::materialize#s4.postcondition.1 sha256:f2e3759326c79eaf468e704a79193b291c83558178a5323817563fd2eb1e4cf3
 intros
 exact ⟨rfl, rfl⟩
 
--- @goal world_snapshot::materialize#s12.postcondition.1 sha256:c98255f051ba69814b90f2d92dbfd2da52dc0561b0020d4405277ef4b0cac99d
+-- @goal world_snapshot::materialize#s12.postcondition.1 sha256:1cfe0b34c3c9bf323c08020af1486b81bc8e683241b9d6afcab59ebdece8c146
 intros
 exact ⟨rfl, rfl⟩
 
--- @goal world_snapshot::materialize#s17.postcondition.1 sha256:ab9b9fbfadcd381fba1c96211bf7a2e17b5864ad55678e4d743d9b21afaf7d86
+-- @goal world_snapshot::materialize#s17.postcondition.1 sha256:bb232b825114a945fc32b9279555d1ab533708e479add4872632bf7a4d53756b
 intros
 exact ⟨rfl, rfl⟩
 
--- @goal world_snapshot::materialize#s24.postcondition.1 sha256:3f25cd27c910fdb5948467f52df5ff5750e1a6c955f051e469daef9987ed87c6
+-- @goal world_snapshot::materialize#s24.postcondition.1 sha256:d8af79116f963ec55125b8d88a6e72d7c1bd2df1b2b1e0e0b673467f3a1ba568
 intros
 exact ⟨rfl, rfl⟩
 
--- @goal world_snapshot::materialize#s36.postcondition.1 sha256:efb870de31ca3c8375aa9edcff31b878113eab0835044dbcf0936543dfe95e68
+-- @goal world_snapshot::materialize#s36.postcondition.1 sha256:9a52deb703025ff07d5ee5a179604e61a563b7e1ac3f42c73b54969335d69e35
 intros
 exact ⟨rfl, rfl⟩
 
--- @goal world_snapshot::materialize#s44.postcondition.1 sha256:c64d3b3b8491698deb7a99e61c7b265a7d1313db9aaff0783e5a3c39ecc3a075
+-- @goal world_snapshot::materialize#s44.postcondition.1 sha256:04d4c6e26274b636a059dbc51196d91d0b72ed580c4cc76316971240d68aca18
 intros
 rename_i h71 h72 h73 h74 h75 h76 h77 h78 h79 h80 h81 h82 h83 refused
 constructor
