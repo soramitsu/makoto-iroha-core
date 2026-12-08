@@ -76,7 +76,80 @@ fn receipt(
     cost && base && bytes && instructions && metered
 }
 
-fn outcome(w: &mut Writer, wire: &mut [u8], verdict: u8) {
+fn outcome(
+    w: &mut Writer,
+    wire: &mut [u8],
+    verdict: u8,
+    proposal: &[u8],
+    batch: transfer_input::Batch,
+    rejected: u32,
+) -> bool {
+    if verdict == 131 || verdict == 132 {
+        if rejected == 0 || rejected as usize > batch.count {
+            return false;
+        }
+        let mut cursor = batch;
+        let mut i = 0u32;
+        let mut id = Span { start: 0, end: 0 };
+        while i < rejected
+            decreases rejected - i
+        {
+            let next = transfer_input::next_box(&proposal, &mut cursor);
+            let wrapped = match next {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+            let op = match account_registration::decode(&proposal, wrapped) {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+            if op.restricted != (verdict == 132 && i + 1 == rejected) {
+                return false;
+            }
+            id = op.id;
+            i += 1;
+        }
+        encoder::write_word(&mut w, &mut wire, 1, 1); // Err
+        let reason = encoder::begin_field(&mut w, &mut wire);
+        encoder::write_tag(&mut w, &mut wire, 2); // Validation
+        let validation = encoder::begin_field(&mut w, &mut wire);
+        if verdict == 132 {
+            encoder::write_tag(&mut w, &mut wire, 0); // NotPermitted
+            let detail = encoder::begin_field(&mut w, &mut wire);
+            let message = b"account registration cannot seed reserved native metadata";
+            encoder::write_string(&mut w, &mut wire, &message);
+            encoder::finish_field(&mut w, &mut wire, detail);
+        } else {
+            encoder::write_tag(&mut w, &mut wire, 2); // InstructionFailed
+            let failed = encoder::begin_field(&mut w, &mut wire);
+            encoder::write_tag(&mut w, &mut wire, 4); // Repetition
+            let repetition = encoder::begin_field(&mut w, &mut wire);
+            word_field(&mut w, &mut wire, 4, 3); // InstructionType::Register
+            let target = encoder::begin_field(&mut w, &mut wire);
+            encoder::write_tag(&mut w, &mut wire, 1); // IdBox::AccountId
+            encoder::write_length(&mut w, &mut wire, (id.end - id.start) as u64);
+            let mut j = id.start;
+            while j < id.end
+                decreases id.end - j
+            {
+                encoder::write_word(&mut w, &mut wire, 1, proposal[j] as u64);
+                j += 1;
+            }
+            encoder::finish_field(&mut w, &mut wire, target);
+            encoder::finish_field(&mut w, &mut wire, repetition);
+            encoder::finish_field(&mut w, &mut wire, failed);
+        }
+        encoder::finish_field(&mut w, &mut wire, validation);
+        encoder::finish_field(&mut w, &mut wire, reason);
+        return true;
+    }
+    if rejected != 0 || (verdict != 1 && verdict != 130) {
+        return false;
+    }
     if verdict == 1 {
         let empty = [0u8; 8];
         encoder::write_result(&mut w, &mut wire, false, &empty);
@@ -97,6 +170,7 @@ fn outcome(w: &mut Writer, wire: &mut [u8], verdict: u8) {
         encoder::finish_field(&mut w, &mut wire, validation);
         encoder::finish_field(&mut w, &mut wire, reason);
     }
+    true
 }
 
 // The caller authenticated this envelope through transfer_input::open. Hash
@@ -150,7 +224,7 @@ pub fn operation(
     batch: transfer_input::Batch,
     decision: Option<u8>,
 ) -> Option<Operation> {
-    if batch.count != 1 {
+    if batch.count == 0 {
         return None;
     }
     let mut cursor = batch;
@@ -161,6 +235,51 @@ pub fn operation(
             return None;
         }
     };
+    match account_registration::decode(&proposal, item) {
+        Some(first) => {
+            if decision != None
+                && decision != Some(1u8)
+                && decision != Some(131u8)
+                && decision != Some(132u8) {
+                return None;
+            }
+            if decision == Some(1u8) && first.restricted {
+                return None;
+            }
+            while cursor.remaining > 0
+                decreases cursor.remaining
+            {
+                let next = transfer_input::next_box(&proposal, &mut cursor);
+                let wrapped = match next {
+                    Some(v) => v,
+                    None => {
+                        return None;
+                    }
+                };
+                let op = match account_registration::decode(&proposal, wrapped) {
+                    Some(v) => v,
+                    None => {
+                        return None;
+                    }
+                };
+                if decision == Some(1u8) && op.restricted {
+                    return None;
+                }
+            }
+            let price = account_registration::gas();
+            if batch.count as u64 > u64::MAX / price {
+                return None;
+            }
+            return Some(Operation {
+                original: item,
+                quantity_instruction: false,
+                registrations: true,
+                gas: batch.count as u64 * price,
+                applied_transfer: false,
+            });
+        }
+        None => {}
+    }
     if cursor.remaining != 0 {
         return None;
     }
@@ -180,6 +299,7 @@ pub fn operation(
             }
             Some(Operation {
                 original: item,
+                registrations: false,
                 quantity_instruction: true,
                 gas: asset_amount_isi::gas(v),
                 applied_transfer: v.kind == Kind::Transfer && decision == Some(1u8),
@@ -192,6 +312,7 @@ pub fn operation(
             match asset_amount_isi::ordinary_log_gas(&proposal, item) {
                 Some(n) => Some(Operation {
                     original: item,
+                    registrations: false,
                     quantity_instruction: false,
                     gas: n,
                     applied_transfer: false,
@@ -210,6 +331,7 @@ fn encode(
     index: u32,
     policy: fee_receipt::Schedule,
     decision: Option<u8>,
+    rejected: u32,
     out: &mut [u8],
     input_hash: &mut [u8; 32],
     applied_transfer: &mut bool,
@@ -229,7 +351,7 @@ fn encode(
             return None;
         }
     };
-    if batch.count != 1 || batch.fee_asset != policy.asset {
+    if batch.fee_asset != policy.asset {
         return None;
     }
     let op = match operation(&proposal, batch, decision) {
@@ -276,7 +398,10 @@ fn encode(
             word_field(&mut w, &mut wire, 4, index as u64);
             let tx_result = encoder::begin_field(&mut w, &mut wire);
             let value = encoder::begin_field(&mut w, &mut wire);
-            outcome(&mut w, &mut wire, verdict);
+            let placed = outcome(&mut w, &mut wire, verdict, &proposal, batch, rejected);
+            if !placed {
+                return None;
+            }
             encoder::finish_field(&mut w, &mut wire, value);
             word_field(&mut w, &mut wire, 8, 0); // per-leg receipts
             let option = encoder::begin_field(&mut w, &mut wire);
@@ -329,6 +454,7 @@ pub fn write_receipt(
         0,
         policy,
         None,
+        0,
         &mut out,
         &mut digest,
         &mut applied,
@@ -344,6 +470,7 @@ pub fn write_output(
     index: u32,
     policy: fee_receipt::Schedule,
     verdict: u8,
+    rejected: u32,
     out: &mut [u8],
     input_hash: &mut [u8; 32],
 ) -> Option<usize> {
@@ -356,6 +483,7 @@ pub fn write_output(
         index,
         policy,
         verdict,
+        rejected,
         &mut out,
         &mut input_hash,
         &mut applied,
@@ -371,6 +499,7 @@ pub fn write_output_with_transfer(
     index: u32,
     policy: fee_receipt::Schedule,
     verdict: u8,
+    rejected: u32,
     out: &mut [u8],
     input_hash: &mut [u8; 32],
     applied_transfer: &mut bool,
@@ -383,6 +512,7 @@ pub fn write_output_with_transfer(
         index,
         policy,
         Some(verdict),
+        rejected,
         &mut out,
         &mut input_hash,
         &mut applied_transfer,
@@ -414,12 +544,14 @@ pub fn roots(
     height: u64,
     policy: fee_receipt::Schedule,
     verdicts: &[u8],
+    rejected: &[u32],
     count: usize,
     input_root: &mut [u8; 32],
     output_root: &mut [u8; 32],
 ) -> bool {
     if count == 0
         || count > verdicts.len()
+        || count > rejected.len()
         || count - 1 > u32::MAX as usize
         || !at_height(&proposal, used, height) {
         return false;
@@ -452,6 +584,7 @@ pub fn roots(
             i as u32,
             policy,
             verdicts[i],
+            rejected[i],
             &mut bare,
             &mut source,
         );

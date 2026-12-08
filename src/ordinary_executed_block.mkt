@@ -340,6 +340,7 @@ fn result_fields(
     header_root: [u8; 32],
     policy: fee_receipt::Schedule,
     verdicts: &[u8],
+    rejected: &[u32],
     total: usize,
     transcripts: &[u8],
     transcript_size: usize,
@@ -347,7 +348,12 @@ fn result_fields(
 ) -> Option<usize> {
     let mut r = reader(&proposal, entries);
     let n = count(&proposal, &mut r);
-    if !r.ok || n == 0 || n != total || n > verdicts.len() || n - 1 > u32::MAX as usize {
+    if !r.ok
+        || n == 0
+        || n != total
+        || n > verdicts.len()
+        || n > rejected.len()
+        || n - 1 > u32::MAX as usize {
         return None;
     }
     let mut inputs = iroha_merkle::empty();
@@ -375,6 +381,7 @@ fn result_fields(
             i as u32,
             policy,
             verdicts[i],
+            rejected[i],
             &mut bare,
             &mut source,
             &mut transferred,
@@ -526,6 +533,7 @@ pub fn write(
     height: u64,
     policy: fee_receipt::Schedule,
     verdicts: &[u8],
+    rejected: &[u32],
     count: usize,
     transcripts: &[u8],
     transcript_size: usize,
@@ -578,6 +586,7 @@ pub fn write(
         identity.entry_root,
         policy,
         &verdicts,
+        &rejected,
         count,
         &transcripts,
         transcript_size,

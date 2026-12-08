@@ -8,7 +8,9 @@ use payload::Span;
 /// are produced by the caller from the authenticated state transition.
 /// Empty predecessor Space Directory manifests and permanent AXT counters authenticate the
 /// empty policy snapshot for this ordinary family. Transfers and fee-paying rolled-back
-/// burns have one committed fragment each, no AXT envelopes, and no authorization transitions.
+/// burns and homogeneous account registration batches have one committed fee fragment each,
+/// no AXT envelopes, and no authorization transitions. The failed instruction index binds
+/// the native typed account refusal to its original transaction instruction.
 /// Scratch holds the intermediate BlockResult. On refusal out keeps its original bytes.
 pub fn write(
     proposal: &[u8],
@@ -17,6 +19,7 @@ pub fn write(
     height: u64,
     policy: fee_receipt::Schedule,
     verdicts: &[u8],
+    rejected: &[u32],
     count: usize,
     transcripts: &[u8],
     transcript_size: usize,

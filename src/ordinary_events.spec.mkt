@@ -1,3 +1,5 @@
+/// A successful initial-executor account registration emits AccountEvent::Created before fee events.
+/// A rejected transaction discards its complete staged account-event list.
 /// Rebuild the ordinary event commitment for one-instruction unscoped Global asset
 /// transactions. The caller authenticates the policy and both asset definition
 /// originals against the predecessor, derives local transaction verdicts, and

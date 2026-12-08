@@ -108,6 +108,7 @@ fn check(
         read(&mut b, 32);
         let mut actual_a = [17u8; 32];
         let mut actual_b = [21u8; 32];
+        let rejected = [0u32;4096];
         let ok = ordinary_results::roots(
             &block,
             block_size,
@@ -115,6 +116,7 @@ fn check(
             height,
             policy,
             &verdicts,
+            &rejected,
             count,
             &mut actual_a,
             &mut actual_b,
@@ -177,6 +179,7 @@ fn check(
             source_index,
             policy,
             verdicts[at],
+            0,
             &mut tiny,
             &mut actual_hash,
         );
@@ -196,6 +199,7 @@ fn check(
         source_index,
         policy,
         verdicts[at],
+        0,
         &mut b,
         &mut actual_hash,
     );

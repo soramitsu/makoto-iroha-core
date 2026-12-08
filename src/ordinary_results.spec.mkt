@@ -1,11 +1,13 @@
 use payload::Span;
 
 /// Typed instruction and exact stock gas. A successful Log and a retained fee
-/// produce no transfer transcript. A rejected business overlay emits none of its transfers.
+/// produce no transfer transcript. A homogeneous batch of native registrations meters every box.
+/// A rejected business overlay emits none of its transfers.
 #[derive(Copy)]
 pub struct Operation {
     pub original: Span,
     pub quantity_instruction: bool,
+    pub registrations: bool,
     pub gas: u64,
     pub applied_transfer: bool,
 }
@@ -35,7 +37,10 @@ pub fn write_receipt(
 /// the verdict. The ordered source index, complete typed result and direct fee
 /// are committed, including empty trigger, batch receipt and emission lists.
 /// Also return the typed external entrypoint digest, which binds the signed
-/// payload and excludes signatures. Refusal leaves both destinations untouched.
+/// payload and excludes signatures. rejected is the one-based index of the native
+/// failed registration for codes 131 (duplicate) and 132 (reserved metadata), zero otherwise.
+/// The typed rejection embeds the exact original AccountId for a repetition.
+/// Refusal leaves both destinations untouched.
 pub fn write_output(
     proposal: &[u8],
     entry: Span,
@@ -44,6 +49,7 @@ pub fn write_output(
     index: u32,
     policy: fee_receipt::Schedule,
     verdict: u8,
+    rejected: u32,
     out: &mut [u8],
     input_hash: &mut [u8; 32],
 ) -> Option<usize>;
@@ -58,6 +64,7 @@ pub fn write_output_with_transfer(
     index: u32,
     policy: fee_receipt::Schedule,
     verdict: u8,
+    rejected: u32,
     out: &mut [u8],
     input_hash: &mut [u8; 32],
     applied_transfer: &mut bool,
@@ -73,6 +80,7 @@ pub fn roots(
     height: u64,
     policy: fee_receipt::Schedule,
     verdicts: &[u8],
+    rejected: &[u32],
     count: usize,
     input_root: &mut [u8; 32],
     output_root: &mut [u8; 32],

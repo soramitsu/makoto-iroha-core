@@ -271,5 +271,59 @@ fn main() {
     let mut extended = base.clone();
     extended.schema_hash = world_state_value_hash_v1(&192u64).unwrap();
     emit(&extended, &[(&long, k(0), None, k(1))], Input::Valid, true);
+    // Read existing and absent positions from the exact same canonical predecessor.
+    let wire = norito::encode_canonical(&base).unwrap();
+    for case in 0..6 {
+        let good = case == 0;
+        let mut raw = wire.clone();
+        let mut pin = *base.root().unwrap().as_ref();
+        if case == 1 {
+            pin[0] ^= 1;
+        }
+        if case == 2 {
+            raw.pop();
+        }
+        stdout.write_all(&[if good { 4 } else { 5 }]).unwrap();
+        stdout.write_all(base.schema_hash.as_ref()).unwrap();
+        stdout.write_all(&pin).unwrap();
+        stdout.write_all(&(raw.len() as u32).to_le_bytes()).unwrap();
+        stdout.write_all(&raw).unwrap();
+        let positions = [(table, 1), (table, 3), (other, 2), (empty, 0)];
+        stdout
+            .write_all(&(positions.len() as u32).to_le_bytes())
+            .unwrap();
+        for (index, (field, key)) in positions.iter().enumerate() {
+            let mut selector = [0u8; 32];
+            selector[31] = 1;
+            let mut value_key = digest(Some(*key));
+            if case == 3 && index == 0 {
+                value_key = [0u8; 32];
+            }
+            if case == 4 && index == 0 {
+                selector = digest(Some(20));
+            }
+            let field = if case == 5 && index == 0 { cell } else { field };
+            stdout
+                .write_all(
+                    world_state_path_hash_v1(field, Kind::Table)
+                        .unwrap()
+                        .as_ref(),
+                )
+                .unwrap();
+            stdout.write_all(&value_key).unwrap();
+            stdout.write_all(&selector).unwrap();
+        }
+        if good {
+            for (field, key) in positions {
+                let found = base.entries.iter().find(|r| {
+                    r.field_id == field
+                        && r.key_hash == Some(world_state_value_hash_v1(&key).unwrap())
+                });
+                stdout
+                    .write_all(&found.map(|r| *r.value_hash.as_ref()).unwrap_or_default())
+                    .unwrap();
+            }
+        }
+    }
     stdout.write_all(&[0]).unwrap();
 }

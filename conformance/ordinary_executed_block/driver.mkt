@@ -84,6 +84,7 @@ fn sample(
         out[i] = 37;
         i += 1;
     }
+    let rejected = [0u32;4096];
     let actual = ordinary_executed_block::write(
         &block,
         used,
@@ -91,6 +92,7 @@ fn sample(
         height,
         policy,
         &verdicts,
+        &rejected,
         count,
         &map,
         map_size,

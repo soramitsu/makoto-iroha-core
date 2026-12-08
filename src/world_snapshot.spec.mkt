@@ -17,6 +17,21 @@ pub fn present(claims: &mut [u8], index: usize, field: &[u8], key: [u8; 32]) -> 
 pub fn table_count(claims: &mut [u8], index: usize, field: &[u8], count: u32) -> bool;
 /// Require the exact canonical value of a singleton World cell.
 pub fn cell(claims: &mut [u8], index: usize, field: &[u8], value: [u8; 32]) -> bool;
+/// Open up to 512 table positions requested with present(). Each output word
+/// is the authenticated value hash or zero for an absent key. The complete
+/// canonical snapshot and its externally authenticated root bind absence.
+/// An invalid position, root, or snapshot leaves the caller's output untouched.
+pub fn read_table_values(
+    wire: &[u8],
+    used: usize,
+    schema: [u8; 32],
+    root: [u8; 32],
+    positions: &[u8],
+    count: usize,
+    values: &mut [u8],
+) -> bool
+    ensures !result ==> values == old(values);
+
 /// Authenticate one canonical, complete baseline WorldStateSnapshotV1 and every supplied claim.
 /// The caller pins the schema independently and obtains the root from a verified Global result.
 pub fn verify(

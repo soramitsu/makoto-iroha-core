@@ -49,6 +49,18 @@ fn run(tag: u8, world: &mut [u8], before: &mut [u8], after: &mut [u8], names: &m
     let count = word();
     assert count <= 513;
     read(&mut before, 96 * count);
+    if tag>=4 {
+        let mut values=[0xedu8; 128];
+        let opened=world_snapshot::read_table_values(&world,used,schema,root,&before,count,&mut values);
+        if opened != (tag==4) {return false;}
+        let mut i:usize=0;
+        while i<128 decreases 128-i {
+            let expected=if opened {byte()} else {0xedu8};
+            if values[i]!=expected {return false;}
+            i+=1;
+        }
+        return true;
+    }
     read(&mut after, 96 * count);
     read(&mut names, 193 * count);
     let mut expected = [0u8;32];
@@ -74,7 +86,7 @@ fn cases(output: &mut [u8]) -> u8
     while i < 1024 decreases 1024 - i {
         let tag = byte();
         if tag == 0 { print_uint(i as u64); println(); return 0; }
-        assert tag >= 1 && tag <= 3;
+        assert tag >= 1 && tag <= 5;
         let equal = run(tag, &mut scratch_bytes(65536), &mut scratch_bytes(49248), &mut scratch_bytes(49248), &mut scratch_bytes(99009), &mut scratch_bytes(65536), &mut output);
         if !equal { print_uint(i as u64); println(); return 1; }
         i += 1;

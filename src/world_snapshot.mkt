@@ -499,6 +499,7 @@ fn authenticate(
     count: usize,
     lanes: &mut [u16; 1024],
     seen: &mut [u32; 512],
+    read_values: bool,
 ) -> Option<u64> {
     if used > 33554432
         || count > 512
@@ -580,7 +581,8 @@ fn authenticate(
         let at = 96 * j;
         let key = hash_at(&claims, at + 32);
         let expected = hash_at(&claims, at + 64);
-        if !valid(hash_at(&claims, at)) {
+        if !valid(hash_at(&claims, at))
+            || (read_values && (!valid(key) || expected != any_value())) {
             return None;
         }
         if key == any_value() {
@@ -590,13 +592,80 @@ fn authenticate(
         } else {
             if (key == [0u8; 32] && !valid(expected))
                 || (key != [0u8; 32] && !valid(key))
-                || ((seen[j] == 0) != (expected == [0u8; 32])) {
+                || (!read_values && ((seen[j] == 0) != (expected == [0u8; 32]))) {
                 return None;
             }
         }
         j += 1;
     }
     Some(n.value)
+}
+
+pub fn read_table_values(
+    wire: &[u8],
+    used: usize,
+    schema: [u8; 32],
+    root: [u8; 32],
+    positions: &[u8],
+    count: usize,
+    values: &mut [u8],
+) -> bool {
+    if count > 512 || count > values.len() / 32 {
+        return false;
+    }
+    let mut lanes = [0u16; 1024];
+    let mut seen = [0u32; 512];
+    let opened = authenticate(
+        &wire,
+        used,
+        schema,
+        root,
+        &positions,
+        count,
+        &mut lanes,
+        &mut seen,
+        true,
+    );
+    if opened == None {
+        return false;
+    }
+    // Every nonzero pointer is a record start already validated against the root.
+    let mut staged = [0u8; 16384];
+    let mut i: usize = 0;
+    while i < count
+        decreases count - i
+    {
+        if seen[i] != 0 {
+            let s = match payload::read_field(&wire, seen[i] as usize, used, Layout::Compact) {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+            let row = match decode_row(&wire, s) {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+            let mut k: usize = 0;
+            while k < 32
+                decreases 32 - k
+            {
+                staged[i * 32 + k] = row.value[k];
+                k += 1;
+            }
+        }
+        i += 1;
+    }
+    let mut j: usize = 0;
+    while j < count * 32
+        decreases count * 32 - j
+    {
+        values[j] = staged[j];
+        j += 1;
+    }
+    true
 }
 
 pub fn verify(
@@ -609,7 +678,17 @@ pub fn verify(
 ) -> bool {
     let mut lanes = [0u16; 1024];
     let mut seen = [0u32; 512];
-    let rows = authenticate(&wire, used, schema, root, &claims, count, &mut lanes, &mut seen);
+    let rows = authenticate(
+        &wire,
+        used,
+        schema,
+        root,
+        &claims,
+        count,
+        &mut lanes,
+        &mut seen,
+        false,
+    );
     rows != None
 }
 
@@ -673,6 +752,7 @@ pub fn updated_root(
         count,
         &mut lanes,
         &mut seen,
+        false,
     );
     let rows = match original {
         Some(n) => n,

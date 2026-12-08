@@ -28,3 +28,5 @@ ELAN_HOME="$PWD/.toolchain/elan" .toolchain/target-observer/release/kamotsu \
 ELAN_HOME="$PWD/.toolchain/elan" .toolchain/target-observer/release/kamotsu \
   --package libraries/iroha_core prove --item world_snapshot::append_span
 ```
+
+Six table-read cases query Rust snapshot entries at existing and absent positions. They also check that a different root, truncated World, cell selector, exact-value selector, or a table lookup on an existing singleton preserves the destination on refusal.

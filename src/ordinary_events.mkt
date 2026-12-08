@@ -114,6 +114,57 @@ fn time_event(tree: &mut Frontier, parent_ms: u64, block_ms: u64) -> bool {
     ok
 }
 
+fn registrations(tree: &mut Frontier, proposal: &[u8], batch: transfer_input::Batch) -> bool {
+    let mut cursor = batch;
+    while cursor.remaining > 0
+        decreases cursor.remaining
+    {
+        let next = transfer_input::next_box(&proposal, &mut cursor);
+        let wrapped = match next {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let op = match account_registration::decode(&proposal, wrapped) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        if op.restricted {
+            return false;
+        }
+        let mut wire = [0u8; 512];
+        let mut w = encoder::start(Layout::Compact, 8);
+        encoder::write_tag(&mut w, &mut wire, DATA);
+        let event = encoder::begin_field(&mut w, &mut wire);
+        let shared = encoder::begin_field(&mut w, &mut wire);
+        let payload = encoder::begin_field(&mut w, &mut wire);
+        encoder::write_tag(&mut w, &mut wire, 2); // DataEvent::Account
+        let category = encoder::begin_field(&mut w, &mut wire);
+        encoder::write_tag(&mut w, &mut wire, CREATED);
+        let body = encoder::begin_field(&mut w, &mut wire);
+        encoder::write_length(&mut w, &mut wire, (op.account.end - op.account.start) as u64);
+        let mut j = op.account.start;
+        while j < op.account.end
+            decreases op.account.end - j
+        {
+            encoder::write_word(&mut w, &mut wire, 1, proposal[j] as u64);
+            j += 1;
+        }
+        encoder::finish_field(&mut w, &mut wire, body);
+        encoder::finish_field(&mut w, &mut wire, category);
+        encoder::finish_field(&mut w, &mut wire, payload);
+        encoder::finish_field(&mut w, &mut wire, shared);
+        encoder::finish_field(&mut w, &mut wire, event);
+        let added = append(&mut tree, &w, &mut wire);
+        if !added {
+            return false;
+        }
+    }
+    true
+}
 fn transfer(tree: &mut Frontier, leg: asset_amount_isi::Instruction, created: bool) -> bool {
     let source = match asset_rows::global_asset_id(leg.asset.definition, leg.asset.holder) {
         Some(v) => v,
@@ -262,7 +313,7 @@ pub fn root(
                 return None;
             }
         };
-        if batch.count != 1 || batch.fee_asset != policy.asset {
+        if batch.fee_asset != policy.asset {
             return None;
         }
         let op = match ordinary_results::operation(&proposal, batch, Some(verdicts[i])) {
@@ -271,6 +322,13 @@ pub fn root(
                 return None;
             }
         };
+        if op.registrations && verdicts[i] == 1 {
+            let added = registrations(&mut tree, &proposal, batch);
+            if !added {
+                return None;
+            }
+            emitted += batch.count as u64;
+        }
         if op.quantity_instruction {
             let leg = match asset_amount_isi::decode(&proposal, op.original) {
                 Some(v) => v,
@@ -295,7 +353,12 @@ pub fn root(
         if !op.applied_transfer && destination_created[i] != 0 {
             return None;
         }
-        let charge = match fee_receipt::charge_metered(policy, batch.payload_bytes, 1, op.gas) {
+        let charge = match fee_receipt::charge_metered(
+            policy,
+            batch.payload_bytes,
+            batch.count as u64,
+            op.gas,
+        ) {
             Some(q) => q,
             None => {
                 return None;
