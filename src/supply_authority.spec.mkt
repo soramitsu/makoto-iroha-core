@@ -52,3 +52,6 @@ pub fn permission_row(
     data: &[u8],
     set: Span,
 ) -> bool;
+
+/// Hash the canonical (AccountId, RoleId) World key for a role assignment.
+pub fn assignment_key(original: &[u8], id: Span, signer: [u8; 32]) -> Option<[u8; 32]>;

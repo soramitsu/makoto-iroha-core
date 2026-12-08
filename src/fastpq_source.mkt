@@ -730,33 +730,39 @@ pub fn verify_assets(
     fee_asset: [u8; 16],
     fee_inc: [u8; 32],
 ) -> bool {
-    let mut claims = [0u8; 288];
+    let mut claims = [0u8; 96];
     let roles = b"world.roles";
     let empty = world_snapshot::table_count(&mut claims, 0, &roles, 0);
-    let primary = incarnation(&mut claims, 1, asset, inc);
-    let mut num: usize = 2;
+    empty
+        && world_snapshot::verify(&world, used, asset_rows::baseline_schema(), root, &claims, 1)
+        && verify_incarnations(&world, used, root, asset, inc, fee_asset, fee_inc)
+}
+
+pub fn verify_incarnations(
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+    asset: [u8; 16],
+    inc: [u8; 32],
+    fee_asset: [u8; 16],
+    fee_inc: [u8; 32],
+) -> bool {
+    let mut claims = [0u8; 192];
+    let primary = incarnation(&mut claims, 0, asset, inc);
+    if !primary {
+        return false;
+    }
+    let mut num: usize = 1;
     if asset == fee_asset {
         if inc != fee_inc {
             return false;
         }
     } else {
-        let secondary = incarnation(&mut claims, 2, fee_asset, fee_inc);
+        let secondary = incarnation(&mut claims, 1, fee_asset, fee_inc);
         if !secondary {
             return false;
         }
-        num = 3;
+        num = 2;
     }
-    if !empty
-        || !primary
-        || !world_snapshot::verify(
-            &world,
-            used,
-            asset_rows::baseline_schema(),
-            root,
-            &claims,
-            num,
-        ) {
-        return false;
-    }
-    true
+    world_snapshot::verify(&world, used, asset_rows::baseline_schema(), root, &claims, num)
 }

@@ -230,7 +230,7 @@ fn item(
     found.bytes = end;
     true
 }
-fn stamped(
+pub fn stamped(
     data: &[u8],
     role: Span,
     height: u64,
@@ -691,7 +691,7 @@ fn operation(
     }
 }
 // Every stored epoch names an existing permission. Rust omits the implicit zero epoch.
-fn role_shape(data: &[u8], row: Span) -> bool {
+pub fn role_shape(data: &[u8], row: Span) -> bool {
     let mut r = reader(&data, row);
     let id = field(&data, &mut r);
     let set = field(&data, &mut r);
