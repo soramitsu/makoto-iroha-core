@@ -80,7 +80,16 @@ fn decimal(data: &[u8], r: &mut Reader, key: &[u8]) -> Option<Quantity> {
     quantity::parse_decimal(&data, s.start, s.end)
 }
 
-fn policy(data: &[u8], text: Span) -> Option<Schedule> {
+struct Originals {
+    handshake: Span,
+    sink: Span,
+    vault: Span,
+}
+fn originals() -> Originals {
+    let empty = Span { start: 0, end: 0 };
+    Originals { handshake: empty, sink: empty, vault: empty }
+}
+fn policy(data: &[u8], text: Span, originals: &mut Originals) -> Option<Schedule> {
     let mut r = compact_record::reader(&data, text);
     let a = b"{\"base_fee\":";
     let b = b",\"fee_asset_id\":";
@@ -114,7 +123,13 @@ fn policy(data: &[u8], text: Span) -> Option<Schedule> {
     };
     let sink = consume(&data, &mut r, &c);
     let account = quoted(&data, &mut r);
-    if !named || !sink || account == None {
+    originals.sink = match account {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !named || !sink {
         return None;
     }
     let v1 = decimal(&data, &mut r, &d);
@@ -141,7 +156,13 @@ fn policy(data: &[u8], text: Span) -> Option<Schedule> {
     let custody = consume(&data, &mut r, &g);
     let account2 = quoted(&data, &mut r);
     let exemptions = consume(&data, &mut r, &h);
-    if !custody || account2 == None || !exemptions {
+    originals.vault = match account2 {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !custody || !exemptions {
         return None;
     }
     // Successful-claim exemptions never apply to an ordinary asset transfer.
@@ -292,7 +313,7 @@ fn read(
     claims: &mut [u8],
     index: usize,
     guard_custody: bool,
-    handshake_text: &mut Span,
+    originals: &mut Originals,
 ) -> Option<Schedule> {
     let mut r = compact_record::reader(&parameters, Span { start: 0, end: used });
     let mut i: usize = 0;
@@ -358,7 +379,7 @@ fn read(
                         return None;
                     }
                 };
-                handshake_text = raw;
+                originals.handshake = raw;
                 global = recommended_global(&parameters, raw);
                 if !global {
                     return None;
@@ -381,7 +402,7 @@ fn read(
                     return None;
                 }
             };
-            found = policy(&parameters, raw);
+            found = policy(&parameters, raw, &mut originals);
             if found == None {
                 return None;
             }
@@ -401,26 +422,70 @@ fn read(
     if staged { found } else { None }
 }
 
+// Test each possible numeric sentinel boundary with the full canonical controller and checksum.
+// A second valid boundary or a different sentinel on the vault makes the context ambiguous.
+fn same_context(data: &[u8], orig: &Originals, chain: u16) -> bool {
+    i105_account::ed25519_key(&data, orig.sink.start, orig.sink.end, chain) != None
+        && i105_account::ed25519_key(&data, orig.vault.start, orig.vault.end, chain) != None
+}
+pub fn account_context(data: &[u8], used: usize) -> Option<u16> {
+    let mut orig = originals();
+    let mut claim = [0u8; 96];
+    let governed = read(&data, used, &mut claim, 0, false, &mut orig);
+    if governed == None || orig.sink.start >= orig.sink.end || orig.sink.end > data.len() {
+        return None;
+    }
+    let start = orig.sink.start;
+    let lead = data[start];
+    if lead != 110 {
+        let preset = if lead == 115 {
+            753u16
+        } else if lead == 116 {
+            369u16
+        } else if lead == 100 {
+            0u16
+        } else {
+            return None;
+        };
+        return if same_context(&data, &orig, preset) { Some(preset) } else { None };
+    }
+    let mut found: Option<u16> = None;
+    let mut i = start + 1;
+    let mut value = 0u32;
+    while i < orig.sink.end && i - start <= 5 && data[i] >= 48 && data[i] <= 57 && value <= 65535
+        decreases orig.sink.end - i
+    {
+        value = value * 10 + (data[i] - 48) as u32;
+        if value <= 65535 && same_context(&data, &orig, value as u16) {
+            if found != None {
+                return None;
+            }
+            found = Some(value as u16);
+        }
+        i += 1;
+    }
+    found
+}
 pub fn claim(parameters: &[u8], used: usize, claims: &mut [u8], index: usize) -> Option<Schedule> {
-    let mut text = Span { start: 0, end: 0 };
+    let mut text = originals();
     let parsed = read(&parameters, used, &mut claims, index, false, &mut text);
     parsed
 }
 
 pub fn ordinary_custody(parameters: &[u8], used: usize, claims: &mut [u8], index: usize) -> bool {
-    let mut text = Span { start: 0, end: 0 };
+    let mut text = originals();
     let parsed = read(&parameters, used, &mut claims, index, true, &mut text);
     parsed != None
 }
 
 pub fn nexus_amx(parameters: &[u8], used: usize) -> Option<[u8; 32]> {
     let mut claim = [0u8; 96];
-    let mut text = Span { start: 0, end: 0 };
+    let mut text = originals();
     let parsed = read(&parameters, used, &mut claim, 0, true, &mut text);
     if parsed == None {
         return None;
     }
-    match genesis_consensus::metadata(&parameters, text) {
+    match genesis_consensus::metadata(&parameters, text.handshake) {
         Some(metadata) => Some(metadata.nexus_amx_context_hash),
         None => None,
     }
@@ -477,7 +542,8 @@ fn rejects_noncanonical_currency_and_malformed_policy() {
     let invalid = asset_literal::definition(&changed, s);
     assert parsed == Some(id) && invalid == None;
     let no_policy = b"{}";
-    let empty = policy(&no_policy, Span { start: 0, end: no_policy.len() });
+    let mut locations = originals();
+    let empty = policy(&no_policy, Span { start: 0, end: no_policy.len() }, &mut locations);
     assert empty == None;
     let mut claims = [0u8; 96];
     let outside = claim(&no_policy, no_policy.len() + 1, &mut claims, 0);

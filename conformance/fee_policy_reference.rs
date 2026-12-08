@@ -30,7 +30,7 @@ fn main() {
     let mut set = Parameters::default();
     set.custom = [
         CustomParameter::new("aa".parse().unwrap(), "xyz"),
-        policy.into_custom_parameter().unwrap(),
+        policy.clone().into_custom_parameter().unwrap(),
     ]
     .into_iter()
     .collect();
@@ -54,4 +54,43 @@ fn main() {
     ] {
         fs::write(directory.join(name), bytes).unwrap();
     }
+    contexts(&directory, &policy);
+}
+
+fn contexts(out: &std::path::Path, policy: &RootFeePolicy) {
+    use iroha_data_model::{account::address::ChainDiscriminantGuard, prelude::Json};
+    const CANDIDATES: [u16; 6] = [0, 42, 369, 753, 754, u16::MAX];
+    let mut cases = String::new();
+    for (index, selected) in CANDIDATES.into_iter().map(Some).chain([None]).enumerate() {
+        let mut parameters = Parameters::default();
+        let row = {
+            let _guard = ChainDiscriminantGuard::enter(selected.unwrap_or(753));
+            let normalized = policy.clone().into_custom_parameter().unwrap();
+            if selected.is_some() {
+                normalized
+            } else {
+                let mixed = normalized.payload().get().replacen("sora", "test", 1);
+                CustomParameter::new(
+                    RootFeePolicy::parameter_id(),
+                    mixed.parse::<Json>().unwrap(),
+                )
+            }
+        };
+        parameters.custom = [row].into_iter().collect();
+        let matches: Vec<_> = CANDIDATES
+            .into_iter()
+            .filter(|candidate| {
+                let _guard = ChainDiscriminantGuard::enter(*candidate);
+                RootFeePolicy::from_parameters(&parameters).is_ok_and(|p| p.is_some())
+            })
+            .collect();
+        assert_eq!(matches, selected.into_iter().collect::<Vec<_>>());
+        let name = format!("context-{index}.bare");
+        fs::write(out.join(&name), norito::codec::encode_adaptive(&parameters)).unwrap();
+        let expected = matches
+            .first()
+            .map_or_else(|| "none".to_owned(), u16::to_string);
+        cases.push_str(&format!("{name}\t{expected}\n"));
+    }
+    fs::write(out.join("contexts.tsv"), cases).unwrap();
 }

@@ -12,3 +12,7 @@ pub fn ordinary_custody(parameters: &[u8], used: usize, claims: &mut [u8], index
 /// ordinary Parameters. The caller authenticates this exact Parameters value
 /// against the predecessor World before using it to open a genesis projection.
 pub fn nexus_amx(parameters: &[u8], used: usize) -> Option<[u8; 32]>;
+
+/// Recover the common canonical address discriminator of the fee sink and sponsor vault
+/// from the authenticated native fee policy. Reject ambiguous or differing contexts.
+pub fn account_context(data: &[u8], used: usize) -> Option<u16>;

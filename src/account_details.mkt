@@ -1,0 +1,249 @@
+use payload::Layout;
+use compact_record::reader;
+use compact_record::field;
+use compact_record::done;
+pub fn initial() -> [u8; 22] {
+    b"\x08\0\0\0\0\0\0\0\0\x01\0\x01\0\x08\0\0\0\0\0\0\0\0"
+}
+
+fn text(data: &[u8], s: Span) -> Span {
+    match payload::read_string(&data, s.start, s.end, Layout::Compact) {
+        Some(v) => if v.end == s.end { v } else { Span { start: 0, end: 0 } },
+        None => Span { start: 0, end: 0 },
+    }
+}
+fn order(a: &[u8], left: Span, b: &[u8], right: Span) -> i32 {
+    let n = left.end - left.start;
+    let m = right.end - right.start;
+    let mut i: usize = 0;
+    while i < n && i < m
+        decreases n - i
+    {
+        if a[left.start + i] < b[right.start + i] {
+            return -1;
+        }
+        if a[left.start + i] > b[right.start + i] {
+            return 1;
+        }
+        i += 1;
+    }
+    if n < m { -1 } else if n > m { 1 } else { 0 }
+}
+fn map(data: &[u8], original: Span) -> Option<Span> {
+    let mut r = reader(&data, original);
+    let meta = field(&data, &mut r);
+    let label = field(&data, &mut r);
+    let uaid = field(&data, &mut r);
+    let opaque = field(&data, &mut r);
+    if !done(&r)
+        || compact_record::word(&data, label, 1) != Some(0u64)
+        || compact_record::word(&data, uaid, 1) != Some(0u64)
+        || compact_record::word(&data, opaque, 8) != Some(0u64) {
+        return None;
+    }
+    let mut seq = reader(&data, meta);
+    let n = compact_record::count(&data, &mut seq);
+    if n > 256 {
+        return None;
+    }
+    let mut prev = Span { start: 0, end: 0 };
+    let mut i: usize = 0;
+    while i < n && seq.ok
+        decreases n - i
+    {
+        let item = field(&data, &mut seq);
+        let mut pair = reader(&data, item);
+        let key = field(&data, &mut pair);
+        let value = field(&data, &mut pair);
+        let name = text(&data, key);
+        if !done(&pair)
+            || !account_metadata::ordinary_entry(&data, key, value)
+            || (i > 0 && order(&data, prev, &data, name) >= 0) {
+            return None;
+        }
+        prev = name;
+        i += 1;
+    }
+    if done(&seq) { Some(meta) } else { None }
+}
+pub fn claim(claims: &mut [u8], index: usize, key: [u8; 32], data: &[u8], original: Span) -> bool {
+    if map(&data, original) == None {
+        return false;
+    }
+    let staged = asset_rows::default_account(&mut claims, index, key);
+    if !staged {
+        return false;
+    }
+    let h = match world_snapshot::value_hash(&data, original.start, original.end) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let at = index * 96 + 64;
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        claims[at + i] = h[i];
+        i += 1;
+    }
+    true
+}
+fn bytes(w: &mut encoder::Writer, wire: &mut [u8], data: &[u8], s: Span) {
+    encoder::write_length(&mut w, &mut wire, (s.end - s.start) as u64);
+    let mut i = s.start;
+    while i < s.end
+        decreases s.end - i
+    {
+        encoder::write_word(&mut w, &mut wire, 1, data[i] as u64);
+        i += 1;
+    }
+}
+fn entry(w: &mut encoder::Writer, wire: &mut [u8], data: &[u8], ch: account_metadata::Change) {
+    let item = encoder::begin_field(&mut w, &mut wire);
+    bytes(&mut w, &mut wire, &data, ch.name);
+    bytes(&mut w, &mut wire, &data, ch.json);
+    encoder::finish_field(&mut w, &mut wire, item);
+}
+pub fn set(
+    current: &[u8],
+    original: Span,
+    source: &[u8],
+    change: account_metadata::Change,
+    out: &mut [u8],
+) -> Option<usize> {
+    if change.native || !account_metadata::ordinary_entry(&source, change.name, change.json) {
+        return None;
+    }
+    let meta = match map(&current, original) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let key = text(&source, change.name);
+    let mut seq = reader(&current, meta);
+    let n = compact_record::count(&current, &mut seq);
+    let mut scratch = [0u8; 16448];
+    let mut w = encoder::start(Layout::Compact, 8);
+    let row = encoder::begin_field(&mut w, &mut scratch);
+    let mut preview = seq;
+    let mut matched = false;
+    let mut i: usize = 0;
+    while i < n && !matched
+        decreases n - i
+    {
+        let item = field(&current, &mut preview);
+        let mut pair = reader(&current, item);
+        let current_name = field(&current, &mut pair);
+        matched = order(&current, text(&current, current_name), &source, key) == 0;
+        i += 1;
+    }
+    if !matched && n >= 256 {
+        return None;
+    }
+    let final_count = if matched { n } else { n + 1 };
+    encoder::write_count(&mut w, &mut scratch, final_count as u64);
+    let mut inserted = false;
+    i = 0;
+    while i < n
+        decreases n - i
+    {
+        let item = field(&current, &mut seq);
+        let mut prior = reader(&current, item);
+        let old_name = field(&current, &mut prior);
+        let cmp = order(&current, text(&current, old_name), &source, key);
+        if !inserted && cmp >= 0 {
+            entry(&mut w, &mut scratch, &source, change);
+            inserted = true;
+        }
+        if cmp != 0 {
+            bytes(&mut w, &mut scratch, &current, item);
+        }
+        i += 1;
+    }
+    if !inserted {
+        entry(&mut w, &mut scratch, &source, change);
+    }
+    encoder::finish_field(&mut w, &mut scratch, row);
+    let absent = [0u8; 1];
+    let empty = [0u8; 8];
+    encoder::write_field(&mut w, &mut scratch, &absent);
+    encoder::write_field(&mut w, &mut scratch, &absent);
+    encoder::write_field(&mut w, &mut scratch, &empty);
+    let schema = [0u8; 16];
+    let sealed = encoder::seal(&w, &mut scratch, &schema);
+    let end = match sealed {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let start = frame::payload_start(Layout::Compact, 8);
+    if end < start || end - start > out.len() {
+        return None;
+    }
+    i = start;
+    while i < end
+        decreases end - i
+    {
+        out[i - start] = scratch[i];
+        i += 1;
+    }
+    Some(end - start)
+}
+fn prefix(data: &[u8], s: Span, literal: &[u8]) -> bool {
+    if s.start > s.end || s.end > data.len() || literal.len() > s.end - s.start {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < literal.len()
+        decreases literal.len() - i
+    {
+        if data[s.start + i] != literal[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+pub fn permission(data: &[u8], original: Span, account: [u8; 32], chain: u32) -> bool {
+    if chain > 65535 {
+        return false;
+    }
+    let mut r = reader(&data, original);
+    let n = compact_record::count(&data, &mut r);
+    let expected = b"CanModifyAccountMetadata";
+    let open = b"{\"account\":\"";
+    let close = b"\"}";
+    let mut found = false;
+    let mut i: usize = 0;
+    while i < n && r.ok
+        decreases n - i
+    {
+        let item = field(&data, &mut r);
+        let mut token = reader(&data, item);
+        let raw_name = field(&data, &mut token);
+        let name = text(&data, raw_name);
+        let raw = field(&data, &mut token);
+        let mut j = reader(&data, raw);
+        let raw_json = field(&data, &mut j);
+        let json = text(&data, raw_json);
+        if !done(&token) || !done(&j) {
+            return false;
+        }
+        if name.end - name.start == expected.len()
+            && prefix(&data, name, &expected)
+            && json.end - json.start > open.len() + 2
+            && prefix(&data, json, &open)
+            && prefix(&data, Span { start: json.end - 2, end: json.end }, &close) {
+            if i105_account::ed25519_key(&data, json.start + open.len(), json.end - 2, chain as u16)
+                == Some(account) {
+                found = true;
+            }
+        }
+        i += 1;
+    }
+    done(&r) && found
+}

@@ -1,0 +1,15 @@
+use payload::Span;
+pub fn initial() -> [u8; 22];
+/// Authenticate a plain AccountValue, including its complete, sorted ordinary Metadata.
+pub fn claim(claims: &mut [u8], index: usize, key: [u8; 32], data: &[u8], original: Span) -> bool;
+/// Apply an ordinary metadata insertion or replacement to the exact original, preserving other fields.
+pub fn set(
+    current: &[u8],
+    original: Span,
+    source: &[u8],
+    change: account_metadata::Change,
+    out: &mut [u8],
+) -> Option<usize>
+    ensures result == None ==> out == old(out);
+/// An exact direct-permission lookup in an already authenticated, complete native permission set.
+pub fn permission(data: &[u8], original: Span, account: [u8; 32], chain: u32) -> bool;

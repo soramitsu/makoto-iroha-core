@@ -1,0 +1,30 @@
+fn main() -> u8
+    uses io
+{
+    let mut data = [0u8; 16384];
+    let mut used: usize = 0;
+    while used < data.len()
+        decreases data.len() - used
+    {
+        match read_byte() {
+            Some(b) => {
+                data[used] = b;
+                used += 1;
+            }
+            None => {
+                match root_fee_policy::account_context(&data, used) {
+                    Some(n) => {
+                        print_uint(n as u64);
+                        println();
+                    }
+                    None => {
+                        print_str("none");
+                        println();
+                    }
+                }
+                return 0;
+            }
+        }
+    }
+    1
+}

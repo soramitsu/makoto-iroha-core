@@ -114,7 +114,12 @@ fn time_event(tree: &mut Frontier, parent_ms: u64, block_ms: u64) -> bool {
     ok
 }
 
-fn registrations(tree: &mut Frontier, proposal: &[u8], batch: transfer_input::Batch) -> bool {
+fn account_events(
+    tree: &mut Frontier,
+    proposal: &[u8],
+    batch: transfer_input::Batch,
+    metadata: bool,
+) -> bool {
     let mut cursor = batch;
     while cursor.remaining > 0
         decreases cursor.remaining
@@ -126,16 +131,31 @@ fn registrations(tree: &mut Frontier, proposal: &[u8], batch: transfer_input::Ba
                 return false;
             }
         };
-        let op = match account_registration::decode(&proposal, wrapped) {
-            Some(v) => v,
-            None => {
+        let mut original = Span { start: 0, end: 0 };
+        if metadata {
+            let op = match account_metadata::decode(&proposal, wrapped) {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+            if op.native {
                 return false;
             }
-        };
-        if op.restricted {
-            return false;
+            original = op.body;
+        } else {
+            let op = match account_registration::decode(&proposal, wrapped) {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+            if op.restricted {
+                return false;
+            }
+            original = op.account;
         }
-        let mut wire = [0u8; 512];
+        let mut wire = [0u8; 2048];
         let mut w = encoder::start(Layout::Compact, 8);
         encoder::write_tag(&mut w, &mut wire, DATA);
         let event = encoder::begin_field(&mut w, &mut wire);
@@ -143,12 +163,14 @@ fn registrations(tree: &mut Frontier, proposal: &[u8], batch: transfer_input::Ba
         let payload = encoder::begin_field(&mut w, &mut wire);
         encoder::write_tag(&mut w, &mut wire, 2); // DataEvent::Account
         let category = encoder::begin_field(&mut w, &mut wire);
-        encoder::write_tag(&mut w, &mut wire, CREATED);
+        encoder::write_tag(&mut w, &mut wire, if metadata { 7u32 } else { CREATED });
         let body = encoder::begin_field(&mut w, &mut wire);
-        encoder::write_length(&mut w, &mut wire, (op.account.end - op.account.start) as u64);
-        let mut j = op.account.start;
-        while j < op.account.end
-            decreases op.account.end - j
+        if !metadata {
+            encoder::write_length(&mut w, &mut wire, (original.end - original.start) as u64);
+        }
+        let mut j = original.start;
+        while j < original.end
+            decreases original.end - j
         {
             encoder::write_word(&mut w, &mut wire, 1, proposal[j] as u64);
             j += 1;
@@ -322,8 +344,8 @@ pub fn root(
                 return None;
             }
         };
-        if op.registrations && verdicts[i] == 1 {
-            let added = registrations(&mut tree, &proposal, batch);
+        if (op.registrations || op.metadata) && verdicts[i] == 1 {
+            let added = account_events(&mut tree, &proposal, batch, op.metadata);
             if !added {
                 return None;
             }

@@ -84,13 +84,25 @@ fn outcome(
     batch: transfer_input::Batch,
     rejected: u32,
 ) -> bool {
-    if verdict == 131 || verdict == 132 {
-        if rejected == 0 || rejected as usize > batch.count {
+    if verdict == 1 {
+        if rejected != 0 {
+            return false;
+        }
+        let empty = [0u8; 8];
+        encoder::write_result(&mut w, &mut wire, false, &empty);
+        return true;
+    }
+    let mut id = Span { start: 0, end: 0 };
+    if verdict == 130 {
+        if rejected != 0 {
+            return false;
+        }
+    } else {
+        if verdict < 131 || verdict > 134 || rejected == 0 || rejected as usize > batch.count {
             return false;
         }
         let mut cursor = batch;
         let mut i = 0u32;
-        let mut id = Span { start: 0, end: 0 };
         while i < rejected
             decreases rejected - i
         {
@@ -101,36 +113,60 @@ fn outcome(
                     return false;
                 }
             };
-            let op = match account_registration::decode(&proposal, wrapped) {
-                Some(v) => v,
-                None => {
+            if verdict <= 132 {
+                let op = match account_registration::decode(&proposal, wrapped) {
+                    Some(v) => v,
+                    None => {
+                        return false;
+                    }
+                };
+                if op.restricted != (verdict == 132 && i + 1 == rejected) {
                     return false;
                 }
-            };
-            if op.restricted != (verdict == 132 && i + 1 == rejected) {
-                return false;
+                id = op.id;
+            } else {
+                let op = match account_metadata::decode(&proposal, wrapped) {
+                    Some(v) => v,
+                    None => {
+                        return false;
+                    }
+                };
+                if i + 1 == rejected {
+                    if (verdict == 133 && op.target == batch.authority)
+                        || (verdict == 134 && !op.native) {
+                        return false;
+                    }
+                } else if op.native {
+                    return false;
+                }
             }
-            id = op.id;
             i += 1;
         }
-        encoder::write_word(&mut w, &mut wire, 1, 1); // Err
-        let reason = encoder::begin_field(&mut w, &mut wire);
-        encoder::write_tag(&mut w, &mut wire, 2); // Validation
-        let validation = encoder::begin_field(&mut w, &mut wire);
+    }
+    encoder::write_word(&mut w, &mut wire, 1, 1);
+    let reason = encoder::begin_field(&mut w, &mut wire);
+    encoder::write_tag(&mut w, &mut wire, 2); // Validation
+    let validation = encoder::begin_field(&mut w, &mut wire);
+    if verdict == 132 || verdict == 133 {
+        encoder::write_tag(&mut w, &mut wire, 0); // NotPermitted
+        let detail = encoder::begin_field(&mut w, &mut wire);
         if verdict == 132 {
-            encoder::write_tag(&mut w, &mut wire, 0); // NotPermitted
-            let detail = encoder::begin_field(&mut w, &mut wire);
             let message = b"account registration cannot seed reserved native metadata";
             encoder::write_string(&mut w, &mut wire, &message);
-            encoder::finish_field(&mut w, &mut wire, detail);
         } else {
-            encoder::write_tag(&mut w, &mut wire, 2); // InstructionFailed
-            let failed = encoder::begin_field(&mut w, &mut wire);
+            let message = b"authority cannot modify this metadata";
+            encoder::write_string(&mut w, &mut wire, &message);
+        }
+        encoder::finish_field(&mut w, &mut wire, detail);
+    } else {
+        encoder::write_tag(&mut w, &mut wire, 2); // InstructionFailed
+        let instruction = encoder::begin_field(&mut w, &mut wire);
+        if verdict == 131 {
             encoder::write_tag(&mut w, &mut wire, 4); // Repetition
-            let repetition = encoder::begin_field(&mut w, &mut wire);
-            word_field(&mut w, &mut wire, 4, 3); // InstructionType::Register
+            let repeated = encoder::begin_field(&mut w, &mut wire);
+            word_field(&mut w, &mut wire, 4, 3);
             let target = encoder::begin_field(&mut w, &mut wire);
-            encoder::write_tag(&mut w, &mut wire, 1); // IdBox::AccountId
+            encoder::write_tag(&mut w, &mut wire, 1);
             encoder::write_length(&mut w, &mut wire, (id.end - id.start) as u64);
             let mut j = id.start;
             while j < id.end
@@ -140,36 +176,23 @@ fn outcome(
                 j += 1;
             }
             encoder::finish_field(&mut w, &mut wire, target);
-            encoder::finish_field(&mut w, &mut wire, repetition);
-            encoder::finish_field(&mut w, &mut wire, failed);
+            encoder::finish_field(&mut w, &mut wire, repeated);
+        } else {
+            encoder::write_tag(&mut w, &mut wire, 10); // InvariantViolation
+            let detail = encoder::begin_field(&mut w, &mut wire);
+            if verdict == 130 {
+                let message = b"insufficient fee custody balance";
+                encoder::write_string(&mut w, &mut wire, &message);
+            } else {
+                let message = b"account metadata key `contract_deploy_nonce` is reserved for native contract deployment state";
+                encoder::write_string(&mut w, &mut wire, &message);
+            }
+            encoder::finish_field(&mut w, &mut wire, detail);
         }
-        encoder::finish_field(&mut w, &mut wire, validation);
-        encoder::finish_field(&mut w, &mut wire, reason);
-        return true;
-    }
-    if rejected != 0 || (verdict != 1 && verdict != 130) {
-        return false;
-    }
-    if verdict == 1 {
-        let empty = [0u8; 8];
-        encoder::write_result(&mut w, &mut wire, false, &empty);
-    } else {
-        // Err(Validation(InstructionFailed(InvariantViolation(...)))).
-        encoder::write_word(&mut w, &mut wire, 1, 1);
-        let reason = encoder::begin_field(&mut w, &mut wire);
-        encoder::write_tag(&mut w, &mut wire, 2);
-        let validation = encoder::begin_field(&mut w, &mut wire);
-        encoder::write_tag(&mut w, &mut wire, 2);
-        let instruction = encoder::begin_field(&mut w, &mut wire);
-        encoder::write_tag(&mut w, &mut wire, 10);
-        let detail = encoder::begin_field(&mut w, &mut wire);
-        let text = b"insufficient fee custody balance";
-        encoder::write_string(&mut w, &mut wire, &text);
-        encoder::finish_field(&mut w, &mut wire, detail);
         encoder::finish_field(&mut w, &mut wire, instruction);
-        encoder::finish_field(&mut w, &mut wire, validation);
-        encoder::finish_field(&mut w, &mut wire, reason);
     }
+    encoder::finish_field(&mut w, &mut wire, validation);
+    encoder::finish_field(&mut w, &mut wire, reason);
     true
 }
 
@@ -273,8 +296,57 @@ pub fn operation(
             return Some(Operation {
                 original: item,
                 quantity_instruction: false,
+                metadata: false,
                 registrations: true,
                 gas: batch.count as u64 * price,
+                applied_transfer: false,
+            });
+        }
+        None => {}
+    }
+    match account_metadata::decode(&proposal, item) {
+        Some(first) => {
+            if decision != None
+                && decision != Some(1u8)
+                && decision != Some(133u8)
+                && decision != Some(134u8) {
+                return None;
+            }
+            if decision == Some(1u8) && first.native {
+                return None;
+            }
+            let mut cost = account_metadata::gas(first);
+            while cursor.remaining > 0
+                decreases cursor.remaining
+            {
+                let next = transfer_input::next_box(&proposal, &mut cursor);
+                let wrapped = match next {
+                    Some(v) => v,
+                    None => {
+                        return None;
+                    }
+                };
+                let op = match account_metadata::decode(&proposal, wrapped) {
+                    Some(v) => v,
+                    None => {
+                        return None;
+                    }
+                };
+                if decision == Some(1u8) && op.native {
+                    return None;
+                }
+                let price = account_metadata::gas(op);
+                if price > u64::MAX - cost {
+                    return None;
+                }
+                cost += price;
+            }
+            return Some(Operation {
+                original: item,
+                quantity_instruction: false,
+                registrations: false,
+                metadata: true,
+                gas: cost,
                 applied_transfer: false,
             });
         }
@@ -299,6 +371,7 @@ pub fn operation(
             }
             Some(Operation {
                 original: item,
+                metadata: false,
                 registrations: false,
                 quantity_instruction: true,
                 gas: asset_amount_isi::gas(v),
@@ -312,6 +385,7 @@ pub fn operation(
             match asset_amount_isi::ordinary_log_gas(&proposal, item) {
                 Some(n) => Some(Operation {
                     original: item,
+                    metadata: false,
                     registrations: false,
                     quantity_instruction: false,
                     gas: n,

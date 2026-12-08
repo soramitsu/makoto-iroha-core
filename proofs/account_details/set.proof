@@ -1,0 +1,25 @@
+-- @goal account_details::set#s10.postcondition.1 sha256:efa611d03624e7ade77dca9b17cd15e2fc9c8c41a696b267ece77224f6d659a0
+intros
+first | rfl | contradiction | simp_all
+
+-- @goal account_details::set#s15.postcondition.1 sha256:b851d0f9d42a2cc40f04ec57312445cd7d2a6462652ca91212e05318cd306933
+intros
+first | rfl | contradiction | simp_all
+
+-- @goal account_details::set#s59.postcondition.1 sha256:4e8afb988ff0fe0c3075ca3099635aaeb74ea276443861ac913a1e4ff8433ef3
+intros
+first | rfl | contradiction | simp_all
+
+-- @goal account_details::set#s108.postcondition.1 sha256:8e00117b9eeabc1b6285169c89d808364ca73e6c52e5f140bc9548079813a8bd
+intros
+first | rfl | contradiction | simp_all
+
+-- @goal account_details::set#s122.postcondition.1 sha256:6abab8564be0a6fce93227f74655fd978b0a9600a07bafae49bcd8607fa62cab
+intros
+first | rfl | contradiction | simp_all
+
+-- @goal account_details::set#s136.postcondition.1 sha256:cf6a32bd8bb65382a0af4d2cf1038b10f60f4828561b0550e5c7551be328b7b3
+intros
+rename_i returned _ refused
+have impossible := returned.symm.trans refused
+cases impossible

@@ -8,6 +8,7 @@ pub struct Operation {
     pub original: Span,
     pub quantity_instruction: bool,
     pub registrations: bool,
+    pub metadata: bool,
     pub gas: u64,
     pub applied_transfer: bool,
 }
@@ -38,7 +39,8 @@ pub fn write_receipt(
 /// are committed, including empty trigger, batch receipt and emission lists.
 /// Also return the typed external entrypoint digest, which binds the signed
 /// payload and excludes signatures. rejected is the one-based index of the native
-/// failed registration for codes 131 (duplicate) and 132 (reserved metadata), zero otherwise.
+/// failed registration for codes 131 (duplicate), 132 (registration metadata), 133 (unauthorized metadata)
+/// and 134 (reserved deployment state), zero otherwise.
 /// The typed rejection embeds the exact original AccountId for a repetition.
 /// Refusal leaves both destinations untouched.
 pub fn write_output(
