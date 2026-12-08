@@ -302,4 +302,64 @@ fn main() {
         }
     }
     out.write_all(&[0]).unwrap();
+    let template: iroha_sumeragi::message::BlockHeader =
+        norito::decode_canonical(&fs::read(d.join("core-header.nrt")).unwrap()).unwrap();
+    // Include the immediate predecessor, late repeated seats and ties. Native
+    // demoted_set ignores the recent predecessor until the next observation.
+    let skipped = [
+        (2u64, 0b1100u8),
+        (3, 0b0010),
+        (4, 0b0110),
+        (9, 0b1000),
+        (16, 0b0001),
+        (u64::MAX - 2, 0b1010),
+    ];
+    let records: Vec<_> = skipped
+        .iter()
+        .map(|&(h, bits)| {
+            let mut item = template.clone();
+            item.height = h;
+            item.skipped_leaders = (0u32..4)
+                .filter(|seat| (bits & (1 << seat)) != 0)
+                .map(|seat| prior.committee.get(seat).unwrap().clone())
+                .collect();
+            item
+        })
+        .collect();
+    for height in [2u64, 3, 4, 5, 6, 7, 10, 11, 17, 18, 255, u64::MAX] {
+        for window in [1u64, 2, 4, 128, u64::MAX] {
+            let topo = Topology::compute(
+                &crypto,
+                &original.instance,
+                &prior.epoch,
+                &prior.committee,
+                height,
+                1,
+                window,
+                &records,
+            );
+            for view in [0u64, 1, 3, 4, u64::MAX] {
+                out.write_all(&[1]).unwrap();
+                out.write_all(&height.to_le_bytes()).unwrap();
+                out.write_all(&window.to_le_bytes()).unwrap();
+                out.write_all(&view.to_le_bytes()).unwrap();
+                out.write_all(&[skipped.len() as u8]).unwrap();
+                for (h, bits) in skipped {
+                    out.write_all(&h.to_le_bytes()).unwrap();
+                    out.write_all(&[bits]).unwrap();
+                }
+                let mask = |seats: &[u32]| seats.iter().fold(0u32, |m, s| m | 1u32 << s);
+                let r = topo.round(view);
+                out.write_all(&mask(topo.demoted()).to_le_bytes()).unwrap();
+                out.write_all(&mask(r.set_a()).to_le_bytes()).unwrap();
+                out.write_all(&[r.leader() as u8]).unwrap();
+                let ordered = topo.skipped_leaders(view);
+                out.write_all(&[ordered.len() as u8]).unwrap();
+                for seat in ordered {
+                    out.write_all(&[seat as u8]).unwrap();
+                }
+            }
+        }
+    }
+    out.write_all(&[0]).unwrap();
 }

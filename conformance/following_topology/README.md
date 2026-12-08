@@ -12,3 +12,5 @@ RUSTUP_TOOLCHAIN=1.99.1 MAKOTO_BLST_PREFIX="$PWD/.toolchain/host-libs/blst" \
   --deps .toolchain/rust-ivm/debug/deps --kamotsu .toolchain/target-observer/release/kamotsu \
   .toolchain/certified-world-execution
 ```
+
+The general retained-history comparison also checks 54 view/height edge cases of the empty-window rotation and 300 stock demotion decisions. It supplies committed skipped lists with tied and repeated seats across windows of 1, 2, 4, 128 and u64::MAX. For each window, the two implementations agree on the demoted mask, elected leader, Set A and ordered skipped list, including the immediate-predecessor lag and the last representable height and view.

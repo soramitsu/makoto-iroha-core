@@ -152,7 +152,12 @@ fn retained_slot(
     if done(&rs) { Some(second) } else { None }
 }
 
-fn drift(parameters: &[u8], size: usize) -> Option<u64> {
+#[derive(Copy)]
+struct Timing {
+    drift: u64,
+    window: u64,
+}
+fn timing(parameters: &[u8], size: usize) -> Option<Timing> {
     let mut r = reader(&parameters, Span { start: 0, end: size });
     let s = field(&parameters, &mut r);
     let mut params = reader(&parameters, s);
@@ -161,10 +166,30 @@ fn drift(parameters: &[u8], size: usize) -> Option<u64> {
     if !r.ok || !params.ok || word(&parameters, cadence, 8) == None {
         return None;
     }
-    match word(&parameters, allowed, 8) {
-        Some(v) => { if v <= 60000 { Some(v) } else { None } },
-        None => None,
+    let drift = match word(&parameters, allowed, 8) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut i: usize = 2;
+    while i < 12
+        decreases 12 - i
+    {
+        let skipped = field(&parameters, &mut params);
+        i += 1;
     }
+    let window = field(&parameters, &mut params);
+    let lifetime = match word(&parameters, window, 8) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !done(&params) || drift > 60000 || lifetime == 0 {
+        return None;
+    }
+    Some(Timing { drift: drift, window: lifetime })
 }
 
 pub fn initial(
@@ -248,7 +273,7 @@ fn retained(
             return None;
         }
     };
-    let allowance = match drift(&parameters, params_len) {
+    let allowance = match timing(&parameters, params_len) {
         Some(v) => v,
         None => {
             return None;
@@ -289,7 +314,9 @@ fn retained(
         eligible_mask: round.set_a,
         max_block_bytes: slot.maximum as usize,
         block_time_ms: slot.cadence,
-        drift_ms: allowance,
+        drift_ms: allowance.drift,
+        demotion_window: allowance.window,
+        demoted: 0,
     })
 }
 
@@ -350,12 +377,53 @@ pub fn after_fresh(
     parameters: &[u8],
     params_len: usize,
 ) -> Option<Initial> {
+    if parent.demoted != 0 {
+        return None;
+    }
+    after_retained(
+        &parent,
+        0,
+        parent_block,
+        parent_result,
+        &stored_qc,
+        &preimage,
+        preimage_len,
+        network,
+        schema,
+        &snapshot,
+        snapshot_len,
+        &schedule,
+        schedule_len,
+        &parameters,
+        params_len,
+    )
+}
+
+pub fn after_retained(
+    parent: &Initial,
+    next_demoted: u32,
+    parent_block: [u8; 32],
+    parent_result: [u8; 32],
+    stored_qc: &qc_wire::Certificate,
+    preimage: &[u8],
+    preimage_len: usize,
+    network: [u8; 32],
+    schema: [u8; 32],
+    snapshot: &[u8],
+    snapshot_len: usize,
+    schedule: &[u8],
+    schedule_len: usize,
+    parameters: &[u8],
+    params_len: usize,
+) -> Option<Initial> {
     if parent.context.height < 2
         || parent.context.height > u64::MAX - 2
         || parent.context.epoch != 0 {
         return None;
     }
-    let r = match round_parent::successor(
+    let r = match round_parent::with_demotion(
+        parent.demoted,
+        next_demoted,
         &parent.permutation,
         parent.seats,
         parent.context,
@@ -402,7 +470,8 @@ pub fn after_fresh(
         }
     };
     next.context.height = parent.context.height;
-    if next.permutation != parent.permutation
+    if next.demotion_window != parent.demotion_window
+        || next.permutation != parent.permutation
         || next.seats != parent.seats
         || next.context != parent.context
         || !qc_wire::roster_matches(&parent.admitted, next.context, &next.keys, next.key_bytes) {
@@ -411,6 +480,7 @@ pub fn after_fresh(
     next.context.height = parent.context.height + 1;
     next.leader = r.leader;
     next.set_a = r.set_a;
+    next.demoted = next_demoted;
     next.stage = r.stage;
     next.eligible_mask = r.eligible_mask;
     Some(next)

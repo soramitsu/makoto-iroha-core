@@ -60,11 +60,44 @@ fn qc() -> Option<qc_wire::Certificate>
     }
     qc_wire::decode_frame(&data, used)
 }
+fn demotion_cases(initial:&ordinary_topology::Initial,prior_cases:usize)->u8 uses io {
+    let mut i:usize=0;
+    while i<=300 decreases 301-i {
+        let more=byte();
+        if more==0 {print_uint((prior_cases+i) as u64);println();return 0;}
+        let h=word(8);let window=word(8);let view=word(8);let n=byte() as usize;
+        let mut last=[0u64;31];
+        let mut j:usize=0;
+        while j<n decreases n-j {
+            let original=word(8);let seats=byte() as u32;
+            if h>=2 && original <= h-2 {last=round_parent::remember(last,original,seats);}
+            j+=1;
+        }
+        let demoted=word(4) as u32;
+        let set_a=word(4) as u32;
+        let leader=byte() as u32;
+        let skipped=byte() as usize;
+        if round_parent::demotions(&last,initial.seats,h,window)!=Some(demoted){return 11;}
+        let roles=match round_parent::roles(&initial.permutation,initial.seats,h,view,demoted){Some(v)=>v,None=>{return 12;}};
+        if roles.set_a!=set_a || roles.leader!=leader || roles.skipped_len!=skipped {return 13;}
+        let mut mask=0u32;j=0;
+        while j<skipped decreases skipped-j {
+            let member=byte();
+            if roles.order[j]!=member {return 14;}
+            mask |= 1u32 << member as u32;
+            j+=1;
+        }
+        if roles.skipped!=mask {return 15;}
+        i+=1;
+    }
+    16
+}
+
 fn long_views(initial:&ordinary_topology::Initial, block:[u8;32], result_hash:[u8;32], initial_cases:usize)->u8 uses io {
     let mut i:usize=0;
     while i<128 decreases 128-i {
         let more=byte();
-        if more==0 {print_uint((i+initial_cases) as u64);println();return 0;}
+        if more==0 {return demotion_cases(&initial,i+initial_cases);}
         let height=word(8);
         let mut context=initial.context;
         context.height=height;

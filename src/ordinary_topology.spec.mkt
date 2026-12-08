@@ -21,6 +21,9 @@ pub struct Initial {
     pub max_block_bytes: usize,
     pub block_time_ms: u64,
     pub drift_ms: u64,
+    /// Genesis-fixed W. Later World snapshots must retain the same value.
+    pub demotion_window: u64,
+    pub demoted: u32,
 }
 
 /// Requires an independently authenticated Global instance and genesis checkpoint.
@@ -75,6 +78,27 @@ pub fn after_first(
 /// and post-World must open against the independently certified parent R.
 pub fn after_fresh(
     parent: &Initial,
+    parent_block: [u8; 32],
+    parent_result: [u8; 32],
+    stored_qc: &qc_wire::Certificate,
+    preimage: &[u8],
+    preimage_len: usize,
+    network: [u8; 32],
+    schema: [u8; 32],
+    snapshot: &[u8],
+    snapshot_len: usize,
+    schedule: &[u8],
+    schedule_len: usize,
+    parameters: &[u8],
+    params_len: usize,
+) -> Option<Initial>;
+
+/// Advance after an authenticated retained archive step using its independently
+/// reconstructed, lagged demotion set. The parent demotion set is already bound to
+/// its earlier history; the genesis-fixed W must match the post-World parameters.
+pub fn after_retained(
+    parent: &Initial,
+    next_demoted: u32,
     parent_block: [u8; 32],
     parent_result: [u8; 32],
     stored_qc: &qc_wire::Certificate,
