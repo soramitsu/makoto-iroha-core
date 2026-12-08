@@ -67,6 +67,29 @@ pub fn after_first(
     params_len: usize,
 ) -> Option<Initial>;
 
+/// Advance a continuous ordinary genesis-epoch history. Each authenticated original
+/// header in the prefix must have origin_view zero. The skipped-leader lists and
+/// both demotion sets are then empty for every genesis demotion-window setting.
+/// A CommitQC at a later view is supported: use its actual view to classify votes.
+/// The three retained heights, both lagged parameter records, unchanged epoch
+/// and post-World must open against the independently certified parent R.
+pub fn after_fresh(
+    parent: &Initial,
+    parent_block: [u8; 32],
+    parent_result: [u8; 32],
+    stored_qc: &qc_wire::Certificate,
+    preimage: &[u8],
+    preimage_len: usize,
+    network: [u8; 32],
+    schema: [u8; 32],
+    snapshot: &[u8],
+    snapshot_len: usize,
+    schedule: &[u8],
+    schedule_len: usize,
+    parameters: &[u8],
+    params_len: usize,
+) -> Option<Initial>;
+
 /// Authenticate the actual attachments of the fresh H3 proposal. A justify TC is
 /// forbidden and a parent CommitQC is required. Its quorum or view can differ from
 /// the local QC that determined the voting stage. The output is the exact signed ad.

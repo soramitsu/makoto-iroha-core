@@ -91,7 +91,7 @@ fn retained_slot(
     prior: &[u8],
     cut: Option<certified_outputs::OrdinaryWorld>,
 ) -> Option<Slot> {
-    if height != 2 && height != 3 {
+    if height < 2 || height == u64::MAX {
         return None;
     }
     let mut r = reader(&schedule, Span { start: 0, end: size });
@@ -313,7 +313,46 @@ pub fn after_first(
     parameters: &[u8],
     params_len: usize,
 ) -> Option<Initial> {
-    if parent.context.height != 2 || parent.context.epoch != 0 {
+    if parent.context.height != 2 {
+        return None;
+    }
+    after_fresh(
+        &parent,
+        parent_block,
+        parent_result,
+        &stored_qc,
+        &preimage,
+        preimage_len,
+        network,
+        schema,
+        &snapshot,
+        snapshot_len,
+        &schedule,
+        schedule_len,
+        &parameters,
+        params_len,
+    )
+}
+
+pub fn after_fresh(
+    parent: &Initial,
+    parent_block: [u8; 32],
+    parent_result: [u8; 32],
+    stored_qc: &qc_wire::Certificate,
+    preimage: &[u8],
+    preimage_len: usize,
+    network: [u8; 32],
+    schema: [u8; 32],
+    snapshot: &[u8],
+    snapshot_len: usize,
+    schedule: &[u8],
+    schedule_len: usize,
+    parameters: &[u8],
+    params_len: usize,
+) -> Option<Initial> {
+    if parent.context.height < 2
+        || parent.context.height > u64::MAX - 2
+        || parent.context.epoch != 0 {
         return None;
     }
     let r = match round_parent::successor(
@@ -333,7 +372,7 @@ pub fn after_first(
     let cut = match certified_outputs::ordinary_world(
         &preimage,
         preimage_len,
-        2,
+        parent.context.height,
         network,
         parent_result,
     ) {
@@ -345,7 +384,7 @@ pub fn after_first(
     let mut next = match retained(
         parent.context.instance,
         network,
-        3,
+        parent.context.height + 1,
         schema,
         cut.root,
         &snapshot,
@@ -362,13 +401,14 @@ pub fn after_first(
             return None;
         }
     };
+    next.context.height = parent.context.height;
     if next.permutation != parent.permutation
         || next.seats != parent.seats
         || next.context != parent.context
         || !qc_wire::roster_matches(&parent.admitted, next.context, &next.keys, next.key_bytes) {
         return None;
     }
-    next.context.height = 3;
+    next.context.height = parent.context.height + 1;
     next.leader = r.leader;
     next.set_a = r.set_a;
     next.stage = r.stage;

@@ -78,7 +78,7 @@ fn main() {
     );
     assert!(p.demoted().is_empty() && s.demoted().is_empty());
     let keys = fixture_keys();
-    let sign_for = |digest, view: u64, kind: VoteKind, indices: &[u32]| {
+    let sign_for = |height: u64, digest, view: u64, kind: VoteKind, indices: &[u32]| {
         let votes: Vec<_> = indices
             .iter()
             .map(|&idx| {
@@ -92,7 +92,7 @@ fn main() {
                     kind,
                     instance: original.instance,
                     epoch: prior.epoch.id,
-                    height: 2,
+                    height,
                     view,
                     block_hash: original.block_hash,
                     result: digest,
@@ -111,7 +111,7 @@ fn main() {
         voter.verify_qc(&qc).unwrap();
         qc
     };
-    let sign = |view, kind, indices: &[u32]| sign_for(original.result, view, kind, indices);
+    let sign = |view, kind, indices: &[u32]| sign_for(2, original.result, view, kind, indices);
     let stage0 = sign(0, VoteKind::Commit, p.round(0).set_a());
     let mut expanded = p.round(0).set_a().to_vec();
     expanded[0] = p.round(0).set_b()[0];
@@ -171,7 +171,7 @@ fn main() {
         let digest = alternate.result().unwrap();
         (
             alternate.preimage().unwrap(),
-            sign_for(digest, 0, VoteKind::Commit, p.round(0).set_a()),
+            sign_for(2, digest, 0, VoteKind::Commit, p.round(0).set_a()),
         )
     };
     let (earlier_wire, earlier) = different(false);
@@ -242,6 +242,63 @@ fn main() {
         if att {
             out.write_all(&att_digest(&crypto, None, attached).0)
                 .unwrap();
+        }
+    }
+    out.write_all(&[0]).unwrap();
+    // No origin included a skipped leader. This subprotocol is independent of the
+    // demotion window, including the height/view arithmetic near u64::MAX.
+    // The retained schedule separately proves the height falls within its epoch.
+    for height in [2, 3, 4, 8, 255, 256, 65_535, u64::MAX - 1, u64::MAX] {
+        let t = Topology::compute(
+            &crypto,
+            &original.instance,
+            &prior.epoch,
+            &prior.committee,
+            height,
+            1,
+            128,
+            &[],
+        );
+        for view in [0, 7, u64::MAX] {
+            let round = t.round(view);
+            for outside in [false, true] {
+                let mut signers = round.set_a().to_vec();
+                if outside {
+                    signers[0] = round.set_b()[0];
+                    signers.sort();
+                }
+                let local = sign_for(height, original.result, view, VoteKind::Commit, &signers);
+                out.write_all(&[1]).unwrap();
+                out.write_all(&height.to_le_bytes()).unwrap();
+                sized(&mut out, &norito::encode_canonical(&local).unwrap());
+                let Some(next_height) = height.checked_add(1) else {
+                    out.write_all(&[0]).unwrap();
+                    continue;
+                };
+                let next = Topology::compute(
+                    &crypto,
+                    &original.instance,
+                    &prior.epoch,
+                    &prior.committee,
+                    next_height,
+                    1,
+                    128,
+                    &[],
+                );
+                let stage = initial_stage(&t, Some(&local));
+                let rr = next.round(0);
+                let mask = rr.set_a().iter().fold(0u32, |m, i| m | 1u32 << i);
+                let eligible = if stage == 1 {
+                    (1u32 << next.n()) - 1
+                } else {
+                    mask
+                };
+                out.write_all(&[1, rr.leader() as u8, stage]).unwrap();
+                out.write_all(&mask.to_le_bytes()).unwrap();
+                out.write_all(&eligible.to_le_bytes()).unwrap();
+                out.write_all(&att_digest(&crypto, None, Some(&local)).0)
+                    .unwrap();
+            }
         }
     }
     out.write_all(&[0]).unwrap();

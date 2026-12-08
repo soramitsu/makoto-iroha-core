@@ -14,6 +14,7 @@ def rust_reference(deps, output):
     builds = [
         artifact for artifact in fingerprints.glob("iroha_core-*/lib-iroha_core.json")
         if "iroha-core-tests" in json.loads(artifact.read_text())["features"]
+        and (deps / f"lib{artifact.parent.name}.rlib").is_file()
     ]
     build = max(builds, key=lambda artifact: artifact.stat().st_mtime)
     names = {"iroha_core": build.parent.name}
