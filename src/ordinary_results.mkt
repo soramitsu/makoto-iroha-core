@@ -98,7 +98,7 @@ fn outcome(
             return false;
         }
     } else {
-        if verdict < 131 || verdict > 136 || rejected == 0 || rejected as usize > batch.count {
+        if verdict < 131 || verdict > 138 || rejected == 0 || rejected as usize > batch.count {
             return false;
         }
         let mut cursor = batch;
@@ -113,7 +113,20 @@ fn outcome(
                     return false;
                 }
             };
-            if verdict <= 132 {
+            if verdict == 137 || verdict == 138 {
+                let leg = match asset_amount_isi::decode(&proposal, wrapped) {
+                    Some(v) => v,
+                    None => {
+                        return false;
+                    }
+                };
+                if i + 1 == rejected
+                    && ((verdict == 137 && leg.kind != Kind::Mint)
+                        || (verdict == 138
+                            && (leg.kind != Kind::Burn || leg.asset.holder == batch.authority))) {
+                    return false;
+                }
+            } else if verdict <= 132 {
                 let op = match account_registration::decode(&proposal, wrapped) {
                     Some(v) => v,
                     None => {
@@ -150,11 +163,17 @@ fn outcome(
     let reason = encoder::begin_field(&mut w, &mut wire);
     encoder::write_tag(&mut w, &mut wire, 2); // Validation
     let validation = encoder::begin_field(&mut w, &mut wire);
-    if verdict == 132 || verdict == 133 || verdict == 135 {
+    if verdict == 132 || verdict == 133 || verdict == 135 || verdict == 137 || verdict == 138 {
         encoder::write_tag(&mut w, &mut wire, 0); // NotPermitted
         let detail = encoder::begin_field(&mut w, &mut wire);
         if verdict == 132 {
             let message = b"account registration cannot seed reserved native metadata";
+            encoder::write_string(&mut w, &mut wire, &message);
+        } else if verdict == 137 {
+            let message = b"Can't mint an asset without owning its definition or an exact mint permission";
+            encoder::write_string(&mut w, &mut wire, &message);
+        } else if verdict == 138 {
+            let message = b"authority cannot burn this resource";
             encoder::write_string(&mut w, &mut wire, &message);
         } else if verdict == 135 {
             let message = b"authority cannot remove this metadata";
@@ -384,7 +403,11 @@ pub fn operation(
         Some(v) => {
             match decision {
                 Some(code) => {
-                    if code != 1 && code != 130 && (v.kind != Kind::Transfer || code != 0) {
+                    if code != 1
+                        && code != 130
+                        && (v.kind != Kind::Transfer || code != 0)
+                        && (v.kind != Kind::Mint || code != 137)
+                        && (v.kind != Kind::Burn || code != 138) {
                         return None;
                     }
                 }
