@@ -1,0 +1,408 @@
+use payload::Layout;
+use encoder::Writer;
+use asset_amount_isi::Kind;
+use quantity::Quantity;
+
+fn word_field(w: &mut Writer, wire: &mut [u8], width: usize, value: u64) {
+    encoder::write_length(&mut w, &mut wire, width as u64);
+    encoder::write_word(&mut w, &mut wire, width, value);
+}
+
+fn quantity_field(w: &mut Writer, wire: &mut [u8], amount: Quantity) -> bool {
+    let mut raw = [0u8; 75];
+    let encoded = quantity::write_bare(amount, &mut raw);
+    let length = match encoded {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    encoder::write_length(&mut w, &mut wire, length as u64);
+    let mut i: usize = 0;
+    while i < length
+        decreases length - i
+    {
+        encoder::write_word(&mut w, &mut wire, 1, raw[i] as u64);
+        i += 1;
+    }
+    true
+}
+
+fn receipt(
+    w: &mut Writer,
+    wire: &mut [u8],
+    source: [u8; 32],
+    batch: transfer_input::Batch,
+    height: u64,
+    gas: u64,
+    policy: fee_receipt::Schedule,
+    charge: Quantity,
+) -> bool {
+    word_field(&mut w, &mut wire, 2, 2);
+    encoder::write_field(&mut w, &mut wire, &source);
+    let dataspace = encoder::begin_field(&mut w, &mut wire);
+    word_field(&mut w, &mut wire, 8, 0);
+    encoder::finish_field(&mut w, &mut wire, dataspace);
+    let lane = encoder::begin_field(&mut w, &mut wire);
+    word_field(&mut w, &mut wire, 4, 0);
+    encoder::finish_field(&mut w, &mut wire, lane);
+    word_field(&mut w, &mut wire, 8, height);
+    // FeeDebitSource::Account contains the bare single-key AccountId.
+    let mut account = [0u8; 79];
+    let key_end = peer_id::write_ed25519(&mut account, 4, &batch.authority);
+    if key_end != Some(79usize) {
+        return false;
+    }
+    let debit = encoder::begin_field(&mut w, &mut wire);
+    encoder::write_tag(&mut w, &mut wire, 0);
+    encoder::write_field(&mut w, &mut wire, &account);
+    encoder::finish_field(&mut w, &mut wire, debit);
+    let currency = encoder::begin_field(&mut w, &mut wire);
+    encoder::write_array(&mut w, &mut wire, &policy.asset);
+    encoder::finish_field(&mut w, &mut wire, currency);
+    word_field(&mut w, &mut wire, 1, 0); // optional revision
+    word_field(&mut w, &mut wire, 1, 0); // optional lease
+    let cost = quantity_field(&mut w, &mut wire, charge);
+    word_field(&mut w, &mut wire, 4, 0); // FeeSettlement::Burn
+    let rates = encoder::begin_field(&mut w, &mut wire);
+    word_field(&mut w, &mut wire, 8, batch.payload_bytes);
+    word_field(&mut w, &mut wire, 8, batch.count as u64);
+    word_field(&mut w, &mut wire, 8, gas);
+    let base = quantity_field(&mut w, &mut wire, policy.base);
+    let bytes = quantity_field(&mut w, &mut wire, policy.per_byte);
+    let instructions = quantity_field(&mut w, &mut wire, policy.per_instruction);
+    let metered = quantity_field(&mut w, &mut wire, policy.per_gas);
+    encoder::finish_field(&mut w, &mut wire, rates);
+    cost && base && bytes && instructions && metered
+}
+
+fn outcome(w: &mut Writer, wire: &mut [u8], verdict: u8) {
+    if verdict == 1 {
+        let empty = [0u8; 8];
+        encoder::write_result(&mut w, &mut wire, false, &empty);
+    } else {
+        // Err(Validation(InstructionFailed(InvariantViolation(...)))).
+        encoder::write_word(&mut w, &mut wire, 1, 1);
+        let reason = encoder::begin_field(&mut w, &mut wire);
+        encoder::write_tag(&mut w, &mut wire, 2);
+        let validation = encoder::begin_field(&mut w, &mut wire);
+        encoder::write_tag(&mut w, &mut wire, 2);
+        let instruction = encoder::begin_field(&mut w, &mut wire);
+        encoder::write_tag(&mut w, &mut wire, 10);
+        let detail = encoder::begin_field(&mut w, &mut wire);
+        let text = b"insufficient fee custody balance";
+        encoder::write_string(&mut w, &mut wire, &text);
+        encoder::finish_field(&mut w, &mut wire, detail);
+        encoder::finish_field(&mut w, &mut wire, instruction);
+        encoder::finish_field(&mut w, &mut wire, validation);
+        encoder::finish_field(&mut w, &mut wire, reason);
+    }
+}
+
+// The caller authenticated this envelope through transfer_input::open. Hash
+// the original compact field (including its canonical length) after signature.
+fn external_input(proposal: &[u8], signed: Span) -> Option<[u8; 32]> {
+    let mut r = compact_record::reader(&proposal, signed);
+    let signature = compact_record::field(&proposal, &mut r);
+    let start = r.at;
+    let body = compact_record::field(&proposal, &mut r);
+    if !r.ok {
+        return None;
+    }
+    let tag = [0u8; 4];
+    let mut state = blake2::start();
+    let head = blake2::update(&mut state, &tag, 0, tag.len());
+    let tail = blake2::update(&mut state, &proposal, start, body.end);
+    if !head || !tail {
+        return None;
+    }
+    let mut hash = blake2::finish(&state);
+    hash[31] |= 1;
+    Some(hash)
+}
+
+// Stage the bytes until the complete encoding and caller capacity are known.
+fn publish(data: &[u8], start: usize, end: usize, out: &mut [u8]) -> Option<usize>
+    ensures result == None ==> out == old(out)
+{
+    if start > end {
+        return None;
+    }
+    if end > data.len() {
+        return None;
+    }
+    let length = end - start;
+    if length > out.len() {
+        return None;
+    }
+    let mut i: usize = 0;
+    while i < length
+        decreases length - i
+    {
+        out[i] = data[start + i];
+        i += 1;
+    }
+    Some(length)
+}
+
+fn encode(
+    proposal: &[u8],
+    entry: Span,
+    network: [u8; 32],
+    height: u64,
+    index: u32,
+    policy: fee_receipt::Schedule,
+    decision: Option<u8>,
+    out: &mut [u8],
+    input_hash: &mut [u8; 32],
+) -> Option<usize> {
+    if height < 2 {
+        return None;
+    }
+    let signed = match transfer_input::envelope(&proposal, entry) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut batch = match transfer_input::open(&proposal, signed, network) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if batch.count != 1 || batch.fee_asset != policy.asset {
+        return None;
+    }
+    let next = asset_amount_isi::next(&proposal, &mut batch);
+    let leg = match next {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if batch.remaining != 0 || (leg.kind != Kind::Transfer && leg.kind != Kind::Burn) {
+        return None;
+    }
+    let gas = asset_amount_isi::gas(leg);
+    let charge = match fee_receipt::charge_metered(
+        policy,
+        batch.payload_bytes,
+        batch.count as u64,
+        gas,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if charge == quantity::zero() || !quantity::at_most(charge, batch.fee_limit) {
+        return None;
+    }
+    let source = match external_input(&proposal, signed) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    // Five 512-bit Quantity values, fixed account/asset IDs and unsigned
+    // counters bound either complete compact result below 1 KiB.
+    let mut wire = [0u8; 1024];
+    let mut w = encoder::start(Layout::Compact, 8);
+    match decision {
+        None => {
+            let ok = receipt(&mut w, &mut wire, source, batch, height, gas, policy, charge);
+            if !ok {
+                return None;
+            }
+        }
+        Some(verdict) => {
+            if !((leg.kind == Kind::Transfer && verdict == 1)
+                || (leg.kind == Kind::Burn && verdict == 130)) {
+                return None;
+            }
+            encoder::write_tag(&mut w, &mut wire, 0);
+            let row = encoder::begin_field(&mut w, &mut wire);
+            word_field(&mut w, &mut wire, 4, index as u64);
+            let tx_result = encoder::begin_field(&mut w, &mut wire);
+            let value = encoder::begin_field(&mut w, &mut wire);
+            outcome(&mut w, &mut wire, verdict);
+            encoder::finish_field(&mut w, &mut wire, value);
+            word_field(&mut w, &mut wire, 8, 0); // per-leg receipts
+            let option = encoder::begin_field(&mut w, &mut wire);
+            encoder::write_word(&mut w, &mut wire, 1, 1);
+            let original = encoder::begin_field(&mut w, &mut wire);
+            let ok = receipt(&mut w, &mut wire, source, batch, height, gas, policy, charge);
+            if !ok {
+                return None;
+            }
+            encoder::finish_field(&mut w, &mut wire, original);
+            encoder::finish_field(&mut w, &mut wire, option);
+            word_field(&mut w, &mut wire, 8, 0); // contract emissions
+            encoder::finish_field(&mut w, &mut wire, tx_result);
+            word_field(&mut w, &mut wire, 8, 0); // invocation completions
+            encoder::finish_field(&mut w, &mut wire, row);
+        }
+    }
+    // The frame is local scratch. Only its canonical bare payload is published.
+    let schema = [0u8; 16];
+    let sealed = encoder::seal(&w, &mut wire, &schema);
+    let end = match sealed {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let size = publish(&wire, frame::payload_start(Layout::Compact, 8), end, &mut out);
+    if size != None {
+        input_hash = source;
+    }
+    size
+}
+
+pub fn write_receipt(
+    proposal: &[u8],
+    entry: Span,
+    network: [u8; 32],
+    height: u64,
+    policy: fee_receipt::Schedule,
+    out: &mut [u8],
+) -> Option<usize> {
+    let mut digest = [0u8; 32];
+    let size = encode(&proposal, entry, network, height, 0, policy, None, &mut out, &mut digest);
+    size
+}
+
+pub fn write_output(
+    proposal: &[u8],
+    entry: Span,
+    network: [u8; 32],
+    height: u64,
+    index: u32,
+    policy: fee_receipt::Schedule,
+    verdict: u8,
+    out: &mut [u8],
+    input_hash: &mut [u8; 32],
+) -> Option<usize> {
+    let size = encode(
+        &proposal,
+        entry,
+        network,
+        height,
+        index,
+        policy,
+        Some(verdict),
+        &mut out,
+        &mut input_hash,
+    );
+    size
+}
+
+fn at_height(proposal: &[u8], used: usize, height: u64) -> bool {
+    let outer = match compact_record::signed_block(&proposal, used) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut signed = compact_record::reader(&proposal, outer);
+    let sig = compact_record::field(&proposal, &mut signed);
+    let payload_fields = compact_record::field(&proposal, &mut signed);
+    let mut body = compact_record::reader(&proposal, payload_fields);
+    let header = compact_record::field(&proposal, &mut body);
+    let mut h = compact_record::reader(&proposal, header);
+    let position = compact_record::field(&proposal, &mut h);
+    signed.ok && body.ok && h.ok && compact_record::word(&proposal, position, 8) == Some(height)
+}
+
+pub fn roots(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    height: u64,
+    policy: fee_receipt::Schedule,
+    verdicts: &[u8],
+    count: usize,
+    input_root: &mut [u8; 32],
+    output_root: &mut [u8; 32],
+) -> bool {
+    if count == 0
+        || count > verdicts.len()
+        || count - 1 > u32::MAX as usize
+        || !at_height(&proposal, used, height) {
+        return false;
+    }
+    let entries = match transfer_input::entries(&proposal, used) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut r = compact_record::reader(&proposal, entries);
+    let actual = compact_record::count(&proposal, &mut r);
+    if !r.ok || count != actual {
+        return false;
+    }
+    let mut inputs = iroha_merkle::empty();
+    let mut outputs = iroha_merkle::empty();
+    let mut bare = [0u8; 1024];
+    let mut i: usize = 0;
+    while i < count
+        decreases count - i
+    {
+        let entry = compact_record::field(&proposal, &mut r);
+        let mut source = [0u8; 32];
+        let wrote = write_output(
+            &proposal,
+            entry,
+            network,
+            height,
+            i as u32,
+            policy,
+            verdicts[i],
+            &mut bare,
+            &mut source,
+        );
+        let size = match wrote {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let output = iroha_hash::hash_prefix(&bare, size);
+        let input_ok = iroha_merkle::append(&mut inputs, &source);
+        let output_ok = iroha_merkle::append(&mut outputs, &output);
+        if !input_ok || !output_ok {
+            return false;
+        }
+        i += 1;
+    }
+    if !compact_record::done(&r) {
+        return false;
+    }
+    let a = match iroha_merkle::root(&inputs) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let b = match iroha_merkle::root(&outputs) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    input_root = a;
+    output_root = b;
+    true
+}
+
+#[test]
+fn short_publication_keeps_entire_destination() {
+    let original = [3u8, 5, 7, 11];
+    let mut out = [21u8; 2];
+    let failed = publish(&original, 1, 4, &mut out);
+    assert failed == None && out == [21u8; 2];
+    let exact = publish(&original, 2, 4, &mut out);
+    assert exact == Some(2usize) && out == [7u8, 11];
+}

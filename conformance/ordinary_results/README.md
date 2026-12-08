@@ -1,0 +1,25 @@
+# Ordinary input and output commitments
+
+The reference decodes the original certified blocks at heights 2 and 3, hashes the network entrypoints and full typed outputs, and compares its Merkle roots with the certificate export. It re-encodes each input, Network output and V2 Nexus fee receipt, validates the fee against the input and height, and rejects the same receipt at the next height. The Makoto driver receives the resultless proposal, parent Parameters, execution height and local verdicts. It uses the exported receipt and output bytes only for comparison.
+
+A signed entry's original encoding includes the signature. Its typed identity hashes the External variant tag and length-prefixed bare transaction payload. Each output leaf hashes the complete compact Network variant including its u32 input index. For an applied Global transfer, the outcome contains an empty successful trigger list. The refused burn uses the typed Validation, InstructionFailed, InvariantViolation reason with the text `insufficient fee custody balance`. Both transactions settle a positive fee, including its version, typed source, Global dataspace and lane, execution height, payer, currency, amount, Burn settlement and metering schedule. Rust charges gas of 180 for the transfer and 150 for the burn in these executions.
+
+The 50 comparisons cover complete originals and commitments at both heights, wrong input identity, changed input bytes and receipts, incomplete outputs, changed source indices, reversed tree leaves, changed fee schedules, zero fees, invalid fee asset, insufficient fee allowance, a different network, changed height, unsupported verdicts and partial output buffers. Rust constructs the changed-index output from its typed model. The Saniwa obligations on `ordinary_results::publish` cover the copy bounds, arithmetic, loop termination and preservation of the caller's buffer on refusal.
+
+With the Rust reference checkout containing the Makoto certified execution example, generate the corpus with
+
+```sh
+cargo +1.99.1 run --offline -p iroha_core --features dev-tools,iroha-core-tests \
+  --example makoto_certified_world_execution -- ../iroha-makoto/.toolchain/certified-world-execution
+```
+
+From the Makoto node checkout, run
+
+```sh
+RUSTUP_TOOLCHAIN=1.99.1 MAKOTO_BLST_PREFIX="$PWD/.toolchain/host-libs/blst" \
+  python3 libraries/iroha_core/conformance/ordinary_results/check.py \
+    --deps .toolchain/rust-ivm/debug/deps --kamotsu .toolchain/target-observer/release/kamotsu \
+    .toolchain/certified-world-execution
+ELAN_HOME="$PWD/.toolchain/elan" .toolchain/target-observer/release/kamotsu \
+  --package libraries/iroha_core prove --item ordinary_results::publish
+```

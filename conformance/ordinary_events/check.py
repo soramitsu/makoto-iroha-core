@@ -12,7 +12,7 @@ sys.path.insert(0, str(HERE.parent / "fee_supply"))
 from check import artifacts
 
 
-def rust_reference(deps, executable):
+def rust_reference(deps, executable, source=HERE / "reference.rs"):
     model, codec = artifacts(deps)
     fingerprints = deps.parent / ".fingerprint"
     record = fingerprints / model.stem.removeprefix("lib") / "lib-iroha_data_model.json"
@@ -21,7 +21,7 @@ def rust_reference(deps, executable):
     directory = next(p.parent for p in fingerprints.glob("iroha_crypto-*/lib-iroha_crypto")
                      if p.read_text().strip() == digest)
     crypto = deps / ("lib" + directory.name + ".rlib")
-    subprocess.run(["rustc", "--edition=2024", HERE / "reference.rs", "--extern", f"norito={codec}",
+    subprocess.run(["rustc", "--edition=2024", source, "--extern", f"norito={codec}",
                     "--extern", f"iroha_data_model={model}", "--extern", f"iroha_crypto={crypto}",
                     "-L", f"dependency={deps}", "-o", executable], check=True)
 

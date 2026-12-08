@@ -1,0 +1,251 @@
+fn byte() -> u8
+    uses io
+{
+    match read_byte() {
+        Some(v) => v,
+        None => {
+            assert false;
+            return 0;
+        }
+    }
+}
+fn word(width: usize) -> u64
+    uses io
+{
+    let mut value = 0u64;
+    let mut i: usize = 0;
+    while i < width
+        decreases width - i
+    {
+        let b = byte();
+        value |= (b as u64) << (8 * i) as u32;
+        i += 1;
+    }
+    value
+}
+fn read(data: &mut [u8], size: usize)
+    uses io
+{
+    assert size <= data.len();
+    let mut i: usize = 0;
+    while i < size
+        decreases size - i
+    {
+        let b = byte();
+        data[i] = b;
+        i += 1;
+    }
+}
+fn region(data: &mut [u8]) -> usize
+    uses io
+{
+    let n = word(4) as usize;
+    read(&mut data, n);
+    n
+}
+fn same(data: &[u8], start: usize, end: usize, expected: &[u8], n: usize) -> bool {
+    if end < start || end > data.len() || end - start != n || n > expected.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        if data[start + i] != expected[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn check(
+    mode: u8,
+    block: &mut [u8],
+    params: &mut [u8],
+    input: &mut [u8],
+    receipt: &mut [u8],
+    output: &mut [u8],
+) -> bool
+    uses io
+{
+    let mut network = [0u8; 32];
+    read(&mut network, 32);
+    let height = word(8);
+    let mut verdicts = [0u8; 128];
+    let count = region(&mut verdicts);
+    let block_size = region(&mut block);
+    let params_size = region(&mut params);
+    let mut claims = [0u8; 96];
+    let p = root_fee_policy::claim(&params, params_size, &mut claims, 0);
+    let mut policy = match p {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let change = byte();
+    if change == 1 {
+        policy.base = quantity::from_u64(u64::MAX);
+    }
+    if change == 2 {
+        let z = quantity::zero();
+        policy.base = z;
+        policy.per_byte = z;
+        policy.per_instruction = z;
+        policy.per_gas = z;
+    }
+    if change == 3 {
+        policy.asset = [0u8; 16];
+    }
+    if change == 4 {
+        policy.base = quantity::from_u64(5);
+    }
+    if mode <= 3 {
+        let mut a = [0u8; 32];
+        let mut b = [0u8; 32];
+        read(&mut a, 32);
+        read(&mut b, 32);
+        let mut actual_a = [17u8; 32];
+        let mut actual_b = [21u8; 32];
+        let ok = ordinary_results::roots(
+            &block,
+            block_size,
+            network,
+            height,
+            policy,
+            &verdicts,
+            count,
+            &mut actual_a,
+            &mut actual_b,
+        );
+        if mode == 3 {
+            return !ok && actual_a == [17u8; 32] && actual_b == [21u8; 32];
+        }
+        return ok && ((actual_a == a && actual_b == b) == (mode == 1));
+    }
+    let at = word(4) as usize;
+    let source_index = word(4) as u32;
+    let mut input_hash = [0u8; 32];
+    read(&mut input_hash, 32);
+    let mut output_hash = [0u8; 32];
+    read(&mut output_hash, 32);
+    let n_input = region(&mut input);
+    let n_receipt = region(&mut receipt);
+    let n_output = region(&mut output);
+    if at >= count {
+        return false;
+    }
+    let entries = match transfer_input::entries(&block, block_size) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut r = compact_record::reader(&block, entries);
+    let actual_count = compact_record::count(&block, &mut r);
+    if actual_count != count {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < at
+        decreases at - i
+    {
+        let skip = compact_record::field(&block, &mut r);
+        i += 1;
+    }
+    let entry = compact_record::field(&block, &mut r);
+    if !r.ok {
+        return false;
+    }
+    let mut actual_hash = [13u8; 32];
+    if mode == 6 {
+        let mut tiny = [39u8; 1];
+        let short = ordinary_results::write_receipt(
+            &block,
+            entry,
+            network,
+            height,
+            policy,
+            &mut tiny,
+        );
+        let short_output = ordinary_results::write_output(
+            &block,
+            entry,
+            network,
+            height,
+            source_index,
+            policy,
+            verdicts[at],
+            &mut tiny,
+            &mut actual_hash,
+        );
+        return short == None
+            && short_output == None
+            && tiny == [39u8; 1]
+            && actual_hash == [13u8; 32];
+    }
+    let mut a = [0u8; 1024];
+    let mut b = [0u8; 1024];
+    let n = ordinary_results::write_receipt(&block, entry, network, height, policy, &mut a);
+    let m = ordinary_results::write_output(
+        &block,
+        entry,
+        network,
+        height,
+        source_index,
+        policy,
+        verdicts[at],
+        &mut b,
+        &mut actual_hash,
+    );
+    let output_size = match m {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let receipt_size = match n {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let equal = same(&block, entry.start, entry.end, &input, n_input)
+        && actual_hash == input_hash
+        && iroha_hash::hash_prefix(&b, output_size) == output_hash
+        && same(&a, 0, receipt_size, &receipt, n_receipt)
+        && same(&b, 0, output_size, &output, n_output);
+    equal == (mode == 4)
+}
+
+fn main() -> u8
+    uses io
+{
+    let mut i: usize = 0;
+    while i < 255
+        decreases 255 - i
+    {
+        let mode = byte();
+        if mode == 0 {
+            print_uint(i as u64);
+            println();
+            return 0;
+        }
+        let ok = check(
+            mode,
+            &mut scratch_bytes(16384),
+            &mut scratch_bytes(8192),
+            &mut scratch_bytes(2048),
+            &mut scratch_bytes(2048),
+            &mut scratch_bytes(2048),
+        );
+        if !ok {
+            print_uint(i as u64);
+            println();
+            return 1;
+        }
+        i += 1;
+    }
+    1
+}

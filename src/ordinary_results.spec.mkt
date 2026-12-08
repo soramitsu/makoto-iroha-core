@@ -1,0 +1,49 @@
+use payload::Span;
+
+/// Write the bare V2 Global direct-burn fee receipt from an authority-signed
+/// one-instruction transfer or burn and the authenticated parent fee schedule.
+/// Both accepted and rolled-back business instructions pay their metered fee.
+/// The caller supplies the execution height and the original External entry.
+/// A zero charge, fee cap violation, wrong currency or invalid input is refused.
+/// All output parameters keep their original values on refusal.
+pub fn write_receipt(
+    proposal: &[u8],
+    entry: Span,
+    network: [u8; 32],
+    height: u64,
+    policy: fee_receipt::Schedule,
+    out: &mut [u8],
+) -> Option<usize>;
+
+/// Write the bare Network ExecutionOutputV1 for an applied transfer (verdict 1)
+/// or a burn refused for insufficient custody (130). The local executor supplies
+/// the verdict. The ordered source index, complete typed result and direct fee
+/// are committed, including empty trigger, batch receipt and emission lists.
+/// Also return the typed external entrypoint digest, which binds the signed
+/// payload and excludes signatures. Refusal leaves both destinations untouched.
+pub fn write_output(
+    proposal: &[u8],
+    entry: Span,
+    network: [u8; 32],
+    height: u64,
+    index: u32,
+    policy: fee_receipt::Schedule,
+    verdict: u8,
+    out: &mut [u8],
+    input_hash: &mut [u8; 32],
+) -> Option<usize>;
+
+/// Calculate both count-bound ordered Merkle roots from a complete resultless
+/// ordinary proposal and locally executed verdicts. The proposal must carry the
+/// supplied height. A failed transaction check leaves both roots untouched.
+pub fn roots(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    height: u64,
+    policy: fee_receipt::Schedule,
+    verdicts: &[u8],
+    count: usize,
+    input_root: &mut [u8; 32],
+    output_root: &mut [u8; 32],
+) -> bool;
