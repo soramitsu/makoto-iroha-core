@@ -1,0 +1,67 @@
+use witness_records::Kind;
+fn byte() -> u8
+    uses io
+{
+    match read_byte() {
+        Some(v) => v,
+        None => { assert false; return 0; }
+    }
+}
+fn word() -> usize
+    uses io
+{
+    let mut number: usize = 0;
+    let mut i: usize = 0;
+    while i < 4 decreases 4 - i {
+        let n = byte();
+        number |= (n as usize) << (i * 8) as u32;
+        i += 1;
+    }
+    number
+}
+fn read(data: &mut [u8], n: usize)
+    uses io
+{
+    assert n <= data.len();
+    let mut i: usize = 0;
+    while i < n decreases n - i {
+        let b = byte();
+        data[i] = b;
+        i += 1;
+    }
+}
+fn region(data:&mut [u8]) -> usize uses io {
+    let n=word();read(&mut data,n);n
+}
+fn check(mode:u8,world:&mut [u8],parameters:&mut [u8])->bool uses io {
+    let mut network=[0u8;32];let mut root=[0u8;32];
+    read(&mut network,32);read(&mut root,32);
+    let height=word() as u64;let time=word() as u64;
+    let size=region(&mut world);let used=region(&mut parameters);
+    let scope=witness_records::open(&world,size,root,&parameters,used,network,height,time);
+    let ctx=match scope {Some(v)=>v,None=>{return mode==2;}};
+    if mode==2 {return false;}
+    let mut i:usize=0;
+    while i<4 decreases 4-i {
+        let kind=if i==0 {Kind::LaneState} else if i==1 {Kind::ValidationPolicy}
+            else if i==2 {Kind::CastingContexts} else {Kind::FeeEvidence};
+        let mut raw=[0u8;256];let mut key=[0u8;64];let mut orig=[0u8;256];let mut k=[0u8;64];
+        let nk=region(&mut k);let nv=region(&mut orig);
+        let written=witness_records::write(ctx,kind,&mut key,&mut raw);
+        let lens=match written {Some(v)=>v,None=>{return false;}};
+        if lens.key!=nk || lens.value!=nv {return false;}
+        if k!=key || orig!=raw {return false;}
+        i+=1;
+    }
+    true
+}
+fn main()->u8 uses io {
+    let mut i:usize=0;
+    while i<99 decreases 99-i {
+        let mode=byte();if mode==0 {print_uint(i as u64);println();return 0;}
+        let ok=check(mode,&mut scratch_bytes(1048576),&mut scratch_bytes(32768));
+        if !ok {print_uint(i as u64);println();return 1;}
+        i+=1;
+    }
+    2
+}

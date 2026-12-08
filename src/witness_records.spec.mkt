@@ -1,0 +1,42 @@
+/// Context for four ordinary protocol writes at a completed global height.
+/// The caller supplies the locally executed World and its authenticated Parameters.
+/// The complete-effect FASTPQ source manifest has its own producer.
+#[derive(Copy)]
+pub struct Scope {
+    network: [u8; 32],
+    height: u64,
+    time: u64,
+    lanes: [u8; 32],
+}
+
+#[derive(Copy)]
+pub struct Sizes {
+    pub key: usize,
+    pub value: usize,
+}
+
+pub enum Kind {
+    LaneState,
+    ValidationPolicy,
+    CastingContexts,
+    FeeEvidence,
+}
+
+/// Authenticate empty lane history and casting candidate sources, the absent
+/// reward head, and the ordinary unconfigured validation-fee policy. The caller
+/// has completed only supported native asset/ordinary Log and direct fee steps,
+/// so the block emits no retail or custody fee evidence records.
+pub fn open(
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+    params: &[u8],
+    param_used: usize,
+    network: [u8; 32],
+    height: u64,
+    time: u64,
+) -> Option<Scope>;
+
+/// Write the exact ordinary witness key and canonical compact value. A
+/// successful call returns their lengths. Buffers must be private until success.
+pub fn write(scope: Scope, kind: Kind, key: &mut [u8], value: &mut [u8]) -> Option<Sizes>;

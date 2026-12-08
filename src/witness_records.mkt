@@ -1,0 +1,176 @@
+use payload::Layout;
+
+fn number(w: &mut encoder::Writer, out: &mut [u8], width: usize, x: u64) {
+    let f = encoder::begin_field(&mut w, &mut out);
+    encoder::write_word(&mut w, &mut out, width, x);
+    encoder::finish_field(&mut w, &mut out, f);
+}
+
+fn empty_lanes(bare: &mut [u8; 45], framed: &mut [u8; 85]) -> bool {
+    // Three empty collections followed by two zero u64 fields. Each compact
+    // collection starts with an eight-byte element count.
+    let mut i: usize = 0;
+    while i < 5
+        decreases 5 - i
+    {
+        bare[i * 9] = 8;
+        i += 1;
+    }
+    let name = b"iroha_data_model::sumeragi_lanes::SumeragiLaneState";
+    let schema = sha256::schema_hash(&name);
+    let finished = frame::write_frame(&mut framed, &schema, Layout::Compact, 8, &bare, 45);
+    finished == Some(85)
+}
+
+pub fn open(
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+    params: &[u8],
+    param_used: usize,
+    network: [u8; 32],
+    height: u64,
+    time: u64,
+) -> Option<Scope> {
+    if height == 0 {
+        return None;
+    }
+    let mut claims = [0u8; 384];
+    let policy = root_fee_policy::ordinary_custody(&params, param_used, &mut claims, 0);
+    if !policy {
+        return None;
+    }
+    // The casting candidate index is rebuilt solely from parliament_attempts.
+    let attempts = b"world.parliament_attempts";
+    let vacant = world_snapshot::table_count(&mut claims, 1, &attempts, 0);
+    if !vacant {
+        return None;
+    }
+    let head = b"\x1cretail_fee_head_tree_v1/Root";
+    let head_key = match world_snapshot::value_hash(&head, 0, head.len()) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let storage = b"world.smart_contract_state";
+    let absent = world_snapshot::claim(&mut claims, 2, &storage, head_key, None);
+    if !absent {
+        return None;
+    }
+    let mut bare = [0u8; 45];
+    let mut framed = [0u8; 85];
+    let encoded = empty_lanes(&mut bare, &mut framed);
+    if !encoded {
+        return None;
+    }
+    let lane_field = b"world.sumeragi_lanes";
+    let lane_hash = match world_snapshot::value_hash(&bare, 0, 45) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let matched = world_snapshot::cell(&mut claims, 3, &lane_field, lane_hash);
+    if !matched
+        || !world_snapshot::verify(&world, used, asset_rows::baseline_schema(), root, &claims, 4) {
+        return None;
+    }
+    let domain = b"iroha:sumeragi:lane-state-value:v1\0";
+    let mut digest = blake2::start();
+    let mut i: usize = 0;
+    while i < domain.len()
+        decreases domain.len() - i
+    {
+        let ok = blake2::push(&mut digest, domain[i]);
+        assert ok;
+        i += 1;
+    }
+    i = 0;
+    while i < 85
+        decreases 85 - i
+    {
+        let ok = blake2::push(&mut digest, framed[i]);
+        assert ok;
+        i += 1;
+    }
+    let mut hash = blake2::finish(&digest);
+    hash[31] |= 1;
+    Some(Scope { network: network, height: height, time: time, lanes: hash })
+}
+
+fn tag(out: &mut [u8], key: &[u8]) -> Option<usize> {
+    if key.len() > out.len() {
+        return None;
+    }
+    let mut i: usize = 0;
+    while i < key.len()
+        decreases key.len() - i
+    {
+        out[i] = key[i];
+        i += 1;
+    }
+    Some(key.len())
+}
+
+pub fn write(scope: Scope, kind: Kind, key: &mut [u8], value: &mut [u8]) -> Option<Sizes> {
+    let mut w = encoder::start(Layout::Compact, 8);
+    let mut schema = [0u8; 16];
+    let mut n: Option<usize> = None;
+    match kind {
+        Kind::LaneState => {
+            let name = b"iroha_data_model::sumeragi_finality::SumeragiLaneStateCommitment";
+            let original = b"iroha:sumeragi:lane-state:v1";
+            schema = sha256::schema_hash(&name);
+            n = tag(&mut key, &original);
+            encoder::write_field(&mut w, &mut value, &scope.network);
+            number(&mut w, &mut value, 8, scope.height);
+            encoder::write_field(&mut w, &mut value, &scope.lanes);
+        }
+        Kind::ValidationPolicy => {
+            let name = b"iroha_data_model::validation_fee::ValidationFeePolicySnapshotCommitmentV1";
+            let original = b"\xd4iroha:validation-fee:policy-registry:v1";
+            schema = sha256::schema_hash(&name);
+            n = tag(&mut key, &original);
+            number(&mut w, &mut value, 2, 1);
+            number(&mut w, &mut value, 8, scope.height);
+            number(&mut w, &mut value, 8, scope.time);
+            number(&mut w, &mut value, 4, 0);
+        }
+        Kind::CastingContexts => {
+            let name = b"iroha_data_model::parliament_casting::ParliamentTimedOvnCastingSnapshotCommitmentV1";
+            let original = b"\xd5iroha:parliament:timed-ovn:casting-contexts:v1";
+            schema = sha256::schema_hash(&name);
+            n = tag(&mut key, &original);
+            number(&mut w, &mut value, 2, 1);
+            number(&mut w, &mut value, 8, scope.height);
+            let domain = b"iroha:parliament:timed-ovn:casting-contexts:empty:v1\0";
+            let root = iroha_hash::hash_bytes(&domain);
+            encoder::write_field(&mut w, &mut value, &root);
+            number(&mut w, &mut value, 4, 0);
+        }
+        Kind::FeeEvidence => {
+            let name = b"iroha_data_model::fee_evidence::FeeEvidenceSnapshotV1";
+            let original = b"\xdairoha:fee-evidence:root:v1";
+            schema = sha256::schema_hash(&name);
+            n = tag(&mut key, &original);
+            number(&mut w, &mut value, 2, 1);
+            number(&mut w, &mut value, 8, scope.height);
+            let domain = b"iroha.fee_evidence.empty.v1";
+            let root = iroha_hash::hash_bytes(&domain);
+            encoder::write_field(&mut w, &mut value, &root);
+            let absent = b"";
+            let heads = iroha_hash::hash_bytes(&absent);
+            encoder::write_field(&mut w, &mut value, &heads);
+            number(&mut w, &mut value, 4, 0);
+        }
+    };
+    let size = encoder::seal(&w, &mut value, &schema);
+    match n {
+        Some(k) => match size {
+            Some(v) => Some(Sizes { key: k, value: v }),
+            None => None,
+        },
+        None => None,
+    }
+}
