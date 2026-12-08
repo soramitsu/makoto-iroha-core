@@ -1,8 +1,8 @@
 use iroha_crypto::Hash;
 use iroha_data_model::{
     parameter::{
-        Parameters,
-        system::{ConsensusMode, validate_max_clock_drift_ms},
+        Parameter, Parameters,
+        system::{ConsensusMode, SumeragiParameter, validate_max_clock_drift_ms},
     },
     sumeragi_finality::{
         ConsensusSchedule, ScheduledSlot, WorldStateSnapshotV1, world_state_value_hash_v1,
@@ -100,6 +100,7 @@ fn main() {
                 }
                 8 => {
                     s.params.block_time_ms = 27;
+                    s.params.payload_retry_interval_ms = 19_000 + i as u64;
                     s.params.max_block_bytes = 12345;
                 }
                 9 => {
@@ -129,10 +130,14 @@ fn main() {
             }
         }
         if case == 8 {
-            parameters.sumeragi.max_clock_drift_ms = 60000;
+            parameters.set_parameter(Parameter::Sumeragi(SumeragiParameter::MaxClockDriftMs(
+                60000,
+            )));
         }
         if case == 17 {
-            parameters.sumeragi.max_clock_drift_ms = 60001;
+            parameters.set_parameter(Parameter::Sumeragi(SumeragiParameter::MaxClockDriftMs(
+                60001,
+            )));
         }
         let slot = schedule.ready(2).unwrap();
         let network: [u8; 32] = *slot.epoch.network_id.as_bytes();
@@ -140,7 +145,7 @@ fn main() {
         let valid = case < 9;
         assert_eq!(trusted.is_ok(), !(9..=16).contains(&case));
         assert_eq!(
-            validate_max_clock_drift_ms(parameters.sumeragi.max_clock_drift_ms).is_ok(),
+            validate_max_clock_drift_ms(parameters.sumeragi().max_clock_drift_ms()).is_ok(),
             case != 17
         );
         let window = Window { entries };
@@ -179,7 +184,14 @@ fn main() {
                 &height.committee,
                 2,
                 1,
-                parameters.sumeragi.demotion_window.get(),
+                parameters
+                    .sumeragi()
+                    .parameters()
+                    .find_map(|p| match p {
+                        SumeragiParameter::DemotionWindow(w) => Some(w.get()),
+                        _ => None,
+                    })
+                    .unwrap(),
                 &[],
             );
             assert!(topo.demoted().is_empty());
@@ -216,7 +228,8 @@ fn main() {
                 u64::from(layout.max_chunk_count),
                 u64::from(sc.params.max_block_bytes),
                 sc.params.block_time_ms,
-                parameters.sumeragi.max_clock_drift_ms,
+                sc.params.payload_retry_interval_ms,
+                parameters.sumeragi().max_clock_drift_ms(),
             ] {
                 out.write_all(&v.to_le_bytes()).unwrap();
             }

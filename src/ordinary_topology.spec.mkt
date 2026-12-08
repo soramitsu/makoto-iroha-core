@@ -20,6 +20,8 @@ pub struct Initial {
     pub eligible_mask: u32,
     pub max_block_bytes: usize,
     pub block_time_ms: u64,
+    /// Idle view-zero proposal allowance comes from the ready slot for this height.
+    pub payload_retry_ms: u64,
     pub drift_ms: u64,
     /// Genesis-fixed W. Later World snapshots must retain the same value.
     pub demotion_window: u64,

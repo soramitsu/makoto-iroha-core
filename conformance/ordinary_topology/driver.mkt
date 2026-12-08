@@ -147,11 +147,13 @@ fn check(mode: u8, snapshot: &mut [u8], schedule: &mut [u8], params: &mut [u8]) 
     }
     let maximum = word(8);
     let cadence = word(8);
+    let retry = word(8);
     let drift = word(8);
     !ordinary_topology::eligible(&v, n)
         && !ordinary_topology::eligible(&v, usize::MAX)
         && v.max_block_bytes as u64 == maximum
         && v.block_time_ms == cadence
+        && v.payload_retry_ms == retry
         && v.drift_ms == drift
 }
 fn main() -> u8
