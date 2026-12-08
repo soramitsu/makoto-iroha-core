@@ -1,3 +1,4 @@
+use ordinary_results::OperationKind;
 use payload::Layout;
 use payload::Span;
 use quantity::Quantity;
@@ -153,141 +154,126 @@ fn next_removed(removed: &Removed, at: &mut usize) -> Option<Span> {
     at = start + n;
     Some(Span { start: start, end: at })
 }
-fn account_events(
+fn account_event(
     tree: &mut Frontier,
     proposal: &[u8],
-    batch: transfer_input::Batch,
-    metadata: bool,
-    permissions: bool,
+    wrapped: Span,
+    kind: OperationKind,
     removed: &Removed,
     at: &mut usize,
 ) -> bool {
-    let mut cursor = batch;
-    while cursor.remaining > 0
-        decreases cursor.remaining
-    {
-        let next = transfer_input::next_box(&proposal, &mut cursor);
-        let wrapped = match next {
+    let metadata = kind == OperationKind::Metadata;
+    let permissions = kind == OperationKind::Permission;
+    let mut original = Span { start: 0, end: 0 };
+    let mut previous = Span { start: 0, end: 0 };
+    let mut removal = false;
+    let mut permission_token = Span { start: 0, end: 0 };
+    let mut revoked = false;
+    if permissions {
+        let op = match grant_history::direct_instruction(&proposal, wrapped) {
             Some(v) => v,
             None => {
                 return false;
             }
         };
-        let mut original = Span { start: 0, end: 0 };
-        let mut previous = Span { start: 0, end: 0 };
-        let mut removal = false;
-        let mut permission_token = Span { start: 0, end: 0 };
-        let mut revoked = false;
-        if permissions {
-            let op = match grant_history::direct_instruction(&proposal, wrapped) {
-                Some(v) => v,
-                None => {
-                    return false;
-                }
-            };
-            original = op.id;
-            permission_token = op.token;
-            revoked = op.remove;
-        } else if metadata {
-            let op = match account_metadata::decode(&proposal, wrapped) {
-                Some(v) => v,
-                None => {
-                    return false;
-                }
-            };
-            if op.native {
+        original = op.id;
+        permission_token = op.token;
+        revoked = op.remove;
+    } else if metadata {
+        let op = match account_metadata::decode(&proposal, wrapped) {
+            Some(v) => v,
+            None => {
                 return false;
             }
-            original = op.body;
-            removal = op.remove;
-            if removal {
-                let captured = next_removed(&removed, &mut at);
-                previous = match captured {
-                    Some(v) => v,
-                    None => {
-                        return false;
-                    }
-                };
-            }
-        } else {
-            let op = match account_registration::decode(&proposal, wrapped) {
-                Some(v) => v,
-                None => {
-                    return false;
-                }
-            };
-            if op.restricted {
-                return false;
-            }
-            original = op.account;
-        }
-        let mut wire = [0u8; 2048];
-        let mut w = encoder::start(Layout::Compact, 8);
-        encoder::write_tag(&mut w, &mut wire, DATA);
-        let event = encoder::begin_field(&mut w, &mut wire);
-        let shared = encoder::begin_field(&mut w, &mut wire);
-        let payload = encoder::begin_field(&mut w, &mut wire);
-        encoder::write_tag(&mut w, &mut wire, 2); // DataEvent::Account
-        let category = encoder::begin_field(&mut w, &mut wire);
-        encoder::write_tag(
-            &mut w,
-            &mut wire,
-            if permissions {
-                if revoked { 4u32 } else { 3u32 }
-            } else if removal {
-                8u32
-            } else if metadata {
-                7u32
-            } else {
-                CREATED
-            },
-        );
-        let body = encoder::begin_field(&mut w, &mut wire);
-        if !metadata {
-            encoder::write_length(&mut w, &mut wire, (original.end - original.start) as u64);
-        }
-        let mut j = original.start;
-        while j < original.end
-            decreases original.end - j
-        {
-            encoder::write_word(&mut w, &mut wire, 1, proposal[j] as u64);
-            j += 1;
-        }
-        if permissions {
-            encoder::write_length(
-                &mut w,
-                &mut wire,
-                (permission_token.end - permission_token.start) as u64,
-            );
-            let mut i = permission_token.start;
-            while i < permission_token.end
-                decreases permission_token.end - i
-            {
-                encoder::write_word(&mut w, &mut wire, 1, proposal[i] as u64);
-                i += 1;
-            }
-        }
-        if removal {
-            encoder::write_length(&mut w, &mut wire, (previous.end - previous.start) as u64);
-            let mut i = previous.start;
-            while i < previous.end
-                decreases previous.end - i
-            {
-                encoder::write_word(&mut w, &mut wire, 1, removed.wire[i] as u64);
-                i += 1;
-            }
-        }
-        encoder::finish_field(&mut w, &mut wire, body);
-        encoder::finish_field(&mut w, &mut wire, category);
-        encoder::finish_field(&mut w, &mut wire, payload);
-        encoder::finish_field(&mut w, &mut wire, shared);
-        encoder::finish_field(&mut w, &mut wire, event);
-        let added = append(&mut tree, &w, &mut wire);
-        if !added {
+        };
+        if op.native {
             return false;
         }
+        original = op.body;
+        removal = op.remove;
+        if removal {
+            let captured = next_removed(&removed, &mut at);
+            previous = match captured {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+        }
+    } else {
+        let op = match account_registration::decode(&proposal, wrapped) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        if op.restricted {
+            return false;
+        }
+        original = op.account;
     }
-    true
+    let mut wire = [0u8; 2048];
+    let mut w = encoder::start(Layout::Compact, 8);
+    encoder::write_tag(&mut w, &mut wire, DATA);
+    let event = encoder::begin_field(&mut w, &mut wire);
+    let shared = encoder::begin_field(&mut w, &mut wire);
+    let payload = encoder::begin_field(&mut w, &mut wire);
+    encoder::write_tag(&mut w, &mut wire, 2); // DataEvent::Account
+    let category = encoder::begin_field(&mut w, &mut wire);
+    encoder::write_tag(
+        &mut w,
+        &mut wire,
+        if permissions {
+            if revoked { 4u32 } else { 3u32 }
+        } else if removal {
+            8u32
+        } else if metadata {
+            7u32
+        } else {
+            CREATED
+        },
+    );
+    let body = encoder::begin_field(&mut w, &mut wire);
+    if !metadata {
+        encoder::write_length(&mut w, &mut wire, (original.end - original.start) as u64);
+    }
+    let mut j = original.start;
+    while j < original.end
+        decreases original.end - j
+    {
+        encoder::write_word(&mut w, &mut wire, 1, proposal[j] as u64);
+        j += 1;
+    }
+    if permissions {
+        encoder::write_length(
+            &mut w,
+            &mut wire,
+            (permission_token.end - permission_token.start) as u64,
+        );
+        let mut i = permission_token.start;
+        while i < permission_token.end
+            decreases permission_token.end - i
+        {
+            encoder::write_word(&mut w, &mut wire, 1, proposal[i] as u64);
+            i += 1;
+        }
+    }
+    if removal {
+        encoder::write_length(&mut w, &mut wire, (previous.end - previous.start) as u64);
+        let mut i = previous.start;
+        while i < previous.end
+            decreases previous.end - i
+        {
+            encoder::write_word(&mut w, &mut wire, 1, removed.wire[i] as u64);
+            i += 1;
+        }
+    }
+    encoder::finish_field(&mut w, &mut wire, body);
+    encoder::finish_field(&mut w, &mut wire, category);
+    encoder::finish_field(&mut w, &mut wire, payload);
+    encoder::finish_field(&mut w, &mut wire, shared);
+    encoder::finish_field(&mut w, &mut wire, event);
+    append(&mut tree, &w, &mut wire)
 }
 fn transfer(tree: &mut Frontier, leg: asset_amount_isi::Instruction, created: bool) -> bool {
     let source = match asset_rows::global_asset_id(leg.asset.definition, leg.asset.holder) {
@@ -523,39 +509,29 @@ pub fn root_with_removed(
                 return None;
             }
         };
-        if (op.registrations || op.metadata || op.permissions) && verdicts[i] == 1 {
-            let added = account_events(
-                &mut tree,
-                &proposal,
-                batch,
-                op.metadata,
-                op.permissions,
-                &removed,
-                &mut at,
-            );
-            if !added {
-                return None;
-            }
-            emitted += batch.count as u64;
-        }
-        if !by_instruction && !op.quantity_instruction && destination_created[i] != 0 {
-            return None;
-        }
-        if op.quantity_instruction {
-            let mut instructions = batch;
-            if !by_instruction && instructions.count != 1 {
-                return None;
-            }
-            while instructions.remaining > 0
-                decreases instructions.remaining
-            {
-                let next = transfer_input::next_box(&proposal, &mut instructions);
-                let span = match next {
-                    Some(v) => v,
-                    None => {
-                        return None;
-                    }
-                };
+        let mut instructions = batch;
+        while instructions.remaining > 0
+            decreases instructions.remaining
+        {
+            let next = transfer_input::next_box(&proposal, &mut instructions);
+            let span = match next {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            let item = match ordinary_results::meter(&proposal, span) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            if item.kind == OperationKind::Transfer
+                || item.kind == OperationKind::Mint
+                || item.kind == OperationKind::Burn {
+                if !by_instruction && batch.count != 1 {
+                    return None;
+                }
                 let leg = match asset_amount_isi::decode(&proposal, span) {
                     Some(v) => v,
                     None => {
@@ -621,6 +597,24 @@ pub fn root_with_removed(
                     }
                 } else if !by_instruction && creates != 0 {
                     return None;
+                }
+            } else {
+                if !by_instruction && destination_created[i] != 0 {
+                    return None;
+                }
+                if item.kind != OperationKind::Log && verdicts[i] == 1 {
+                    let added = account_event(
+                        &mut tree,
+                        &proposal,
+                        span,
+                        item.kind,
+                        &removed,
+                        &mut at,
+                    );
+                    if !added {
+                        return None;
+                    }
+                    emitted += 1;
                 }
             }
         }

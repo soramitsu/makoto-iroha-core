@@ -1,15 +1,34 @@
 use payload::Span;
 
-/// Typed instruction and exact stock gas. A successful Log and a retained fee
-/// produce no transfer transcript. A homogeneous batch of native registrations meters every box.
-/// A rejected business overlay emits none of its transfers.
+/// Typed ordinary instruction families and their stock metering.
+pub enum OperationKind {
+    Transfer,
+    Mint,
+    Burn,
+    Register,
+    Metadata,
+    Permission,
+    Log,
+}
+#[derive(Copy)]
+pub struct Meter {
+    pub kind: OperationKind,
+    pub gas: u64,
+    pub reserved: bool,
+}
+pub fn meter(data: &[u8], wrapped: Span) -> Option<Meter>;
+
+/// Append one positive instruction charge. The sum is exact before conversion to the wire gas counter.
+pub fn add_gas(total: u64, cost: u64) -> Option<u64>
+    ensures match result {
+        Some(n) => cost > 0 && n as int == total as int + cost as int,
+        None => cost == 0 || total as int + cost as int > u64::MAX as int,
+    };
+
+/// Sum the gas for every signed instruction in order, including the suffix after a rejection.
+/// Only successful transactions publish their transfer transcripts.
 #[derive(Copy)]
 pub struct Operation {
-    pub original: Span,
-    pub quantity_instruction: bool,
-    pub permissions: bool,
-    pub registrations: bool,
-    pub metadata: bool,
     pub gas: u64,
     pub transfers: u32,
 }

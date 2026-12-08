@@ -118,6 +118,12 @@ fn main() -> Any<()> {
     emit(&world, &ctx, 1, &set_wire, false)?;
     emit(&world, &ctx, 1, &old, false)?;
     emit(&world, &ctx, 2, &old, true)?;
+    let empty = Permissions::new();
+    let empty_wire = norito::codec::encode_adaptive(&empty);
+    world.entries[0].value_hash = hash(&empty)?;
+    emit(&world, &ctx, 5, &empty_wire, false)?;
+    world.entries.clear();
+    emit(&world, &ctx, 5, &empty_wire, true)?;
     for name in ["issuer".into(), "a".repeat(170)] {
         let id: RoleId = name.parse()?;
         let mut role = Role::new(id.clone(), signer.clone())

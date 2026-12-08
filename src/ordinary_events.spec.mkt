@@ -1,6 +1,8 @@
 /// A successful initial-executor account registration emits AccountEvent::Created before fee events.
 /// Accepted metadata updates emit MetadataInserted, including replacements. Removal needs locally retained prior values.
-/// A rejected transaction discards its complete staged account-event list.
+/// Permission grants and revocations emit AccountEvent::PermissionAdded and PermissionRemoved.
+/// All accepted events follow signed instruction order across each family. A rejected
+/// transaction discards its staged business events and pays its fee.
 /// Rebuild the ordinary event commitment for one-instruction unscoped Global asset
 /// transactions. The caller authenticates the policy and both asset definition
 /// originals against the predecessor, derives local transaction verdicts, and

@@ -174,6 +174,10 @@ fn set(claims: &mut [u8], index: usize, field: &[u8], key: [u8; 32], expect: [u8
             return false;
         }
     };
+    write_slot(&mut claims, index, digest, key, expect);
+    true
+}
+fn write_slot(claims: &mut [u8], index: usize, digest: [u8; 32], key: [u8; 32], expect: [u8; 32]) {
     let at = index * 96;
     let mut i: usize = 0;
     while i < 32
@@ -184,7 +188,6 @@ fn set(claims: &mut [u8], index: usize, field: &[u8], key: [u8; 32], expect: [u8
         claims[at + 64 + i] = expect[i];
         i += 1;
     }
-    true
 }
 pub fn claim(
     claims: &mut [u8],
@@ -1011,16 +1014,19 @@ pub fn field_name(names: &mut [u8], index: usize, field: &[u8]) -> bool {
     if path(&field, Span { start: 0, end: field.len() }, 0) == None {
         return false;
     }
+    write_name(&mut names, index, &field, field.len());
+    true
+}
+fn write_name(names: &mut [u8], index: usize, field: &[u8], used: usize) {
     let at = index * 193;
-    names[at] = field.len() as u8;
+    names[at] = used as u8;
     let mut i: usize = 0;
-    while i < field.len()
-        decreases field.len() - i
+    while i < used
+        decreases used - i
     {
         names[at + i + 1] = field[i];
         i += 1;
     }
-    true
 }
 
 fn label(names: &[u8], index: usize) -> Span {
@@ -1428,4 +1434,231 @@ fn materialization_binds_insertions_to_the_claimed_field_name() {
     };
     let verified = verify(&out, n, schema, value, &after, 1);
     assert bound && verified && n > 223 && n < 400 && out[n] == 0xab;
+}
+
+pub fn source_row(
+    names: &mut [u8],
+    rows: &mut [u8],
+    index: usize,
+    field: &[u8],
+    used: usize,
+    key: Option<[u8; 32]>,
+    value: [u8; 32],
+) -> bool {
+    if index >= 262144
+        || index >= names.len() / 193
+        || index >= rows.len() / 96
+        || used > field.len()
+        || used > 192
+        || !valid(value) {
+        return false;
+    }
+    let mut position = [0u8; 32];
+    let mut kind: u8 = 1;
+    match key {
+        Some(v) => {
+            if !valid(v) {
+                return false;
+            }
+            position = v;
+            kind = 0;
+        }
+        None => {}
+    }
+    let digest = match path(&field, Span { start: 0, end: used }, kind) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    write_name(&mut names, index, &field, used);
+    write_slot(&mut rows, index, digest, position, value);
+    true
+}
+fn put_order(order: &mut [u8], index: usize, row: usize) {
+    let mut j: usize = 0;
+    while j < 4
+        decreases 4 - j
+    {
+        order[4 * index + j] = ((row >> (8 * j) as u32) & 255) as u8;
+        j += 1;
+    }
+}
+fn get_order(order: &[u8], index: usize) -> usize {
+    let mut row: usize = 0;
+    let mut j: usize = 0;
+    while j < 4
+        decreases 4 - j
+    {
+        row |= (order[4 * index + j] as usize) << (8 * j) as u32;
+        j += 1;
+    }
+    row
+}
+fn compare_rows(names: &[u8], rows: &[u8], a: usize, b: usize) -> i32 {
+    position_order(
+        &names,
+        label(&names, a),
+        hash_at(&rows, 96 * a + 32),
+        &names,
+        label(&names, b),
+        hash_at(&rows, 96 * b + 32),
+    )
+}
+fn sorted_sources(names: &[u8], rows: &[u8], count: usize, order: &mut [u8]) -> usize {
+    let mut i: usize = 0;
+    while i < count
+        decreases count - i
+    {
+        put_order(&mut order, i, i);
+        i += 1;
+    }
+    let mut width: usize = 1;
+    let mut src: usize = 0;
+    let mut dest = count;
+    while width < count
+        decreases count - width
+    {
+        let mut start: usize = 0;
+        while start < count
+            decreases count - start
+        {
+            let split = if width < count - start { start + width } else { count };
+            let end = if width < count - split { split + width } else { count };
+            let mut left = start;
+            let mut right = split;
+            let mut pos = start;
+            while pos < end
+                decreases end - pos
+            {
+                let take_left = right == end
+                    || (left < split
+                        && compare_rows(
+                            &names,
+                            &rows,
+                            get_order(&order, src + left),
+                            get_order(&order, src + right),
+                        )
+                            <= 0);
+                let mut row: usize = 0;
+                if take_left {
+                    row = get_order(&order, src + left);
+                    left += 1;
+                } else {
+                    row = get_order(&order, src + right);
+                    right += 1;
+                }
+                put_order(&mut order, dest + pos, row);
+                pos += 1;
+            }
+            start = end;
+        }
+        let previous = src;
+        src = dest;
+        dest = previous;
+        width = if width < count - width { 2 * width } else { count };
+    }
+    src
+}
+pub fn construct(
+    schema: [u8; 32],
+    names: &[u8],
+    rows: &[u8],
+    count: usize,
+    order: &mut [u8],
+    scratch: &mut [u8],
+    output: &mut [u8],
+    root_out: &mut [u8; 32],
+) -> Option<usize> {
+    if count > 262144
+        || count > names.len() / 193
+        || count > rows.len() / 96
+        || count > order.len() / 8
+        || !valid(schema) {
+        return None;
+    }
+    let mut t: usize = 0;
+    while t < count
+        decreases count - t
+    {
+        let n = names[193 * t] as usize;
+        if n == 0 || n > 192 {
+            return None;
+        }
+        t += 1;
+    }
+    let start = sorted_sources(&names, &rows, count, &mut order);
+    let header = frame::payload_start(Layout::Compact, 8);
+    let sc = payload::write_field(&mut scratch, header, Layout::Compact, &schema);
+    let seq = next_position(sc);
+    let opened = payload::begin_field(&mut scratch, seq, Layout::Compact);
+    let wrote = payload::write_count(
+        &mut scratch,
+        next_position(opened),
+        Layout::Compact,
+        count as u64,
+    );
+    let mut pos = next_position(wrote);
+    let mut lanes = [0u16; 1024];
+    let template = element_template();
+    let mut i: usize = 0;
+    let mut prior: usize = 0;
+    while i < count
+        decreases count - i
+    {
+        let row = get_order(&order, start + i);
+        let name = label(&names, row);
+        let key = hash_at(&rows, 96 * row + 32);
+        let value = hash_at(&rows, 96 * row + 64);
+        let is_cell = key == [0u8; 32];
+        if (!is_cell && !valid(key)) || !valid(value) {
+            return None;
+        }
+        let kind = if is_cell { 1u8 } else { 0u8 };
+        let digest = match path(&names, name, kind) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if digest != hash_at(&rows, 96 * row) {
+            return None;
+        }
+        if i > 0 && cmp(&names, label(&names, prior), &names, name) == 0 {
+            let previous = hash_at(&rows, 96 * prior + 32);
+            if is_cell || previous == [0u8; 32] || previous == key {
+                return None;
+            }
+        }
+        adjust(&mut lanes, &template, digest, key, value, false);
+        let encoded = emit_edit(&mut scratch, pos, &names, &rows, row);
+        pos = next_position(encoded);
+        if pos > scratch.len() {
+            return None;
+        }
+        prior = row;
+        i += 1;
+    }
+    let closed = payload::finish_field(&mut scratch, seq, pos, Layout::Compact);
+    let id = snapshot_id();
+    let sealed = frame::seal_frame(&mut scratch, &id, Layout::Compact, 8, next_position(closed));
+    let used = match sealed {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if used > 33554432 || used > output.len() {
+        return None;
+    }
+    let root = world_root(schema, count as u64, &lanes);
+    let mut j: usize = 0;
+    while j < used
+        decreases used - j
+    {
+        output[j] = scratch[j];
+        j += 1;
+    }
+    root_out = root;
+    Some(used)
 }

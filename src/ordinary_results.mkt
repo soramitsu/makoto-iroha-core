@@ -113,19 +113,27 @@ fn outcome(
                     return false;
                 }
             };
-            if verdict >= 139 {
+            if i + 1 < rejected {
+                let earlier = match meter(&proposal, wrapped) {
+                    Some(v) => v,
+                    None => {
+                        return false;
+                    }
+                };
+                if earlier.reserved {
+                    return false;
+                }
+            } else if verdict >= 139 {
                 let op = match grant_history::direct_instruction(&proposal, wrapped) {
                     Some(v) => v,
                     None => {
                         return false;
                     }
                 };
-                if i + 1 == rejected {
-                    if verdict != 141 && op.remove != (verdict == 140) {
-                        return false;
-                    }
-                    id = op.token;
+                if verdict != 141 && op.remove != (verdict == 140) {
+                    return false;
                 }
+                id = op.token;
             } else if verdict == 137 || verdict == 138 {
                 let leg = match asset_amount_isi::decode(&proposal, wrapped) {
                     Some(v) => v,
@@ -133,10 +141,9 @@ fn outcome(
                         return false;
                     }
                 };
-                if i + 1 == rejected
-                    && ((verdict == 137 && leg.kind != Kind::Mint)
-                        || (verdict == 138
-                            && (leg.kind != Kind::Burn || leg.asset.holder == batch.authority))) {
+                if (verdict == 137 && leg.kind != Kind::Mint)
+                    || (verdict == 138
+                        && (leg.kind != Kind::Burn || leg.asset.holder == batch.authority)) {
                     return false;
                 }
             } else if verdict <= 132 {
@@ -146,7 +153,7 @@ fn outcome(
                         return false;
                     }
                 };
-                if op.restricted != (verdict == 132 && i + 1 == rejected) {
+                if op.restricted != (verdict == 132) {
                     return false;
                 }
                 id = op.id;
@@ -157,17 +164,13 @@ fn outcome(
                         return false;
                     }
                 };
-                if i + 1 == rejected {
-                    if (verdict == 133 && (op.target == batch.authority || op.remove))
-                        || (verdict == 135 && (op.target == batch.authority || !op.remove))
-                        || (verdict == 136 && (!op.remove || op.native))
-                        || (verdict == 134 && !op.native) {
-                        return false;
-                    }
-                    id = op.name;
-                } else if op.native {
+                if (verdict == 133 && (op.target == batch.authority || op.remove))
+                    || (verdict == 135 && (op.target == batch.authority || !op.remove))
+                    || (verdict == 136 && (!op.remove || op.native))
+                    || (verdict == 134 && !op.native) {
                     return false;
                 }
+                id = op.name;
             }
             i += 1;
         }
@@ -313,6 +316,69 @@ fn publish(data: &[u8], start: usize, end: usize, out: &mut [u8]) -> Option<usiz
     Some(length)
 }
 
+pub fn meter(data: &[u8], wrapped: Span) -> Option<Meter> {
+    match asset_amount_isi::decode(&data, wrapped) {
+        Some(v) => {
+            let kind = match v.kind {
+                Kind::Transfer => OperationKind::Transfer,
+                Kind::Mint => OperationKind::Mint,
+                Kind::Burn => OperationKind::Burn,
+            };
+            return Some(Meter { kind: kind, gas: asset_amount_isi::gas(v), reserved: false });
+        }
+        None => {}
+    }
+    match account_registration::decode(&data, wrapped) {
+        Some(v) => {
+            return Some(Meter {
+                kind: OperationKind::Register,
+                gas: account_registration::gas(),
+                reserved: v.restricted,
+            });
+        }
+        None => {}
+    }
+    match account_metadata::decode(&data, wrapped) {
+        Some(v) => {
+            return Some(Meter {
+                kind: OperationKind::Metadata,
+                gas: account_metadata::gas(v),
+                reserved: v.native,
+            });
+        }
+        None => {}
+    }
+    if grant_history::direct_instruction(&data, wrapped) != None {
+        return Some(Meter { kind: OperationKind::Permission, gas: 96, reserved: false });
+    }
+    match asset_amount_isi::ordinary_log_gas(&data, wrapped) {
+        Some(n) => Some(Meter { kind: OperationKind::Log, gas: n, reserved: false }),
+        None => None,
+    }
+}
+
+pub fn add_gas(total: u64, cost: u64) -> Option<u64> {
+    if cost == 0 {
+        return None;
+    }
+    if cost > u64::MAX - total {
+        return None;
+    }
+    Some(total + cost)
+}
+
+fn permits_decision(kind: OperationKind, code: u8) -> bool {
+    match kind {
+        OperationKind::Transfer => code == 0 || code == 130,
+        OperationKind::Mint => code == 137 || code == 130,
+        OperationKind::Burn => code == 138 || code == 130,
+        OperationKind::Register => code == 131 || code == 132,
+        OperationKind::Metadata => code >= 133 && code <= 136,
+        OperationKind::Permission => code >= 139 && code <= 141,
+        OperationKind::Log => false,
+    }
+}
+
 pub fn operation(
     proposal: &[u8],
     batch: transfer_input::Batch,
@@ -322,217 +388,48 @@ pub fn operation(
         return None;
     }
     let mut cursor = batch;
-    let next = transfer_input::next_box(&proposal, &mut cursor);
-    let item = match next {
-        Some(v) => v,
-        None => {
+    let mut gas = 0u64;
+    let mut transfers = 0u32;
+    let mut eligible = decision == None || decision == Some(1u8);
+    while cursor.remaining > 0
+        decreases cursor.remaining
+    {
+        let next = transfer_input::next_box(&proposal, &mut cursor);
+        let span = match next {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let item = match meter(&proposal, span) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if decision == Some(1u8) && item.reserved {
             return None;
         }
-    };
-    match account_registration::decode(&proposal, item) {
-        Some(first) => {
-            if decision != None
-                && decision != Some(1u8)
-                && decision != Some(131u8)
-                && decision != Some(132u8) {
+        gas = match add_gas(gas, item.gas) {
+            Some(n) => n,
+            None => {
                 return None;
             }
-            if decision == Some(1u8) && first.restricted {
+        };
+        if item.kind == OperationKind::Transfer && decision == Some(1u8) {
+            if transfers == u32::MAX {
                 return None;
             }
-            while cursor.remaining > 0
-                decreases cursor.remaining
-            {
-                let next = transfer_input::next_box(&proposal, &mut cursor);
-                let wrapped = match next {
-                    Some(v) => v,
-                    None => {
-                        return None;
-                    }
-                };
-                let op = match account_registration::decode(&proposal, wrapped) {
-                    Some(v) => v,
-                    None => {
-                        return None;
-                    }
-                };
-                if decision == Some(1u8) && op.restricted {
-                    return None;
-                }
-            }
-            let price = account_registration::gas();
-            if batch.count as u64 > u64::MAX / price {
-                return None;
-            }
-            return Some(Operation {
-                original: item,
-                quantity_instruction: false,
-                metadata: false,
-                permissions: false,
-                registrations: true,
-                gas: batch.count as u64 * price,
-                transfers: 0,
-            });
+            transfers += 1;
         }
-        None => {}
-    }
-    match account_metadata::decode(&proposal, item) {
-        Some(first) => {
-            if decision != None
-                && decision != Some(1u8)
-                && decision != Some(133u8)
-                && decision != Some(134u8)
-                && decision != Some(135u8)
-                && decision != Some(136u8) {
-                return None;
+        match decision {
+            Some(code) => {
+                eligible = eligible || permits_decision(item.kind, code);
             }
-            if decision == Some(1u8) && first.native {
-                return None;
-            }
-            let mut cost = account_metadata::gas(first);
-            while cursor.remaining > 0
-                decreases cursor.remaining
-            {
-                let next = transfer_input::next_box(&proposal, &mut cursor);
-                let wrapped = match next {
-                    Some(v) => v,
-                    None => {
-                        return None;
-                    }
-                };
-                let op = match account_metadata::decode(&proposal, wrapped) {
-                    Some(v) => v,
-                    None => {
-                        return None;
-                    }
-                };
-                if decision == Some(1u8) && op.native {
-                    return None;
-                }
-                let price = account_metadata::gas(op);
-                if price > u64::MAX - cost {
-                    return None;
-                }
-                cost += price;
-            }
-            return Some(Operation {
-                original: item,
-                quantity_instruction: false,
-                permissions: false,
-                registrations: false,
-                metadata: true,
-                gas: cost,
-                transfers: 0,
-            });
-        }
-        None => {}
-    }
-    if grant_history::direct_instruction(&proposal, item) != None {
-        if decision != None
-            && decision != Some(1u8)
-            && decision != Some(139u8)
-            && decision != Some(140u8)
-            && decision != Some(141u8) {
-            return None;
-        }
-        while cursor.remaining > 0
-            decreases cursor.remaining
-        {
-            let next = transfer_input::next_box(&proposal, &mut cursor);
-            let wrapped = match next {
-                Some(v) => v,
-                None => {
-                    return None;
-                }
-            };
-            if grant_history::direct_instruction(&proposal, wrapped) == None {
-                return None;
-            }
-        }
-        if batch.count as u64 > u64::MAX / 96 {
-            return None;
-        }
-        return Some(Operation {
-            original: item,
-            quantity_instruction: false,
-            registrations: false,
-            metadata: false,
-            permissions: true,
-            gas: 96 * batch.count as u64,
-            transfers: 0,
-        });
-    }
-    let leg = asset_amount_isi::decode(&proposal, item);
-    match leg {
-        Some(v) => {
-            let mut transfers = if v.kind == Kind::Transfer { 1u32 } else { 0u32 };
-            let mut price = asset_amount_isi::gas(v);
-            let mut has_mint = v.kind == Kind::Mint;
-            let mut has_burn = v.kind == Kind::Burn;
-            while cursor.remaining > 0
-                decreases cursor.remaining
-            {
-                let next = asset_amount_isi::next(&proposal, &mut cursor);
-                let item = match next {
-                    Some(op) => op,
-                    None => {
-                        return None;
-                    }
-                };
-                if item.kind == Kind::Transfer {
-                    if transfers == u32::MAX {
-                        return None;
-                    }
-                    transfers += 1;
-                }
-                let gas = asset_amount_isi::gas(item);
-                if gas > u64::MAX - price {
-                    return None;
-                }
-                price += gas;
-                has_mint = has_mint || item.kind == Kind::Mint;
-                has_burn = has_burn || item.kind == Kind::Burn;
-            }
-            match decision {
-                Some(code) => {
-                    if code != 1
-                        && code != 130
-                        && (transfers == 0 || code != 0)
-                        && (!has_mint || code != 137)
-                        && (!has_burn || code != 138) {
-                        return None;
-                    }
-                }
-                None => {}
-            }
-            Some(Operation {
-                original: item,
-                metadata: false,
-                permissions: false,
-                registrations: false,
-                quantity_instruction: true,
-                gas: price,
-                transfers: if decision == Some(1u8) { transfers } else { 0 },
-            })
-        }
-        None => {
-            if cursor.remaining != 0 || (decision != None && decision != Some(1u8)) {
-                return None;
-            }
-            match asset_amount_isi::ordinary_log_gas(&proposal, item) {
-                Some(n) => Some(Operation {
-                    original: item,
-                    metadata: false,
-                    permissions: false,
-                    registrations: false,
-                    quantity_instruction: false,
-                    gas: n,
-                    transfers: 0,
-                }),
-                None => None,
-            }
+            None => {}
         }
     }
+    if eligible { Some(Operation { gas: gas, transfers: transfers }) } else { None }
 }
 
 fn encode(

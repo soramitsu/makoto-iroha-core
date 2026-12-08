@@ -160,34 +160,9 @@ pub fn permissions_original(
     if !compact_record::done(&rows) {
         return false;
     }
-    let key = match signer_key(signer) {
-        Some(v) => v,
-        None => {
-            return false;
-        }
-    };
-    let exact = world_snapshot::value_hash(&original, 0, size);
-    if exact == None {
-        return false;
-    }
     let mut claim = [0u8; 96];
-    let table = b"world.account_permissions";
-    let ok = world_snapshot::claim(&mut claim, 0, &table, key, exact);
-    if !ok {
-        return false;
-    }
-    if world_snapshot::verify(&world, used, asset_rows::baseline_schema(), root, &claim, 1) {
-        return true;
-    }
-    // FindPermissionsByAccountId yields an empty iterator for both an empty set and an absent row.
-    if n != 0 {
-        return false;
-    }
-    let absent = world_snapshot::claim(&mut claim, 0, &table, key, None);
-    if !absent {
-        return false;
-    }
-    world_snapshot::verify(&world, used, asset_rows::baseline_schema(), root, &claim, 1)
+    let ok = permission_row(&mut claim, 0, signer, &original, Span { start: 0, end: size });
+    ok && world_snapshot::verify(&world, used, asset_rows::baseline_schema(), root, &claim, 1)
 }
 
 pub fn roles_original(

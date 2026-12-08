@@ -1,9 +1,9 @@
--- @goal ordinary_events::interval_start#s4.postcondition.1 sha256:5a5a4b85d9405ad2dca1c7f300cce6d454525b2116f5e054f244cbc1dce43acb
+-- @goal ordinary_events::interval_start#s4.postcondition.1 sha256:31ae8fa7b0259ba378ae4e990f18b53daa8fbee65a33043d31db1c275745f69e
 intros
 subst_vars
 simp_all <;> omega
 
--- @goal ordinary_events::interval_start#s4.postcondition.2 sha256:9f4181323b3f4971e621ff1dc21c6c170bf117b2866e78a0c49f907a56d37c90
+-- @goal ordinary_events::interval_start#s4.postcondition.2 sha256:3f6fd29967746a72126ee99e024f17fbee5fbb87d37776b57184f6f76be5d737
 intros
 subst_vars
 simp_all <;> omega

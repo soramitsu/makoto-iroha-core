@@ -24,6 +24,7 @@ pub fn role(
 ) -> bool;
 
 /// Verify a complete typed FindPermissionsByAccountId response against the signer's direct permission set.
+/// The empty response authenticates absence of the stored account row.
 pub fn permissions_original(
     world: &[u8],
     used: usize,
