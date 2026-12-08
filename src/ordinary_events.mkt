@@ -384,6 +384,7 @@ pub fn root(
         policy,
         &verdicts,
         &destination_created,
+        false,
         transactions,
         parent_ms,
         block_ms,
@@ -392,6 +393,20 @@ pub fn root(
     );
     commitment
 }
+fn creation_byte(offset: usize) -> usize
+    ensures result as int * 8 + (offset as int % 8) == offset as int
+{
+    offset / 8
+}
+pub fn record_creation(bits: &mut [u8], offset: usize) -> bool {
+    let index = creation_byte(offset);
+    if index >= bits.len() {
+        return false;
+    }
+    bits[index] |= 1u8 << (offset % 8) as u32;
+    true
+}
+
 pub fn root_with_removed(
     proposal: &[u8],
     used: usize,
@@ -404,6 +419,7 @@ pub fn root_with_removed(
     policy: fee_receipt::Schedule,
     verdicts: &[u8],
     destination_created: &[u8],
+    by_instruction: bool,
     transactions: usize,
     parent_ms: u64,
     block_ms: u64,
@@ -412,7 +428,10 @@ pub fn root_with_removed(
 ) -> Option<[u8; 32]> {
     if transactions == 0
         || transactions > verdicts.len()
-        || transactions > destination_created.len()
+        || (!by_instruction && transactions > destination_created.len())
+        || (by_instruction
+            && (used / 8 + (if used % 8 == 0 { 0usize } else { 1usize }))
+                > destination_created.len())
         || !unscoped(&definition, definition_size, selected)
         || !unscoped(&fee_definition, fee_size, policy.asset) {
         return None;
@@ -476,63 +495,91 @@ pub fn root_with_removed(
             }
             emitted += batch.count as u64;
         }
-        let creates = destination_created[i];
-        if creates > 1 {
+        if !by_instruction && !op.quantity_instruction && destination_created[i] != 0 {
             return None;
         }
-        let mut allows_creation = false;
         if op.quantity_instruction {
-            let leg = match asset_amount_isi::decode(&proposal, op.original) {
-                Some(v) => v,
-                None => {
-                    return None;
-                }
-            };
-            if leg.asset.definition != selected {
+            let mut instructions = batch;
+            if !by_instruction && instructions.count != 1 {
                 return None;
             }
-            if op.applied_transfer {
-                allows_creation = true;
-                let added = transfer(&mut tree, leg, destination_created[i] == 1);
-                if !added {
-                    return None;
-                }
-                emitted += 3 + destination_created[i] as u64;
-            } else if verdicts[i] == 1 {
-                let mint = leg.kind == Kind::Mint;
-                allows_creation = mint;
-                let opening = if selected == policy.asset { supply } else { business_supply };
-                let updated = if mint {
-                    quantity::checked_add(opening, leg.amount)
-                } else {
-                    quantity::checked_sub(opening, leg.amount)
-                };
-                business_supply = match updated {
+            while instructions.remaining > 0
+                decreases instructions.remaining
+            {
+                let next = transfer_input::next_box(&proposal, &mut instructions);
+                let span = match next {
                     Some(v) => v,
                     None => {
                         return None;
                     }
                 };
-                if selected == policy.asset {
-                    supply = business_supply;
-                }
-                let changed = supply_change(
-                    &mut tree,
-                    selected,
-                    leg.asset.holder,
-                    leg.amount,
-                    business_supply,
-                    mint,
-                    creates == 1,
-                );
-                if !changed {
+                let leg = match asset_amount_isi::decode(&proposal, span) {
+                    Some(v) => v,
+                    None => {
+                        return None;
+                    }
+                };
+                if leg.asset.definition != selected {
                     return None;
                 }
-                emitted += 2 + creates as u64;
+                let creates = if by_instruction {
+                    let index = creation_byte(span.start);
+                    if index >= destination_created.len() {
+                        return None;
+                    }
+                    (destination_created[index] >> (span.start % 8) as u32) & 1u8
+                } else {
+                    destination_created[i]
+                };
+                if creates > 1 {
+                    return None;
+                }
+                if verdicts[i] == 1 {
+                    if leg.kind == Kind::Transfer {
+                        let added = transfer(&mut tree, leg, creates == 1);
+                        if !added {
+                            return None;
+                        }
+                        emitted += 3 + creates as u64;
+                    } else {
+                        let mint = leg.kind == Kind::Mint;
+                        let opening = if selected == policy.asset {
+                            supply
+                        } else {
+                            business_supply
+                        };
+                        let updated = if mint {
+                            quantity::checked_add(opening, leg.amount)
+                        } else {
+                            quantity::checked_sub(opening, leg.amount)
+                        };
+                        business_supply = match updated {
+                            Some(v) => v,
+                            None => {
+                                return None;
+                            }
+                        };
+                        if selected == policy.asset {
+                            supply = business_supply;
+                        }
+                        let changed = supply_change(
+                            &mut tree,
+                            selected,
+                            leg.asset.holder,
+                            leg.amount,
+                            business_supply,
+                            mint,
+                            creates == 1,
+                        );
+                        if !changed {
+                            return None;
+                        }
+                        emitted += 2 + creates as u64;
+                    }
+                } else if !by_instruction && creates != 0 {
+                    return None;
+                }
             }
-        }
-        if !allows_creation && creates != 0 {
-            return None;
         }
         let charge = match fee_receipt::charge_metered(
             policy,

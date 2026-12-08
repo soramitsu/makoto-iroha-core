@@ -395,19 +395,43 @@ pub fn operation(
         }
         None => {}
     }
-    if cursor.remaining != 0 {
-        return None;
-    }
     let leg = asset_amount_isi::decode(&proposal, item);
     match leg {
         Some(v) => {
+            if v.kind == Kind::Transfer && cursor.remaining != 0 {
+                return None;
+            }
+            let mut price = asset_amount_isi::gas(v);
+            let mut has_mint = v.kind == Kind::Mint;
+            let mut has_burn = v.kind == Kind::Burn;
+            while cursor.remaining > 0
+                decreases cursor.remaining
+            {
+                let next = asset_amount_isi::next(&proposal, &mut cursor);
+                let item = match next {
+                    Some(op) => op,
+                    None => {
+                        return None;
+                    }
+                };
+                if item.kind == Kind::Transfer {
+                    return None;
+                }
+                let gas = asset_amount_isi::gas(item);
+                if gas > u64::MAX - price {
+                    return None;
+                }
+                price += gas;
+                has_mint = has_mint || item.kind == Kind::Mint;
+                has_burn = has_burn || item.kind == Kind::Burn;
+            }
             match decision {
                 Some(code) => {
                     if code != 1
                         && code != 130
                         && (v.kind != Kind::Transfer || code != 0)
-                        && (v.kind != Kind::Mint || code != 137)
-                        && (v.kind != Kind::Burn || code != 138) {
+                        && (!has_mint || code != 137)
+                        && (!has_burn || code != 138) {
                         return None;
                     }
                 }
@@ -418,12 +442,12 @@ pub fn operation(
                 metadata: false,
                 registrations: false,
                 quantity_instruction: true,
-                gas: asset_amount_isi::gas(v),
+                gas: price,
                 applied_transfer: v.kind == Kind::Transfer && decision == Some(1u8),
             })
         }
         None => {
-            if decision != None && decision != Some(1u8) {
+            if cursor.remaining != 0 || (decision != None && decision != Some(1u8)) {
                 return None;
             }
             match asset_amount_isi::ordinary_log_gas(&proposal, item) {

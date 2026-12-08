@@ -45,7 +45,13 @@ pub struct Removed {
 pub fn no_removals() -> Removed;
 pub fn remember(removed: &mut Removed, data: &[u8], original: payload::Span) -> bool
     ensures !result ==> removed == old(removed);
+/// Record the first opening of a holding at the byte offset of its original signed instruction.
+/// Each distinct offset owns a distinct bit. Refusal preserves all bytes.
+pub fn record_creation(bits: &mut [u8], offset: usize) -> bool
+    ensures !result ==> bits == old(bits);
 /// Require one prior value per applied RemoveKeyValue and exhaust the journal exactly.
+/// With by_instruction, each original InstructionBox start indexes one creation bit.
+/// Rolled-back instructions contribute no events irrespective of their provisional bits.
 pub fn root_with_removed(
     proposal: &[u8],
     used: usize,
@@ -58,6 +64,7 @@ pub fn root_with_removed(
     policy: fee_receipt::Schedule,
     verdicts: &[u8],
     destination_created: &[u8],
+    by_instruction: bool,
     transactions: usize,
     parent_ms: u64,
     block_ms: u64,
