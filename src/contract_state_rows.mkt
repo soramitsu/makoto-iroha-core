@@ -1,0 +1,116 @@
+use payload::Layout;
+fn hex_digit(n: u8) -> u8 {
+    if n < 10 { 48 + n } else { 87 + n }
+}
+pub fn key(scope: [u8; 32], logical: &[u8], start: usize, end: usize) -> Option<[u8; 32]> {
+    if start >= end
+        || end > logical.len()
+        || end - start > 16384 - 68
+        || scope[31] & 1 == 0
+        || !state_path::valid(&logical, start, end) {
+        return None;
+    }
+    let size = 68 + (end - start);
+    let mut bare = [0u8; 16387];
+    let wrote = payload::write_length(&mut bare, 0, Layout::Compact, size as u64);
+    let text = match wrote {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    bare[text] = 115;
+    bare[text + 1] = 99;
+    bare[text + 2] = 47;
+    let mut i = 0usize;
+    while i < 32
+        decreases 32 - i
+    {
+        bare[text + 3 + 2 * i] = hex_digit(scope[i] >> 4);
+        bare[text + 4 + 2 * i] = hex_digit(scope[i] & 15);
+        i += 1;
+    }
+    bare[text + 67] = 47;
+    i = 0;
+    while i < end - start
+        decreases end - start - i
+    {
+        bare[text + 68 + i] = logical[start + i];
+        i += 1;
+    }
+    if !state_path::valid(&bare, text, text + size) {
+        return None;
+    }
+    world_snapshot::value_hash(&bare, 0, text + size)
+}
+pub fn read(
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+    scope: [u8; 32],
+    logical: &[u8],
+    start: usize,
+    end: usize,
+) -> Option<Position> {
+    let id = match key(scope, &logical, start, end) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut claims = [0u8; 96];
+    let name = b"world.smart_contract_state";
+    let wanted = world_snapshot::present(&mut claims, 0, &name, id);
+    if !wanted {
+        return None;
+    }
+    let mut content = [0u8; 32];
+    let opened = world_snapshot::read_table_values(
+        &world,
+        used,
+        asset_rows::baseline_schema(),
+        root,
+        &claims,
+        1,
+        &mut content,
+    );
+    if !opened {
+        return None;
+    }
+    Some(Position { content: content })
+}
+pub fn open_value(position: &Position, original: &[u8], used: usize) -> Option<Span> {
+    if position.content == [0u8; 32] || used < 8 || used > original.len() || used - 8 > 524288 {
+        return None;
+    }
+    let count = match payload::read_word(&original, 0, used, 8) {
+        Some(v) => v.value,
+        None => {
+            return None;
+        }
+    };
+    if count != (used - 8) as u64
+        || world_snapshot::value_hash(&original, 0, used) != Some(position.content) {
+        return None;
+    }
+    Some(Span { start: 8, end: used })
+}
+
+pub fn content(position: &Position) -> [u8; 32] {
+    position.content
+}
+
+#[test]
+fn an_empty_present_value_is_distinct_from_absence() {
+    let original = [0u8; 8];
+    let expected = match world_snapshot::value_hash(&original, 0, 8) {
+        Some(v) => v,
+        None => [0u8; 32],
+    };
+    let present = Position { content: expected };
+    let absent = Position { content: [0u8; 32] };
+    let accepted = open_value(&present, &original, 8);
+    let missing = open_value(&absent, &original, 8);
+    let short = open_value(&present, &original, 7);
+    assert accepted == Some(Span { start: 8, end: 8 }) && missing == None && short == None;
+}
