@@ -1,6 +1,7 @@
 """Derive both NPoS pulse Worlds using their genuine Rust opening states and signed controls."""
 
 import argparse
+import json
 from pathlib import Path
 import struct
 import subprocess
@@ -25,7 +26,9 @@ def check(native, stock, height):
     previous = cursor_file.read_bytes() if cursor_file.exists() else b""
     before = original(current, "before.root")
     expected = original(current, "after.root")
-    assert (original(prior, "after.root") == before) == (height == 19)
+    summary = json.loads((stock / "epoch-execution.json").read_text())
+    continuous = summary["h8_certified_root"] == summary["h9_execution_parent"]
+    assert (original(prior, "after.root") == before) == (height == 19 or continuous)
     network = original(current, "network.bin")
     instance = original(current, "instance.bin")
     context = original(current, "context-id.bin")
@@ -57,7 +60,8 @@ def check(native, stock, height):
     run(prior_r=core)
     run(slots=original(current, "consensus-schedule.bare"))
     if height == 9:
-        run(root=original(prior, "after.root"), state=original(prior, "world.nrt"))
+        old = stock / "height-7" if continuous else prior
+        run(root=original(old, "after.root"), state=original(old, "world.nrt"))
     else:
         run(cursor=b"")
 
@@ -65,7 +69,7 @@ def check(native, stock, height):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--kamotsu", type=Path, required=True)
-    parser.add_argument("stock", type=Path, help="makoto_epoch_execution output with --elected")
+    parser.add_argument("stock", type=Path, help="makoto_epoch_execution output with --elected or --on-chain")
     args = parser.parse_args()
     subprocess.run([args.kamotsu.resolve(), "--package", HERE, "build"], check=True)
     for height in (9, 19):

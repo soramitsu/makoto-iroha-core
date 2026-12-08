@@ -58,6 +58,7 @@ fn sized(dst: &mut [u8]) -> usize
 fn history(world: &mut [u8], schedule: &mut [u8], parameters: &mut [u8], preimage: &mut [u8]) -> u8
     uses io
 {
+    let genesis_continuous = byte() == 1;
     let network = digest();
     let instance = digest();
     let mut prior_world = digest();
@@ -105,7 +106,7 @@ fn history(world: &mut [u8], schedule: &mut [u8], parameters: &mut [u8], preimag
         let n = sized(&mut preimage);
         let span = payload::Span { start: 0, end: n };
         let contiguous = certified_outputs::world_extends(&preimage, span, h, r, prior_world);
-        if contiguous != (h != 9)
+        if contiguous != (genesis_continuous || h != 9)
             || !certified_outputs::world_extends(&preimage, span, h, r, opening)
             || certified_outputs::world_extends(&preimage, span, h, r, network) {
             return 3;
