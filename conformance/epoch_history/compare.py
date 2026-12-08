@@ -1,5 +1,6 @@
 """Replay the retained Rust NPoS authorities and bind the explicitly seeded H9 opening."""
 import argparse
+import json
 from pathlib import Path
 import struct
 import subprocess
@@ -18,9 +19,11 @@ def packed(data):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--kamotsu", required=True, type=Path)
-    parser.add_argument("capture", type=Path, help="makoto_epoch_execution output with --elected")
+    parser.add_argument("capture", type=Path, help="makoto_epoch_execution output with --elected or --on-chain")
     args = parser.parse_args()
     capture = args.capture
+    summary = json.loads((capture / "epoch-execution.json").read_text())
+    continuous = summary["h8_certified_root"] == summary["h9_execution_parent"]
 
     def original(height, name):
         return (capture / f"height-{height}" / name).read_bytes()
@@ -29,7 +32,7 @@ def main():
         return b"".join(packed(original(height, name)) for name in
                         ("world.nrt", "consensus-schedule.bare", "parameters.bare"))
 
-    buf = bytearray(original(2, "network.bin") + original(2, "instance.bin") + original(2, "before.root") + state(1))
+    buf = bytearray(bytes([int(continuous)]) + original(2, "network.bin") + original(2, "instance.bin") + original(2, "before.root") + state(1))
     for height in range(2, 21):
         for name in ("core-hash.bin", "result.bin", "iroha-hash.bin", "before.root", "after.root"):
             buf.extend(original(height, name))
@@ -44,7 +47,7 @@ def main():
             buf.extend(word(value))
     subprocess.run([args.kamotsu.resolve(), "--package", HERE, "build"], check=True)
     subprocess.run([HERE / "target/debug/verify_epoch_history"], input=buf, check=True)
-    print("Matched 19 incumbent certificates, elected successors and original controls through H21. Both frozen electorates refused the wrong selection anchor. All 19 cuts refused a substituted World and a different native control. The seeded H8/H9 discontinuity was detected.")
+    print("Matched 19 incumbent certificates, elected successors and original controls through H21. Both frozen electorates refused the wrong selection anchor. All 19 cuts refused a substituted World and a different native control. Both the H8 and H9 World links matched the declared fixture mode.")
 
 if __name__ == "__main__":
     main()
