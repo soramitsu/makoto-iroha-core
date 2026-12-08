@@ -1,0 +1,292 @@
+use payload::Span;
+use payload::Layout;
+use compact_record::reader;
+use compact_record::field;
+use compact_record::done;
+use compact_record::word;
+
+fn same(data: &[u8], left: Span, right: Span) -> bool {
+    if left.end - left.start != right.end - right.start {
+        return false;
+    }
+    let mut i = left.start;
+    while i < left.end
+        decreases left.end - i
+    {
+        if data[i] != data[right.start + (i - left.start)] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn span_field(w: &mut encoder::Writer, out: &mut [u8], data: &[u8], s: Span) {
+    encoder::write_length(&mut w, &mut out, (s.end - s.start) as u64);
+    let mut i = s.start;
+    while i < s.end
+        decreases s.end - i
+    {
+        encoder::write_word(&mut w, &mut out, 1, data[i] as u64);
+        i += 1;
+    }
+}
+
+fn u64_field(w: &mut encoder::Writer, out: &mut [u8], v: u64) {
+    encoder::write_length(&mut w, &mut out, 8);
+    encoder::write_word(&mut w, &mut out, 8, v);
+}
+
+fn lagged_height(height: u64) -> u64
+    requires height <= u64::MAX - 2
+    ensures result > height
+    ensures result - 2 == height
+{
+    height + 2
+}
+
+pub fn pending(
+    schedule: &[u8],
+    used: usize,
+    incumbent: Context,
+    network: [u8; 32],
+    parameters: &[u8],
+    params_size: usize,
+    next: &mut [u8],
+) -> Option<usize> {
+    roll(&schedule, used, incumbent, network, &parameters, params_size, true, &mut next)
+}
+
+pub fn first_successor(
+    schedule: &[u8],
+    used: usize,
+    incumbent: Context,
+    network: [u8; 32],
+    parameters: &[u8],
+    params_size: usize,
+    next: &mut [u8],
+) -> Option<usize> {
+    roll(&schedule, used, incumbent, network, &parameters, params_size, false, &mut next)
+}
+
+fn roll(
+    schedule: &[u8],
+    used: usize,
+    incumbent: Context,
+    network: [u8; 32],
+    parameters: &[u8],
+    params_size: usize,
+    pending: bool,
+    next: &mut [u8],
+) -> Option<usize> {
+    let height = incumbent.height;
+    if height < 2
+        || height > u64::MAX - 2
+        || used > schedule.len()
+        || params_size > parameters.len() {
+        return None;
+    }
+    let mut root = reader(&schedule, Span { start: 0, end: used });
+    let values = field(&schedule, &mut root);
+    let mut r = reader(&schedule, values);
+    let count = compact_record::count(&schedule, &mut r);
+    if !done(&root) || count != 3 {
+        return None;
+    }
+    let empty = Span { start: 0, end: 0 };
+    let mut first = empty;
+    let mut second = empty;
+    let mut previous = empty;
+    let mut original = empty;
+    let mut i: usize = 0;
+    while i < 3
+        decreases 3 - i
+    {
+        let item = field(&schedule, &mut r);
+        let ready = match compact_record::variant(&schedule, item, 0) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let mut c = reader(&schedule, ready);
+        let h = field(&schedule, &mut c);
+        let epoch = field(&schedule, &mut c);
+        let params = field(&schedule, &mut c);
+        if !done(&c)
+            || word(&schedule, h, 8) != Some((height - 1) + (i as u64))
+            || params.end - params.start != 50 {
+            return None;
+        }
+        if i == 0 {
+            previous = epoch;
+        } else if i == 1 {
+            original = epoch;
+        } else if !same(&schedule, original, epoch) {
+            return None;
+        }
+        if i == 1 {
+            first = item;
+        }
+        if i == 2 {
+            second = item;
+        }
+        i += 1;
+    }
+    if !done(&r) || (pending && !same(&schedule, previous, original)) {
+        return None;
+    }
+    let mut fields = reader(&schedule, original);
+    let layout = field(&schedule, &mut fields);
+    let version = field(&schedule, &mut fields);
+    let chain = field(&schedule, &mut fields);
+    let mode = field(&schedule, &mut fields);
+    if word(&schedule, mode, 4) != Some(1u64) {
+        return None;
+    }
+    let authority = match epoch_boundary::admitted_epoch(
+        &schedule,
+        original,
+        incumbent.instance,
+        network,
+        height,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if authority.context.epoch != incumbent.epoch
+        || (pending && authority.last_height != height + 1)
+        || (!pending && (authority.first_height != height || authority.last_height < height + 2))
+        || authority.context.epoch_context != incumbent.epoch_context {
+        return None;
+    }
+    if !pending {
+        let prior = match epoch_boundary::admitted_epoch(
+            &schedule,
+            previous,
+            incumbent.instance,
+            network,
+            height - 1,
+        ) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if prior.last_height != height - 1
+            || incumbent.epoch == 0
+            || prior.context.epoch != incumbent.epoch - 1 {
+            return None;
+        }
+    }
+    let mut lag = [0u8; 50];
+    let valid = retained_schedule::lagged_parameters(
+        &parameters,
+        params_size,
+        authority.layout.max_payload as u64,
+        &mut lag,
+    );
+    if !valid {
+        return None;
+    }
+    let mut scratch = [0u8; 32768];
+    let mut w = encoder::start(Layout::Compact, 8);
+    let list = encoder::begin_field(&mut w, &mut scratch);
+    encoder::write_count(&mut w, &mut scratch, 3);
+    span_field(&mut w, &mut scratch, &schedule, first);
+    span_field(&mut w, &mut scratch, &schedule, second);
+    let slot = encoder::begin_field(&mut w, &mut scratch);
+    if pending {
+        encoder::write_tag(&mut w, &mut scratch, 1);
+        u64_field(&mut w, &mut scratch, lagged_height(height));
+        u64_field(&mut w, &mut scratch, height + 1);
+        encoder::write_field(&mut w, &mut scratch, &incumbent.epoch_context);
+        encoder::write_field(&mut w, &mut scratch, &lag);
+    } else {
+        encoder::write_tag(&mut w, &mut scratch, 0);
+        let ready = encoder::begin_field(&mut w, &mut scratch);
+        u64_field(&mut w, &mut scratch, lagged_height(height));
+        span_field(&mut w, &mut scratch, &schedule, original);
+        encoder::write_field(&mut w, &mut scratch, &lag);
+        encoder::finish_field(&mut w, &mut scratch, ready);
+    }
+    encoder::finish_field(&mut w, &mut scratch, slot);
+    encoder::finish_field(&mut w, &mut scratch, list);
+    let name = b"iroha_data_model::sumeragi_finality::ConsensusSchedule";
+    let schema = sha256::schema_hash(&name);
+    let saved = encoder::seal(&w, &mut scratch, &schema);
+    let n = match saved {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if n < 40 || n - 40 > next.len() {
+        return None;
+    }
+    i = 40;
+    while i < n
+        decreases n - i
+    {
+        next[i - 40] = scratch[i];
+        i += 1;
+    }
+    Some(n - 40)
+}
+
+pub fn certified_round(
+    incumbent: Context,
+    admitted: &qc_wire::AdmittedRoster,
+    boundary_block: [u8; 32],
+    boundary_result: [u8; 32],
+    selection_anchor: [u8; 32],
+    certificate: &qc_wire::Certificate,
+    preimage: &[u8],
+    used: usize,
+) -> Option<Frozen> {
+    if !qc_wire::verify_commit_admitted(
+        &certificate,
+        incumbent,
+        &admitted,
+        &boundary_block,
+        &boundary_result,
+    ) {
+        return None;
+    }
+    let next = match epoch_boundary::successor(&preimage, used, &boundary_result, incumbent) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if next.selection_anchor != selection_anchor {
+        return None;
+    }
+    let subject = Context {
+        instance: incumbent.instance,
+        epoch: next.epoch,
+        epoch_context: next.context,
+        height: next.first,
+    };
+    let round = match height_two_topology::epoch_round(
+        subject,
+        &next.admitted,
+        &next.keys,
+        next.key_bytes,
+        next.leader_seed,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let roles = match round_parent::roles(&round.permutation, round.seats, next.first, 0, 0) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    Some(Frozen { authority: next, round: round, proxy_tail: roles.proxy_tail })
+}

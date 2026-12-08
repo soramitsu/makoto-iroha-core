@@ -18,3 +18,12 @@ pub fn advance(
 /// Validate that a retained epoch context authorizes this entire ordinary window
 /// on the supplied network and that its payload budget is well formed.
 pub fn authorizes(schedule: &[u8], context: payload::Span, network: [u8; 32], height: u64) -> bool;
+
+/// Rebuild the six canonical lag-two ChainParamsRecord fields from live Parameters,
+/// enforcing the incumbent DA maximum and the same bounds as ordinary advancement.
+pub fn lagged_parameters(
+    parameters: &[u8],
+    size: usize,
+    max_payload: u64,
+    out: &mut [u8; 50],
+) -> bool;

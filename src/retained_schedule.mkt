@@ -94,7 +94,15 @@ fn payload_limit(data: &[u8], context: Span, network: [u8; 32], height: u64) -> 
 
 // Parameters and ChainParamsRecord have different field orders. Read all six
 // values from the current SumeragiParameters, including the narrower payload bound.
-fn record(parameters: &[u8], size: usize, max_payload: u64, out: &mut [u8; 50]) -> bool {
+pub fn lagged_parameters(
+    parameters: &[u8],
+    size: usize,
+    max_payload: u64,
+    out: &mut [u8; 50],
+) -> bool {
+    if size > parameters.len() {
+        return false;
+    }
     let mut all = compact_record::reader(&parameters, Span { start: 0, end: size });
     let sumeragi = compact_record::field(&parameters, &mut all);
     let mut r = compact_record::reader(&parameters, sumeragi);
@@ -206,7 +214,7 @@ pub fn advance(
         }
     };
     let mut params = [0u8; 50];
-    let live = record(&parameters, params_size, max, &mut params);
+    let live = lagged_parameters(&parameters, params_size, max, &mut params);
     if !live {
         return false;
     }

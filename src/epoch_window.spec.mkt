@@ -1,0 +1,49 @@
+use sumeragi::Context;
+
+/// Roll the authorized NPoS epoch's pre-boundary schedule. Preserve the next two
+/// retained ready configurations and install the pending slot for B+1 with B,
+/// the canonical incumbent identity and the six live lag-two parameters. Both
+/// inputs must open against the independently certified parent World at the caller.
+pub fn pending(
+    schedule: &[u8],
+    used: usize,
+    incumbent: Context,
+    network: [u8; 32],
+    parameters: &[u8],
+    params_size: usize,
+    next: &mut [u8],
+) -> Option<usize>;
+
+/// Advance at the first height authorized by the previous certified boundary.
+/// Preserve both new-epoch slots and append its third using current parameters.
+/// The caller must authenticate this authority, original schedule and parameters.
+pub fn first_successor(
+    schedule: &[u8],
+    used: usize,
+    incumbent: Context,
+    network: [u8; 32],
+    parameters: &[u8],
+    params_size: usize,
+    next: &mut [u8],
+) -> Option<usize>;
+
+/// The next epoch authorized by the incumbent's physical boundary CommitQC and
+/// the opening round with no demotions. The caller authenticates the incumbent
+/// against its consensus context, supplies B−1's Iroha identity from the retained
+/// history, and establishes that the committed demotion window is empty.
+#[derive(Copy)]
+pub struct Frozen {
+    pub authority: epoch_boundary::Successor,
+    pub round: height_two_topology::Round,
+    pub proxy_tail: u32,
+}
+pub fn certified_round(
+    incumbent: Context,
+    admitted: &qc_wire::AdmittedRoster,
+    boundary_block: [u8; 32],
+    boundary_result: [u8; 32],
+    selection_anchor: [u8; 32],
+    certificate: &qc_wire::Certificate,
+    preimage: &[u8],
+    used: usize,
+) -> Option<Frozen>;
