@@ -1,35 +1,35 @@
--- @goal ordinary_events::record_creation#s5.postcondition.1 sha256:a084cb721e3d407ddf7a250f5ba81703ce47f5ad69169b24a5b6d794a323518d
+-- @goal ordinary_events::record_creation#s5.postcondition.1 sha256:e61204dcde72de9edfa2f1c08c5415c4cfb69091745c23a6009e047017f333d1
 intros
 subst_vars
 first | rfl | contradiction | simp_all <;> omega
 
--- @goal ordinary_events::record_creation#s6.bounds.1 sha256:bcece0a880669b14157d49d0590f646d4b91b79d77f096b34bedff65e438ea50
+-- @goal ordinary_events::record_creation#s6.bounds.1 sha256:6ac5adaa5ef0c6b4749ede90c9516c1359b444b28921fc1fd2f622b0dbc6a8df
 intros
 subst_vars
 first | rfl | contradiction | simp_all <;> omega
 
--- @goal ordinary_events::record_creation#s8.div_zero.1 sha256:b737aaa0fed1476b2bb39203f7931ccc2cfb036d0d5ba5fcc2f8fcda4d278758
+-- @goal ordinary_events::record_creation#s8.div_zero.1 sha256:837916314f2a5d75b0bcc8e659700228e5207488c17cc8d863082a78ce49cad9
 intros
 subst_vars
 first | rfl | contradiction | simp_all <;> omega
 
--- @goal ordinary_events::record_creation#s9.overflow.1 sha256:43395badf05a3a34ed0eb590ab4ced47d77916d97c24c15899f444b7a34ea8f8
+-- @goal ordinary_events::record_creation#s9.overflow.1 sha256:89bdc08522ecf69743d719b9684d9a6680741f204b869f5bec5cb6baf958bebe
 intros
 subst_vars
 first | rfl | contradiction | simp_all <;> omega
 
--- @goal ordinary_events::record_creation#s10.shift.1 sha256:ca27e127c260dce8d13353e53ef0dd8157727a921b035fdd1823c588982ff1ad
+-- @goal ordinary_events::record_creation#s10.shift.1 sha256:47e9999c0187f729da9e0918bc446436e26f8203e9a2652df559d7f52a84c1a3
 intros
 subst_vars
 first | rfl | contradiction | simp_all <;> omega
 
--- @goal ordinary_events::record_creation#s10.overflow.1 sha256:898babbc8a635d1ee798fc1e678ceefef02b843d29cc905dfa80e7f5ce99fa8f
+-- @goal ordinary_events::record_creation#s10.overflow.1 sha256:e221966f4a0742432302cc469d50c56b23935e08a9c7006a47e2b6f01e87e1a7
 intro bits offset ret tmp index length outside i byte rem count
 intros
 have cases : count = 0 ∨ count = 1 ∨ count = 2 ∨ count = 3 ∨ count = 4 ∨ count = 5 ∨ count = 6 ∨ count = 7 := by omega
 rcases cases with h | h | h | h | h | h | h | h <;> rw [h] <;> decide
 
--- @goal ordinary_events::record_creation#s13.postcondition.1 sha256:a26d8733bce6c28679cb61c27e41e2f1ea6bba6dcab9c58658a2cfdc749f8e60
+-- @goal ordinary_events::record_creation#s13.postcondition.1 sha256:b03a1cc19d832b32fa192ca67d94fdae9644a84bd58831d7f0fb6ea648c98c8c
 intros
 subst_vars
 first | rfl | contradiction | simp_all <;> omega

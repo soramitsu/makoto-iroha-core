@@ -1,0 +1,254 @@
+fn byte() -> u8
+    uses io
+{
+    match read_byte() {
+        Some(n) => n,
+        None => {
+            assert false;
+            return 0;
+        }
+    }
+}
+
+fn word() -> u64
+    uses io
+{
+    let mut value = 0u64;
+    let mut i: usize = 0;
+    while i < 8
+        decreases 8 - i
+    {
+        let x = byte();
+        value |= (x as u64) << ((i * 8) as u32);
+        i += 1;
+    }
+    value
+}
+
+fn read(data: &mut [u8], n: usize)
+    uses io
+{
+    assert n <= data.len();
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        data[i] = byte();
+        i += 1;
+    }
+}
+
+fn digest() -> [u8; 32]
+    uses io
+{
+    let mut out = [0u8; 32];
+    read(&mut out, 32);
+    out
+}
+
+fn sized(dst: &mut [u8]) -> usize
+    uses io
+{
+    let n = word() as usize;
+    read(&mut dst, n);
+    n
+}
+
+fn frozen() -> u8
+    uses io
+{
+    let height = word();
+    let network = digest();
+    let instance = digest();
+    let expected = digest();
+    let anchor = digest();
+    let block = digest();
+    let result_hash = digest();
+    let mut epoch = [0u8; 16384];
+    let len = sized(&mut epoch);
+    let active = match epoch_boundary::admitted_epoch(
+        &epoch,
+        payload::Span { start: 0, end: len },
+        instance,
+        network,
+        height,
+    ) {
+        Some(v) => v,
+        None => {
+            return 1;
+        }
+    };
+    if active.context.epoch_context != expected {
+        return 1;
+    }
+    let mut qc = [0u8; 2048];
+    let n = sized(&mut qc);
+    let cert = match qc_wire::decode_frame(&qc, n) {
+        Some(v) => v,
+        None => {
+            return 1;
+        }
+    };
+    let mut preimage = [0u8; 65535];
+    let n = sized(&mut preimage);
+    let got = match epoch_window::certified_round(
+        active.context,
+        &active.admitted,
+        block,
+        result_hash,
+        anchor,
+        &cert,
+        &preimage,
+        n,
+    ) {
+        Some(v) => v,
+        None => {
+            return 1;
+        }
+    };
+    let new_context = digest();
+    let new_epoch = word();
+    if got.authority.context != new_context
+        || got.authority.first != height + 1
+        || got.authority.epoch != new_epoch {
+        return 2;
+    }
+    let scalar = word();
+    if scalar != got.round.seats as u64 {
+        return 2;
+    }
+    let mut i: usize = 0;
+    while i < got.round.seats
+        decreases got.round.seats - i
+    {
+        let seat = word();
+        if seat != got.round.permutation[i] as u64 {
+            return 2;
+        }
+        i += 1;
+    }
+    let leader = word();
+    let proxy = word();
+    let mask = word();
+    if leader != got.round.leader as u64
+        || proxy != got.proxy_tail as u64
+        || mask != got.round.set_a as u64 {
+        return 2;
+    }
+    0
+}
+
+fn compare_root(original: &[u8], size: usize, next: &[u8], n: usize, world: &mut [u8]) -> bool
+    uses io
+{
+    let root = digest();
+    let expected = digest();
+    let length = sized(&mut world);
+    let prior = match world_snapshot::value_hash(&original, 0, size) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let new_value = match world_snapshot::value_hash(&next, 0, n) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut before = [0u8; 96];
+    let mut after = [0u8; 96];
+    let name = b"world.consensus_schedule";
+    let left = world_snapshot::cell(&mut before, 0, &name, prior);
+    let right = world_snapshot::cell(&mut after, 0, &name, new_value);
+    left
+        && right
+        && world_snapshot::updated_root(
+            &world,
+            length,
+            asset_rows::baseline_schema(),
+            root,
+            &before,
+            &after,
+            1,
+        )
+            == Some(expected)
+}
+
+fn main() -> u8
+    uses io
+{
+    let mode = byte();
+    if mode == 2 {
+        return frozen();
+    }
+    let mut network = [0u8; 32];
+    read(&mut network, 32);
+    let height = word();
+    let epoch = word();
+    let mut instance = [0u8; 32];
+    let mut context = [0u8; 32];
+    read(&mut instance, 32);
+    read(&mut context, 32);
+    let incumbent = sumeragi::Context {
+        instance: instance,
+        epoch: epoch,
+        epoch_context: context,
+        height: height,
+    };
+    let mut original = [0u8; 32768];
+    let input_size = word() as usize;
+    read(&mut original, input_size);
+    let mut parameters = [0u8; 8192];
+    let size = word() as usize;
+    read(&mut parameters, size);
+    let mut next = [0u8; 32768];
+    let wrote = if mode == 0 {
+        epoch_window::pending(
+            &original,
+            input_size,
+            incumbent,
+            network,
+            &parameters,
+            size,
+            &mut next,
+        )
+    } else {
+        epoch_window::first_successor(
+            &original,
+            input_size,
+            incumbent,
+            network,
+            &parameters,
+            size,
+            &mut next,
+        )
+    };
+    let wanted = word() as usize;
+    let n = match wrote {
+        Some(v) => v,
+        None => {
+            return 1;
+        }
+    };
+    if n != wanted {
+        return 2;
+    }
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        let expected = byte();
+        if next[i] != expected {
+            return 2;
+        }
+        i += 1;
+    }
+    if mode == 1 {
+        let matches = compare_root(&original, input_size, &next, n, &mut scratch_bytes(131072));
+        if !matches {
+            return 3;
+        }
+    }
+    0
+}
