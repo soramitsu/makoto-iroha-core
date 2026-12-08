@@ -145,6 +145,63 @@ fn publish(data: &[u8], start: usize, end: usize, out: &mut [u8]) -> Option<usiz
     Some(length)
 }
 
+pub fn operation(
+    proposal: &[u8],
+    batch: transfer_input::Batch,
+    decision: Option<u8>,
+) -> Option<Operation> {
+    if batch.count != 1 {
+        return None;
+    }
+    let mut cursor = batch;
+    let next = transfer_input::next_box(&proposal, &mut cursor);
+    let item = match next {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if cursor.remaining != 0 {
+        return None;
+    }
+    let leg = asset_amount_isi::decode(&proposal, item);
+    match leg {
+        Some(v) => {
+            if v.kind != Kind::Transfer && v.kind != Kind::Burn {
+                return None;
+            }
+            match decision {
+                Some(code) => {
+                    if code != 130 && (v.kind != Kind::Transfer || code != 1) {
+                        return None;
+                    }
+                }
+                None => {}
+            }
+            Some(Operation {
+                original: item,
+                quantity_instruction: true,
+                gas: asset_amount_isi::gas(v),
+                applied_transfer: v.kind == Kind::Transfer && decision == Some(1u8),
+            })
+        }
+        None => {
+            if decision != None && decision != Some(1u8) {
+                return None;
+            }
+            match asset_amount_isi::ordinary_log_gas(&proposal, item) {
+                Some(n) => Some(Operation {
+                    original: item,
+                    quantity_instruction: false,
+                    gas: n,
+                    applied_transfer: false,
+                }),
+                None => None,
+            }
+        }
+    }
+}
+
 fn encode(
     proposal: &[u8],
     entry: Span,
@@ -155,6 +212,7 @@ fn encode(
     decision: Option<u8>,
     out: &mut [u8],
     input_hash: &mut [u8; 32],
+    applied_transfer: &mut bool,
 ) -> Option<usize> {
     if height < 2 {
         return None;
@@ -174,17 +232,13 @@ fn encode(
     if batch.count != 1 || batch.fee_asset != policy.asset {
         return None;
     }
-    let next = asset_amount_isi::next(&proposal, &mut batch);
-    let leg = match next {
+    let op = match operation(&proposal, batch, decision) {
         Some(v) => v,
         None => {
             return None;
         }
     };
-    if batch.remaining != 0 || (leg.kind != Kind::Transfer && leg.kind != Kind::Burn) {
-        return None;
-    }
-    let gas = asset_amount_isi::gas(leg);
+    let gas = op.gas;
     let charge = match fee_receipt::charge_metered(
         policy,
         batch.payload_bytes,
@@ -217,10 +271,6 @@ fn encode(
             }
         }
         Some(verdict) => {
-            if !((leg.kind == Kind::Transfer && verdict == 1)
-                || (leg.kind == Kind::Burn && verdict == 130)) {
-                return None;
-            }
             encoder::write_tag(&mut w, &mut wire, 0);
             let row = encoder::begin_field(&mut w, &mut wire);
             word_field(&mut w, &mut wire, 4, index as u64);
@@ -256,6 +306,7 @@ fn encode(
     let size = publish(&wire, frame::payload_start(Layout::Compact, 8), end, &mut out);
     if size != None {
         input_hash = source;
+        applied_transfer = op.applied_transfer;
     }
     size
 }
@@ -269,7 +320,19 @@ pub fn write_receipt(
     out: &mut [u8],
 ) -> Option<usize> {
     let mut digest = [0u8; 32];
-    let size = encode(&proposal, entry, network, height, 0, policy, None, &mut out, &mut digest);
+    let mut applied = false;
+    let size = encode(
+        &proposal,
+        entry,
+        network,
+        height,
+        0,
+        policy,
+        None,
+        &mut out,
+        &mut digest,
+        &mut applied,
+    );
     size
 }
 
@@ -284,6 +347,34 @@ pub fn write_output(
     out: &mut [u8],
     input_hash: &mut [u8; 32],
 ) -> Option<usize> {
+    let mut applied = false;
+    let size = write_output_with_transfer(
+        &proposal,
+        entry,
+        network,
+        height,
+        index,
+        policy,
+        verdict,
+        &mut out,
+        &mut input_hash,
+        &mut applied,
+    );
+    size
+}
+
+pub fn write_output_with_transfer(
+    proposal: &[u8],
+    entry: Span,
+    network: [u8; 32],
+    height: u64,
+    index: u32,
+    policy: fee_receipt::Schedule,
+    verdict: u8,
+    out: &mut [u8],
+    input_hash: &mut [u8; 32],
+    applied_transfer: &mut bool,
+) -> Option<usize> {
     let size = encode(
         &proposal,
         entry,
@@ -294,6 +385,7 @@ pub fn write_output(
         Some(verdict),
         &mut out,
         &mut input_hash,
+        &mut applied_transfer,
     );
     size
 }

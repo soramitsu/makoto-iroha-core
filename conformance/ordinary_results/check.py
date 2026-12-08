@@ -97,7 +97,8 @@ def main():
             '[toolchain]\nmakoto="0.1.0"\n[capabilities]\nio=true\n[dependencies]\n'
             f'iroha_core={{path={core}}}\n')
         subprocess.run([args.kamotsu.resolve(), "--package", package, "build"], check=True)
-        records = list(cases(args.directory, reference)) + list(cases(args.directory / "height-3", reference))
+        records = [record for directory in (args.directory, args.directory / "height-3", args.directory / "height-4")
+                   for record in cases(directory, reference)]
         subprocess.run([package / "target/debug/ordinary_results_check"], input=b"".join(records)+b"\0", check=True)
 
 

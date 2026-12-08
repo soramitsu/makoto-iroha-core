@@ -265,36 +265,37 @@ pub fn root(
         if batch.count != 1 || batch.fee_asset != policy.asset {
             return None;
         }
-        let next = asset_amount_isi::next(&proposal, &mut batch);
-        let leg = match next {
+        let op = match ordinary_results::operation(&proposal, batch, Some(verdicts[i])) {
             Some(v) => v,
             None => {
                 return None;
             }
         };
-        if batch.remaining != 0 || leg.asset.definition != selected {
+        if op.quantity_instruction {
+            let leg = match asset_amount_isi::decode(&proposal, op.original) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            if leg.asset.definition != selected {
+                return None;
+            }
+            if op.applied_transfer {
+                if destination_created[i] > 1 {
+                    return None;
+                }
+                let added = transfer(&mut tree, leg, destination_created[i] == 1);
+                if !added {
+                    return None;
+                }
+                emitted += 3 + destination_created[i] as u64;
+            }
+        }
+        if !op.applied_transfer && destination_created[i] != 0 {
             return None;
         }
-        if verdicts[i] == 1 && leg.kind == Kind::Transfer {
-            if destination_created[i] > 1 {
-                return None;
-            }
-            let added = transfer(&mut tree, leg, destination_created[i] == 1);
-            if !added {
-                return None;
-            }
-            emitted += 3 + destination_created[i] as u64;
-        } else {
-            if verdicts[i] != 130 || leg.kind != Kind::Burn || destination_created[i] != 0 {
-                return None;
-            }
-        }
-        let charge = match fee_receipt::charge_metered(
-            policy,
-            batch.payload_bytes,
-            1,
-            asset_amount_isi::gas(leg),
-        ) {
+        let charge = match fee_receipt::charge_metered(policy, batch.payload_bytes, 1, op.gas) {
             Some(q) => q,
             None => {
                 return None;

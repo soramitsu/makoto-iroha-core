@@ -2,8 +2,8 @@ use iroha_crypto::Hash;
 use iroha_data_model::{
     block::decode_framed_signed_block,
     sumeragi_finality::{
-        world_state_value_hash_v1, WorldStateElementKindV1, WorldStateSnapshotEntryV1,
-        WorldStateSnapshotV1,
+        WorldStateElementKindV1, WorldStateSnapshotEntryV1, WorldStateSnapshotV1,
+        world_state_value_hash_v1,
     },
 };
 use std::{env, fs, io::Write, path::PathBuf};
@@ -49,44 +49,51 @@ fn main() {
     assert!(snapshot.entries.is_empty());
     let map = block.fastpq_transcripts();
     emit(&norito::codec::encode_adaptive(map));
-    let (k, v) = map.first_key_value().unwrap();
-    let mut changed = map.clone();
-    changed.get_mut(k).unwrap().push(v[0].clone());
-    emit(&norito::codec::encode_adaptive(&changed));
-    let mut wrong = map.clone();
-    wrong.get_mut(k).unwrap()[0].batch_hash = Hash::new(b"other");
-    emit(&norito::codec::encode_adaptive(&wrong));
-    let mut extra = map.clone();
-    extra.insert(Hash::new(b"another call"), v.clone());
-    emit(&norito::codec::encode_adaptive(&extra));
-    let mut empty = map.clone();
-    empty.clear();
-    emit(&norito::codec::encode_adaptive(&empty));
-    let mut missing_digest = map.clone();
-    missing_digest.get_mut(k).unwrap()[0].poseidon_preimage_digest = None;
-    emit(&norito::codec::encode_adaptive(&missing_digest));
-    let mut no_delta = map.clone();
-    no_delta.get_mut(k).unwrap()[0].deltas.clear();
-    emit(&norito::codec::encode_adaptive(&no_delta));
-    let mut other_call = map.clone();
-    other_call.clear();
-    let other = Hash::new(b"different call");
-    let mut transcript = v[0].clone();
-    transcript.batch_hash = other;
-    other_call.insert(other, vec![transcript]);
-    emit(&norito::codec::encode_adaptive(&other_call));
-    let mut bad_smt = norito::codec::encode_adaptive(map);
-    let witness = norito::codec::encode_adaptive(&v[0].deltas[0].from_smt_witness);
-    let offset = bad_smt
-        .windows(witness.len())
-        .position(|w| w == &witness[..])
-        .unwrap();
-    bad_smt[offset] = 31;
-    assert!(norito::codec::decode_adaptive::<
-        std::collections::BTreeMap<Hash, Vec<iroha_data_model::fastpq::TransferTranscript>>,
-    >(&bad_smt)
-    .is_err());
-    emit(&bad_smt);
+    if let Some((k, v)) = map.first_key_value() {
+        let mut changed = map.clone();
+        changed.get_mut(k).unwrap().push(v[0].clone());
+        emit(&norito::codec::encode_adaptive(&changed));
+        let mut wrong = map.clone();
+        wrong.get_mut(k).unwrap()[0].batch_hash = Hash::new(b"other");
+        emit(&norito::codec::encode_adaptive(&wrong));
+        let mut extra = map.clone();
+        extra.insert(Hash::new(b"another call"), v.clone());
+        emit(&norito::codec::encode_adaptive(&extra));
+        let mut empty = map.clone();
+        empty.clear();
+        emit(&norito::codec::encode_adaptive(&empty));
+        let mut missing_digest = map.clone();
+        missing_digest.get_mut(k).unwrap()[0].poseidon_preimage_digest = None;
+        emit(&norito::codec::encode_adaptive(&missing_digest));
+        let mut no_delta = map.clone();
+        no_delta.get_mut(k).unwrap()[0].deltas.clear();
+        emit(&norito::codec::encode_adaptive(&no_delta));
+        let mut other_call = map.clone();
+        other_call.clear();
+        let other = Hash::new(b"different call");
+        let mut transcript = v[0].clone();
+        transcript.batch_hash = other;
+        other_call.insert(other, vec![transcript]);
+        emit(&norito::codec::encode_adaptive(&other_call));
+        let mut bad_smt = norito::codec::encode_adaptive(map);
+        let witness = norito::codec::encode_adaptive(&v[0].deltas[0].from_smt_witness);
+        let offset = bad_smt
+            .windows(witness.len())
+            .position(|w| w == &witness[..])
+            .unwrap();
+        bad_smt[offset] = 31;
+        assert!(
+            norito::codec::decode_adaptive::<
+                std::collections::BTreeMap<Hash, Vec<iroha_data_model::fastpq::TransferTranscript>>,
+            >(&bad_smt)
+            .is_err()
+        );
+        emit(&bad_smt);
+    } else {
+        let mut unearned = map.clone();
+        unearned.insert(Hash::new(b"unearned transfer"), Vec::new());
+        emit(&norito::codec::encode_adaptive(&unearned));
+    }
     let bytes = fs::read(dir.join("opening.nrt")).unwrap();
     let world = WorldStateSnapshotV1::decode_bounded_canonical(&bytes).unwrap();
     emit(world.schema_hash.as_ref());

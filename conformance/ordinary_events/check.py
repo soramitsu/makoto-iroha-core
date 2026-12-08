@@ -73,7 +73,11 @@ def cases(directory, reference):
     yield test(3, fee_original=fee[:-1])
     yield test(3, signed=block[:-1])
     yield test(3, verdicts=decisions[:-1])
-    yield test(3, verdicts=bytes([130 if decisions[0] == 1 else 1]) + decisions[1:])
+    # Changing the upstream business decision can produce an alternative valid
+    # event root. A retained Created flag or a successful burn is unsupported.
+    alternate = bytes([130 if decisions[0] == 1 else 1]) + decisions[1:]
+    different_root = (not handler or facts["case"] == "distinct_transfer_all") and not created_flags[0]
+    yield test(2 if different_root else 3, verdicts=alternate)
     yield test(1, clamped, since=block_time+1)
     yield test(1, clamped, since=block_time)
 
@@ -98,7 +102,7 @@ def main():
             f'iroha_core={{path={core}}}\n')
         subprocess.run([args.kamotsu.resolve(), "--package", package, "build"], check=True)
         records = []
-        for directory in [args.directory, args.directory / "height-3",
+        for directory in [args.directory, args.directory / "height-3", args.directory / "height-4",
                           args.handlers / "distinct_transfer_all", args.handlers / "rollback_fee_depletion"]:
             records.extend(cases(directory, reference))
         subprocess.run([package / "target/debug/ordinary_event_check"], input=b"".join(records)+b"\0", check=True)

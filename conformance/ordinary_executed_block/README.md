@@ -1,6 +1,8 @@
 # Result-bearing ordinary block wire
 
-At heights 2 and 3, stock Rust removes the certificate from a committed block and re-encodes its complete result-bearing wire. The reference checks those bytes against the original Worker capture and checks the resultless proposal separately. The Makoto driver assembles the result-bearing block from the original proposal, governed fee rates, local verdicts, a transfer transcript map and a complete authenticated predecessor World snapshot. The standalone test supplies Rust’s typed transcript map as a component input. A consuming executor must calculate that map from its transfer overlay.
+At heights 2 through 4, stock Rust removes the certificate from a committed block and re-encodes its complete result-bearing wire. The reference checks those bytes against the original Worker capture and checks the resultless proposal separately. The Makoto driver assembles the result-bearing block from the original proposal, governed fee rates, local verdicts, a transfer transcript map and a complete authenticated predecessor World snapshot. The standalone test supplies Rust’s typed transcript map as a component input. A consuming executor must calculate that map from its transfer overlay.
+
+At height 4 an insufficient-fee rollback and an ordinary Log produce two committed fragments and an empty transfer map. An unearned transfer group is rejected.
 
 The output collection contains an indexed Network row for each input. Its cached Merkle tree serializes scheme 1 and the individual domain-separated leaf hashes. Both the applied transfer and the rolled-back burn commit one execution fragment, including the burn's settled fee. The transcript map contains exactly one single-delta group per applied transfer, keyed by its typed external input identity. A scratch index checks sorted keys and consumes every group once. The caller supplies the derived balances, Poseidon binding, authority and SMT evidence inside the groups.
 

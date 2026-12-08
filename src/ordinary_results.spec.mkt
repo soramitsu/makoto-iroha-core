@@ -1,7 +1,22 @@
 use payload::Span;
 
+/// Typed instruction and exact stock gas. A successful Log and a retained fee
+/// produce no transfer transcript. A rejected business overlay emits none of its transfers.
+#[derive(Copy)]
+pub struct Operation {
+    pub original: Span,
+    pub quantity_instruction: bool,
+    pub gas: u64,
+    pub applied_transfer: bool,
+}
+pub fn operation(
+    proposal: &[u8],
+    batch: transfer_input::Batch,
+    decision: Option<u8>,
+) -> Option<Operation>;
+
 /// Write the bare V2 Global direct-burn fee receipt from an authority-signed
-/// one-instruction transfer or burn and the authenticated parent fee schedule.
+/// one-instruction transfer, burn or ordinary Log and the authenticated parent fee schedule.
 /// Both accepted and rolled-back business instructions pay their metered fee.
 /// The caller supplies the execution height and the original External entry.
 /// A zero charge, fee cap violation, wrong currency or invalid input is refused.
@@ -15,8 +30,8 @@ pub fn write_receipt(
     out: &mut [u8],
 ) -> Option<usize>;
 
-/// Write the bare Network ExecutionOutputV1 for an applied transfer (verdict 1)
-/// or a burn refused for insufficient custody (130). The local executor supplies
+/// Write the bare Network ExecutionOutputV1 for an applied transfer or ordinary Log (1),
+/// or a transfer or burn rolled back for insufficient fee custody (130). The local executor supplies
 /// the verdict. The ordered source index, complete typed result and direct fee
 /// are committed, including empty trigger, batch receipt and emission lists.
 /// Also return the typed external entrypoint digest, which binds the signed
@@ -31,6 +46,21 @@ pub fn write_output(
     verdict: u8,
     out: &mut [u8],
     input_hash: &mut [u8; 32],
+) -> Option<usize>;
+
+/// Also return whether the committed network output must have an original transfer transcript.
+/// On refusal all three output parameters retain their original values.
+pub fn write_output_with_transfer(
+    proposal: &[u8],
+    entry: Span,
+    network: [u8; 32],
+    height: u64,
+    index: u32,
+    policy: fee_receipt::Schedule,
+    verdict: u8,
+    out: &mut [u8],
+    input_hash: &mut [u8; 32],
+    applied_transfer: &mut bool,
 ) -> Option<usize>;
 
 /// Calculate both count-bound ordered Merkle roots from a complete resultless

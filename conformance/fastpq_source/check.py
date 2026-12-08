@@ -66,6 +66,10 @@ def operation(entry):
     instructions, = fields(fields(payload)[3][4:])
     instruction, = fields(instructions[8:])
     name, opaque = fields(instruction)
+    if fields(name) == [b"iroha.log"]:
+        _, text = fields(opaque[48:])
+        message, = fields(text)
+        return digest, "log", 0, 8 + len(message)
     inner, = fields(opaque[48:][4:])
     operands = fields(inner)
     if fields(name) == [b"iroha.transfer"]:
@@ -149,9 +153,13 @@ def vector(folder):
         if kind == "burn":
             assert amount > source
             transfer = 0
-        else:
+        elif kind == "transfer":
             assert amount <= source
-            transfer = amount
+            # A completed business overlay lacking the fee is dropped before
+            # the charge is retried on the original payer and supply.
+            transfer = amount if source - amount >= fee else 0
+        else:
+            transfer = 0
         source_after, dest_after = source - transfer, dest + transfer
         fee_after, supply_after = source_after - fee, supply - fee
         facts = (transfer, fee, source, source_after, dest, dest_after, source_after, fee_after, supply, supply_after)
@@ -172,7 +180,10 @@ def main():
     parser.add_argument("--kamotsu", required=True, type=Path)
     parser.add_argument("--core", type=Path, default=HERE.parents[1])
     args = parser.parse_args()
-    corpus = vector(args.fixtures) + vector(args.fixtures / "height-3") + b"\0"
+    corpus = bytearray()
+    for directory in (args.fixtures, args.fixtures / "height-3", args.fixtures / "height-4"):
+        corpus.extend(vector(directory))
+    corpus.append(0)
     with tempfile.TemporaryDirectory(prefix="fastpq-source-") as temp:
         package = Path(temp).resolve()
         (package / "src").mkdir()

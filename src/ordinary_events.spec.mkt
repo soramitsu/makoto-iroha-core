@@ -5,8 +5,8 @@
 /// transaction i first assigns a previously absent destination holding, using the
 /// execution overlay immediately before the transfer. Otherwise it is 0.
 /// A newly created holding emits Created with zero value, then each applied
-/// transfer emits Removed, Added and Transferred. A burn refused for insufficient funds emits only its settled
-/// direct fee. A positive direct fee changes supply before emitting the payer
+/// transfer emits Removed, Added and Transferred. An accepted ordinary Log and a burn or
+/// transfer rolled back for insufficient fee custody each emit only their settled direct fee. A positive direct fee changes supply before emitting the payer
 /// debit. The final event carries the block time interval. If the child clock
 /// regresses, its timestamp anchors a zero-length interval.
 /// The transaction inputs must be authority-signed and the fee must fit the

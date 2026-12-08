@@ -185,6 +185,32 @@ fn buffers(
         );
         return checked;
     }
+    if out_size == 3032 {
+        let checked = sample(
+            mode,
+            &mut block,
+            &mut world,
+            &mut params,
+            &mut map,
+            &mut expected,
+            &mut scratch_bytes(16384),
+            &mut scratch_bytes(3032),
+        );
+        return checked;
+    }
+    if out_size == 3033 {
+        let checked = sample(
+            mode,
+            &mut block,
+            &mut world,
+            &mut params,
+            &mut map,
+            &mut expected,
+            &mut scratch_bytes(16384),
+            &mut scratch_bytes(3033),
+        );
+        return checked;
+    }
     if out_size == 3747 {
         let checked = sample(
             mode,

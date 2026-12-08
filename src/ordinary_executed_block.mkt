@@ -209,7 +209,7 @@ fn valid_map(
     used: usize,
     scratch: &mut [u8],
     rows: Span,
-    verdicts: &[u8],
+    flags: usize,
     total: usize,
     applied: usize,
 ) -> bool {
@@ -218,9 +218,10 @@ fn valid_map(
     let index = rows.end;
     if !r.ok
         || n != applied
-        || index > scratch.len()
-        || n > (scratch.len() - index) / 33
-        || total > verdicts.len() {
+        || flags > scratch.len()
+        || total > scratch.len() - flags
+        || index > flags
+        || n > (flags - index) / 33 {
         return false;
     }
     let mut previous = [0u8; 32];
@@ -259,7 +260,7 @@ fn valid_map(
         decreases total - i
     {
         let row = field(&scratch, &mut output);
-        if verdicts[i] == 1 {
+        if scratch[flags + i] != 0 {
             let key = match fee_source(&scratch, row) {
                 Some(v) => v,
                 None => {
@@ -353,6 +354,10 @@ fn result_fields(
     let mut w = encoder::start(Layout::Compact, 8);
     let group = encoder::begin_field(&mut w, &mut scratch);
     encoder::write_count(&mut w, &mut scratch, n as u64);
+    if n > scratch.len() {
+        return None;
+    }
+    let flags = scratch.len() - n;
     let mut applied: usize = 0;
     let mut i: usize = 0;
     let mut bare = [0u8; 1024];
@@ -361,7 +366,8 @@ fn result_fields(
     {
         let entry = field(&proposal, &mut r);
         let mut source = [0u8; 32];
-        let wrote = ordinary_results::write_output(
+        let mut transferred = false;
+        let wrote = ordinary_results::write_output_with_transfer(
             &proposal,
             entry,
             network,
@@ -371,6 +377,7 @@ fn result_fields(
             verdicts[i],
             &mut bare,
             &mut source,
+            &mut transferred,
         );
         let size = match wrote {
             Some(v) => v,
@@ -383,7 +390,8 @@ fn result_fields(
             return None;
         }
         range_field(&mut w, &mut scratch, &bare, Span { start: 0, end: size });
-        if verdicts[i] == 1 {
+        scratch[flags + i] = if transferred { 1 } else { 0 };
+        if transferred {
             applied += 1;
         }
         i += 1;
@@ -399,15 +407,7 @@ fn result_fields(
             return None;
         }
     };
-    let matched = valid_map(
-        &transcripts,
-        transcript_size,
-        &mut scratch,
-        rows,
-        &verdicts,
-        n,
-        applied,
-    );
+    let matched = valid_map(&transcripts, transcript_size, &mut scratch, rows, flags, n, applied);
     if !matched {
         return None;
     }
