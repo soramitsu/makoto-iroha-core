@@ -766,3 +766,68 @@ pub fn verify_incarnations(
     }
     world_snapshot::verify(&world, used, asset_rows::baseline_schema(), root, &claims, num)
 }
+
+pub fn permission_root(entries: &[u8], used: usize) -> Option<[u8; 32]> {
+    if used == 0 {
+        return Some([0u8; 32]);
+    }
+    let mut offsets = [0usize; 1024];
+    let count = used / 72;
+    if used > entries.len() || used % 72 != 0 || count > offsets.len() {
+        return None;
+    }
+    // Order offsets by the complete wire tuple. The epoch participates in its
+    // little-endian byte order. Moving offsets keeps each original in place.
+    let mut i: usize = 0;
+    while i < count
+        decreases count - i
+    {
+        let mut lo: usize = 0;
+        let mut hi = i;
+        while lo < hi
+            decreases hi - lo
+        {
+            let mid = lo + (hi - lo) / 2;
+            let a = offsets[mid];
+            let mut k: usize = 0;
+            while k < 72 && entries[a + k] == entries[72 * i + k]
+                decreases 72 - k
+            {
+                k += 1;
+            }
+            if k == 72 || entries[a + k] < entries[72 * i + k] {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        let mut j = i;
+        while j > lo
+            decreases j - lo
+        {
+            offsets[j] = offsets[j - 1];
+            j -= 1;
+        }
+        offsets[lo] = i * 72;
+        i += 1;
+    }
+    let domain = b"fastpq:v1:permission-table:blake2b-256";
+    let mut stream = blake2::start();
+    let a = copy(&mut stream, &domain);
+    let b = little(&mut stream, 8, count as u64);
+    if !a || !b {
+        return None;
+    }
+    i = 0;
+    while i < count
+        decreases count - i
+    {
+        let at = offsets[i];
+        let ok = blake2::update(&mut stream, &entries, at, at + 72);
+        if !ok {
+            return None;
+        }
+        i += 1;
+    }
+    Some(hash(&stream))
+}

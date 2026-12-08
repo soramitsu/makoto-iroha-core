@@ -692,19 +692,48 @@ fn operation(
 }
 // Every stored epoch names an existing permission. Rust omits the implicit zero epoch.
 pub fn role_shape(data: &[u8], row: Span) -> bool {
+    let mut unused = [0u8; 1];
+    let checked = walk_role(&data, row, false, &mut unused, 0);
+    checked != None
+}
+
+pub fn role_entries(data: &[u8], row: Span, out: &mut [u8], at: usize) -> Option<usize> {
+    let written = walk_role(&data, row, true, &mut out, at);
+    written
+}
+
+fn walk_role(data: &[u8], row: Span, project: bool, out: &mut [u8], at: usize) -> Option<usize> {
     let mut r = reader(&data, row);
     let id = field(&data, &mut r);
     let set = field(&data, &mut r);
     let map = field(&data, &mut r);
     if !done(&r) {
-        return false;
+        return None;
     }
     let mut perms = reader(&data, set);
     let n = count(&data, &mut perms);
     let mut epochs = reader(&data, map);
     let m = count(&data, &mut epochs);
     if !perms.ok || !epochs.ok || n > 511 || m > n {
-        return false;
+        return None;
+    }
+    let mut key_hash = [0u8; 32];
+    let mut end = at;
+    if project {
+        if at > out.len() || n > (out.len() - at) / 72 {
+            return None;
+        }
+        // FASTPQ hashes the bare object directly. World table keys use a
+        // separate domain and a trailing length, even for this same RoleId.
+        if id.start >= id.end {
+            return None;
+        }
+        key_hash = match iroha_hash::hash_range(&data, id.start, id.end - id.start) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
     }
     let mut prev = Span { start: 0, end: 0 };
     let mut i: usize = 0;
@@ -716,32 +745,60 @@ pub fn role_shape(data: &[u8], row: Span) -> bool {
         if !perms.ok
             || order(&data, perm, false, &data, perm) != Some(1u8)
             || (i > 0 && order(&data, prev, false, &data, perm) != Some(0u8)) {
-            return false;
+            return None;
         }
+        let mut epoch = 0u64;
         if consumed < m {
             let mut peek = epochs;
             let key = field(&data, &mut peek);
             let number = field(&data, &mut peek);
             if !peek.ok {
-                return false;
+                return None;
             }
             let code = order(&data, perm, false, &data, key);
             if code == None || code == Some(2u8) {
-                return false;
+                return None;
             }
             if code == Some(1u8) {
                 let h = compact_record::word(&data, number, 8);
-                if h == None || h == Some(0u64) {
-                    return false;
+                epoch = match h {
+                    Some(v) => v,
+                    None => {
+                        return None;
+                    }
+                };
+                if epoch == 0 {
+                    return None;
                 }
                 epochs = peek;
                 consumed += 1;
             }
         }
+        if project {
+            let token = match iroha_hash::hash_range(&data, perm.start, perm.end - perm.start) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            let mut k: usize = 0;
+            while k < 32
+                decreases 32 - k
+            {
+                out[end + k] = key_hash[k];
+                out[end + 32 + k] = token[k];
+                k += 1;
+            }
+            let written = payload::write_word(&mut out, end + 64, 8, epoch);
+            if written != Some(end + 72) {
+                return None;
+            }
+            end += 72;
+        }
         prev = perm;
         i += 1;
     }
-    done(&perms) && consumed == m && done(&epochs)
+    if done(&perms) && consumed == m && done(&epochs) { Some(end) } else { None }
 }
 
 pub fn restore(
@@ -1343,7 +1400,24 @@ pub fn update_permissions(
     }
 }
 
-pub fn direct_instruction(data: &[u8], wrapped: Span) -> Option<Direct> {
+pub fn direct_instruction(data: &[u8], wrapped: Span) -> Option<AccountGrant> {
+    match account_grant(&data, wrapped) {
+        Some(v) => if v.role { None } else { Some(v) },
+        None => None,
+    }
+}
+
+pub fn membership_verdict(held: bool, assigned: bool, revoke: bool) -> u8 {
+    if !held {
+        return 149;
+    }
+    if assigned == revoke {
+        return 1;
+    }
+    if revoke { 148 } else { 147 }
+}
+
+pub fn account_grant(data: &[u8], wrapped: Span) -> Option<AccountGrant> {
     let grant = b"\x0biroha.grant";
     let add_type = b"iroha_data_model::isi::GrantBox";
     let mut removed = false;
@@ -1361,20 +1435,52 @@ pub fn direct_instruction(data: &[u8], wrapped: Span) -> Option<Direct> {
             }
         }
     };
+    let mut role = false;
     let body = match variant(&data, raw, 0) {
         Some(v) => v,
         None => {
-            return None;
+            role = true;
+            match variant(&data, raw, 1) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            }
         }
     };
     let mut r = reader(&data, body);
     let token = field(&data, &mut r);
     let id = field(&data, &mut r);
-    if !done(&r) || order(&data, token, false, &data, token) != Some(1u8) {
+    if !done(&r) {
+        return None;
+    }
+    if role {
+        let mut name = reader(&data, token);
+        let raw_id = field(&data, &mut name);
+        if !done(&name) {
+            return None;
+        }
+        match payload::read_string(&data, raw_id.start, raw_id.end, Layout::Compact) {
+            Some(v) => {
+                if v.end != raw_id.end || v.start == v.end {
+                    return None;
+                }
+            }
+            None => {
+                return None;
+            }
+        }
+    } else if order(&data, token, false, &data, token) != Some(1u8) {
         return None;
     }
     match account_id::ed25519_key_at(&data, id.start, id.end) {
-        Some(k) => Some(Direct { token: token, id: id, target: k, remove: removed }),
+        Some(k) => Some(AccountGrant {
+            role: role,
+            token: token,
+            id: id,
+            target: k,
+            remove: removed,
+        }),
         None => None,
     }
 }

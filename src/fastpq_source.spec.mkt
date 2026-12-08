@@ -145,3 +145,11 @@ pub fn verify_incarnations(
     fee_asset: [u8; 16],
     fee_inc: [u8; 32],
 ) -> bool;
+
+/// Seal the complete World role permission projection for every ordinary statement
+/// in the block. Sort the 72-byte entries lexicographically, independent of role
+/// registration order. Nonempty input commits the domain, little-endian u64 count
+/// and sorted entries using the marked Iroha hash. Only the empty projection uses
+/// the zero sentinel. Account assignments and direct grants are separate World rows.
+/// Preserve multiplicity. Refuse truncated tuples and projections above 1,024 entries.
+pub fn permission_root(entries: &[u8], used: usize) -> Option<[u8; 32]>;

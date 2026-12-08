@@ -8,6 +8,7 @@ pub enum OperationKind {
     Register,
     Metadata,
     Permission,
+    Membership,
     Log,
 }
 #[derive(Copy)]
@@ -69,6 +70,8 @@ pub fn write_receipt(
 /// transfer (142), a zero transfer (143) or a missing source holding (144) binds the
 /// signed failing instruction. The missing holding includes its exact physical AssetId.
 /// Zero mints (145) and mints after exhaustion (146) retain the native typed error.
+/// Duplicate role assignment (147) carries the RoleId in a Grant repetition. A missing
+/// assignment (148) carries the unboxed RoleId in Find. A nonmember (149) is denied first.
 /// Refusal leaves both destinations untouched.
 pub fn write_output(
     proposal: &[u8],

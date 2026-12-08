@@ -1,14 +1,14 @@
--- @goal epoch_window::lagged_height#s0.overflow.1 sha256:b109264f44c0603f1727cb277ed6d85ec63ad944e0a842a5a8fc9d0ad4420cc9
+-- @goal epoch_window::lagged_height#s0.overflow.1 sha256:942c927015670625dfad6281a521804d36941315ec387dee24e155f9e3e77f1f
 intros
 subst_vars
 simp_all <;> omega
 
--- @goal epoch_window::lagged_height#s1.postcondition.1 sha256:50314742ecb9fbf671248e163ff70d5027937e57fd19c69027af299cd318fb7e
+-- @goal epoch_window::lagged_height#s1.postcondition.1 sha256:c8b373333bb086f9170b92c7cbb68b50ff87ba20a61dcdebc641622b34113129
 intros
 subst_vars
 simp_all <;> omega
 
--- @goal epoch_window::lagged_height#s1.postcondition.2 sha256:f5e151040c4627ce9842df04381b8bb452bb2e03fbdfecade4883e34492803a5
+-- @goal epoch_window::lagged_height#s1.postcondition.2 sha256:5fd701a343f4c11e5c6ef19ee9ed45c1250ffaa0012f0763be656270153010f0
 intros
 subst_vars
 simp_all <;> omega
