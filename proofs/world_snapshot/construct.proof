@@ -1,39 +1,39 @@
--- @goal world_snapshot::construct#s26.postcondition.1 sha256:239ef5e9e1ec020b568b75c9a20a60d16df3d0c1e87c82a123cf23565aa489c8
+-- @goal world_snapshot::construct#s26.postcondition.1 sha256:ed470e82c1ce05cbfec992c8b117c0c58c7e51f59484f97662a0c7f76cca6772
 intros
 exact ⟨rfl, rfl⟩
 
--- @goal world_snapshot::construct#s41.postcondition.1 sha256:8db6e335f7e6f0f36b631924a2390b781c1aabd5543c38fee6a04c7ed63c407d
+-- @goal world_snapshot::construct#s41.postcondition.1 sha256:2a42e6e24e008099774ff0edc8ac5c67962dc66ffb65598e8d766fb74e4f664c
 intros
 exact ⟨rfl, rfl⟩
 
--- @goal world_snapshot::construct#s100.postcondition.1 sha256:559ccd67f87b11d255f86d3abdd49993002a81ac9315d1979bb5a17b0487d98c
+-- @goal world_snapshot::construct#s100.postcondition.1 sha256:e7156a9ebebaab9642fbf76168f4fd1d6a811312c448e8f6e6d3b9146cdf0ac2
 intros
 exact ⟨rfl, rfl⟩
 
--- @goal world_snapshot::construct#s109.postcondition.1 sha256:ffcd6eb2c38763d1ea042c3ee4513a0b3ee2e2c95f8844e5399659dc0451aa56
+-- @goal world_snapshot::construct#s109.postcondition.1 sha256:84ad233ec004db0cf66fe3ce20ac1f6e04bf7c1e472e66718c1466184458f553
 intros
 exact ⟨rfl, rfl⟩
 
--- @goal world_snapshot::construct#s116.postcondition.1 sha256:5c7c4fef26b5a7fe347eef05f6b720e31234c984749fcd9ebf669a2853cf4c5e
+-- @goal world_snapshot::construct#s116.postcondition.1 sha256:11ea966873fbaba9734176535a6dcf0873444d018a3b142b9bb1015b643b6930
 intros
 exact ⟨rfl, rfl⟩
 
--- @goal world_snapshot::construct#s140.postcondition.1 sha256:38d6b58a051994e6c27ab04cf75100cfea73e94047820d05baaf8ec4583e3832
+-- @goal world_snapshot::construct#s140.postcondition.1 sha256:adbf68a79ff4cad44da0eb515cf45f73f35ac37fa5b14307a942e93590907521
 intros
 exact ⟨rfl, rfl⟩
 
--- @goal world_snapshot::construct#s150.postcondition.1 sha256:1ac38f14db6e42a4121382688e96b38cbda3c6dfd5ab2550ae4d19a3a1843eee
+-- @goal world_snapshot::construct#s150.postcondition.1 sha256:eb2b5598ae70bdacc2022dace4fc52c7a9ea213cab4f79df24396931067742b1
 intros
 exact ⟨rfl, rfl⟩
 
--- @goal world_snapshot::construct#s167.postcondition.1 sha256:e18a52db693038ae57a0ce7bfee6d8eb848ae376752c2bdc376e113fd9ccd795
+-- @goal world_snapshot::construct#s167.postcondition.1 sha256:8b9231f29a8f983fba75c39d1c018a1a778d2a42b8d8e79cb6ef0e284a46fc7f
 intros
 exact ⟨rfl, rfl⟩
 
--- @goal world_snapshot::construct#s177.postcondition.1 sha256:2044b492a50158d8aafa1312e4827fe8865735279e65eeeab232ea154df403ad
+-- @goal world_snapshot::construct#s177.postcondition.1 sha256:10692b94aec2299e77e047de4c46a93f4e5f4c4095ab21659f7ade0c8e9ab015
 intros
 exact ⟨rfl, rfl⟩
 
--- @goal world_snapshot::construct#s193.postcondition.1 sha256:79bf9ee2ca6ccd9a6a133dad91b82af12e9e90a85ec71d81978a2a4c6d669fc9
+-- @goal world_snapshot::construct#s193.postcondition.1 sha256:3c856bc5e9e35520ca842564070bfad34685b377866633b44f3f0f270c362265
 intros
 simp_all

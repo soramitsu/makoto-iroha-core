@@ -63,3 +63,8 @@ pub fn claims(
 pub fn encodable(control: &Control, height: u64, network: [u8; 32], root: [u8; 32]) -> bool;
 pub fn context(control: &Control) -> sumeragi::Context;
 pub fn write_beacon(control: &Control, w: &mut encoder::Writer, out: &mut [u8]);
+
+/// World value commitment of the canonical compact 32-byte array key.
+pub fn array_hash(value: [u8; 32]) -> Option<[u8; 32]>;
+/// World value commitment of the verified latest Global pulse cursor, round zero.
+pub fn next_cursor(link: &beacon_pulse::Link, height: u64) -> Option<[u8; 32]>;

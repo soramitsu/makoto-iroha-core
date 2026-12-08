@@ -76,7 +76,19 @@ def check(native, capture, height):
                     + sized(read(opening,"consensus-schedule.bare")) + sized(read(opening,"beacon-session.bare"))
                     + sized(cursor.read_bytes() if cursor.exists() else b"") + sized(read(path,"pulse.nrt")))
 
-    def run(ok=False, before=root, state=read(path,"world.nrt"), visible=pulse, claimed=read(path,"result.bin"), lane_path=sisters):
+    boundary = height in (10, 20)
+    if boundary:
+        anchor = capture / f"height-{height - 2}"
+        governed = (read(path, "instance.bin") + read(path, "epoch.bin") + read(path, "context-id.bin")
+                    + read(anchor, "core-hash.bin") + read(anchor, "result.bin") + read(anchor, "iroha-hash.bin")
+                    + read(previous, "iroha-hash.bin") + read(previous, "active-session.bin")
+                    + sized(read(previous, "world.nrt")) + sized(read(previous, "consensus-schedule.bare"))
+                    + sized(read(previous, "beacon-session.bare")) + sized(read(previous, "xor-definition.bare"))
+                    + sized(read(previous, "election-keys.bare")) + sized(read(previous, "election-pulses.bare"))
+                    + sized(read(previous, "parameters.bare")))
+    mode = 2 if boundary else int(pulse)
+
+    def run(ok=False, before=root, state=read(path,"world.nrt"), visible=mode, claimed=read(path,"result.bin"), lane_path=sisters):
         buf = (word(height) + network + before + closing + bytes([int(visible)])
                + (governed if visible else b"") + sized(read(path,"block.nrt")) + sized(executed)
                + sized(state) + sized(read(path,"consensus-schedule.bare")) + pre + post + writes
@@ -89,8 +101,8 @@ def check(native, capture, height):
     run(before=closing)
     run(lane_path=sisters[32:]+sisters[:32])
     run(claimed=read(previous,"result.bin"))
-    if pulse:
-        run(visible=False)
+    if mode:
+        run(visible=0)
 
 
 def main():
@@ -99,9 +111,9 @@ def main():
     parser.add_argument("capture", type=Path)
     args = parser.parse_args()
     subprocess.run([args.kamotsu.resolve(), "--package", HERE, "build"], check=True)
-    for height in (9,11,19,21):
+    for height in (9,10,11,19,20,21):
         check(HERE / "target/debug/verify_epoch_result", args.capture, height)
-    print("Four complete Rust result preimages and digests matched including mandatory native controls and the first height of each new epoch. Eighteen substituted inputs refused.")
+    print("Six complete Rust result preimages and digests matched, covering both mandatory controls, both locally frozen empty-pool boundaries and both new-epoch successors. Twenty-eight substituted inputs refused.")
 
 
 if __name__ == "__main__":

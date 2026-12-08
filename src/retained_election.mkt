@@ -1,0 +1,930 @@
+use payload::Span;
+use payload::Layout;
+use compact_record::reader;
+use compact_record::field;
+use compact_record::word;
+use compact_record::done;
+
+fn compare(a: &[u8], left: Span, b: &[u8], right: Span) -> i8 {
+    let n = left.end - left.start;
+    let m = right.end - right.start;
+    let mut i: usize = 0;
+    while i < n && i < m
+        decreases n - i
+    {
+        if a[left.start + i] < b[right.start + i] {
+            return -1;
+        }
+        if a[left.start + i] > b[right.start + i] {
+            return 1;
+        }
+        i += 1;
+    }
+    if n == m { 0 } else if n < m { -1 } else { 1 }
+}
+
+fn text(data: &[u8], s: Span) -> Option<Span> {
+    let mut r = reader(&data, s);
+    let enclosed = field(&data, &mut r);
+    if !done(&r) {
+        return None;
+    }
+    let v = match payload::read_string(&data, enclosed.start, enclosed.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if v.end != enclosed.end { None } else { Some(v) }
+}
+
+fn policy(data: &[u8], used: usize) -> Option<genesis_consensus::Election> {
+    let mut r = reader(&data, Span { start: 0, end: used });
+    let mut i: usize = 0;
+    while i < 5
+        decreases 5 - i
+    {
+        let unused = field(&data, &mut r);
+        i += 1;
+    }
+    let custom = field(&data, &mut r);
+    if !done(&r) {
+        return None;
+    }
+    let mut map = match collections::open_map(&data, custom.start, custom.end, Layout::Compact) {
+        Some(m) => m,
+        None => {
+            return None;
+        }
+    };
+    let election = b"sumeragi_npos_parameters";
+    let payout = b"iroha:validation_fee_policy_registry_v1";
+    let mut found: Option<genesis_consensus::Election> = None;
+    while map.left > 0
+        decreases map.left
+    {
+        let item = collections::next_entry(&data, &mut map);
+        let e = match item {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let name = match text(&data, e.key) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let mut row = reader(&data, e.value);
+        let id = field(&data, &mut row);
+        let json = field(&data, &mut row);
+        if !done(&row)
+            || compare(&data, e.key, &data, id) != 0
+            || compare(&data, name, &payout, Span { start: 0, end: payout.len() }) == 0 {
+            return None;
+        }
+        if compare(&data, name, &election, Span { start: 0, end: election.len() }) == 0 {
+            if found != None {
+                return None;
+            }
+            let raw = match text(&data, json) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            found = genesis_consensus::election_parameters(&data, raw);
+            if found == None {
+                return None;
+            }
+        }
+    }
+    found
+}
+
+fn keys_match(world: &[u8], world_len: usize, root: [u8; 32], data: &[u8], used: usize) -> bool {
+    let mut r = reader(&data, Span { start: 0, end: used });
+    let n = compact_record::count(&data, &mut r);
+    if !r.ok || n > 262144 {
+        return false;
+    }
+    let table = b"world.consensus_keys";
+    let mut claims = [0u8; 6144];
+    let counted = world_snapshot::table_count(&mut claims, 0, &table, n as u32);
+    if !counted {
+        return false;
+    }
+    let mut slots: usize = 1;
+    let mut previous = Span { start: 0, end: 0 };
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        let pair = field(&data, &mut r);
+        let mut p = reader(&data, pair);
+        let key = field(&data, &mut p);
+        let record = field(&data, &mut p);
+        let mut v = reader(&data, record);
+        let id = field(&data, &mut v);
+        if !r.ok
+            || !done(&p)
+            || !v.ok
+            || compare(&data, key, &data, id) != 0
+            || (i > 0 && compare(&data, previous, &data, key) >= 0) {
+            return false;
+        }
+        let k = match world_snapshot::value_hash(&data, key.start, key.end) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let value = match world_snapshot::value_hash(&data, record.start, record.end) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let added = world_snapshot::claim(&mut claims, slots, &table, k, Some(value));
+        if !added {
+            return false;
+        }
+        previous = key;
+        slots += 1;
+        if slots == 64 {
+            if !world_snapshot::verify(
+                &world,
+                world_len,
+                asset_rows::baseline_schema(),
+                root,
+                &claims,
+                slots,
+            ) {
+                return false;
+            }
+            slots = 0;
+        }
+        i += 1;
+    }
+    done(&r)
+        && (slots == 0
+            || world_snapshot::verify(
+                &world,
+                world_len,
+                asset_rows::baseline_schema(),
+                root,
+                &claims,
+                slots,
+            ))
+}
+
+pub fn empty_pool(
+    world: &[u8],
+    world_len: usize,
+    root: [u8; 32],
+    parameters: &[u8],
+    params_len: usize,
+    currency: &[u8],
+    currency_len: usize,
+    keys: &[u8],
+    keys_len: usize,
+) -> Option<genesis_consensus::Election> {
+    let election = match policy(&parameters, params_len) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let pv = match world_snapshot::value_hash(&parameters, 0, params_len) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut claims = [0u8; 672];
+    let p = b"world.parameters";
+    let validators = b"world.public_lane_validators";
+    let shares = b"world.public_lane_stake_shares";
+    let custody = b"world.public_lane_stake_custody";
+    let reserves = b"world.public_lane_stake_reserves";
+    let transitions = b"world.validator_committee_transitions";
+    let a = world_snapshot::cell(&mut claims, 0, &p, pv);
+    let b = asset_rows::definition_claim(
+        &mut claims,
+        1,
+        election.xor_asset_definition_id,
+        9,
+        &currency,
+        currency_len,
+    );
+    let c = world_snapshot::table_count(&mut claims, 2, &validators, 0);
+    let d = world_snapshot::table_count(&mut claims, 3, &shares, 0);
+    let e = world_snapshot::table_count(&mut claims, 4, &custody, 0);
+    let f = world_snapshot::table_count(&mut claims, 5, &reserves, 0);
+    let g = world_snapshot::table_count(&mut claims, 6, &transitions, 0);
+    if !a
+        || !b
+        || !c
+        || !d
+        || !e
+        || !f
+        || !g
+        || !world_snapshot::verify(
+            &world,
+            world_len,
+            asset_rows::baseline_schema(),
+            root,
+            &claims,
+            7,
+        )
+        || !keys_match(&world, world_len, root, &keys, keys_len) {
+        return None;
+    }
+    Some(election)
+}
+
+#[derive(Copy)]
+struct Pulse {
+    height: u64,
+    id: [u8; 32],
+}
+
+fn pulse_position(data: &[u8], s: Span) -> Option<Pulse> {
+    let mut r = reader(&data, s);
+    let mut i: usize = 0;
+    let mut height: u64 = 0;
+    let mut id = [0u8; 32];
+    while i < 12
+        decreases 12 - i
+    {
+        let f = field(&data, &mut r);
+        if !r.ok {
+            return None;
+        }
+        if i == 6 {
+            height = match word(&data, f, 8) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+        }
+        if i == 11 {
+            if f.end - f.start != 32 {
+                return None;
+            }
+            let mut j: usize = 0;
+            while j < 32
+                decreases 32 - j
+            {
+                id[j] = data[f.start + j];
+                j += 1;
+            }
+        }
+        i += 1;
+    }
+    if !done(&r) || height < 2 || id == [0u8; 32] {
+        None
+    } else {
+        Some(Pulse { height: height, id: id })
+    }
+}
+
+// Positive distance establishes strictly increasing distinct heights through the
+// unique B−1 pulse. Together with authenticated cardinality, duplicate openings
+// cannot stand in for an omitted persisted row.
+fn pulse_distance(previous: u64, height: u64, last: u64) -> u64
+    ensures (result > 0) == (previous < height && height <= last)
+    ensures result > 0 ==> result + previous == height
+{
+    if height > previous && height <= last { height - previous } else { 0 }
+}
+
+#[test]
+fn pulse_distance_includes_only_one_final_height() {
+    let value = pulse_distance(8, 9, 9);
+    assert value == 1;
+    let value = pulse_distance(9, 9, 9);
+    assert value == 0;
+    let value = pulse_distance(9, 19, 18);
+    assert value == 0;
+    let value = pulse_distance(u64::MAX - 10, u64::MAX, u64::MAX);
+    assert value == 10;
+}
+
+fn pulse_tail(
+    world: &[u8],
+    world_len: usize,
+    root: [u8; 32],
+    data: &[u8],
+    used: usize,
+    height: u64,
+    framed: &mut [u8],
+) -> Option<usize> {
+    let mut r = reader(&data, Span { start: 0, end: used });
+    let n = compact_record::count(&data, &mut r);
+    if !r.ok || n == 0 || n > 262144 {
+        return None;
+    }
+    let mut claims = [0u8; 6144];
+    let table = b"world.global_beacon_pulses";
+    let added = world_snapshot::table_count(&mut claims, 0, &table, n as u32);
+    if !added {
+        return None;
+    }
+    let mut slots: usize = 1;
+    let mut previous: u64 = 0;
+    let mut last = Span { start: 0, end: 0 };
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        let row = field(&data, &mut r);
+        let p = match pulse_position(&data, row) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if !r.ok || pulse_distance(previous, p.height, height) == 0 {
+            return None;
+        }
+        let key = match epoch_pulse_world::array_hash(p.id) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let value = match world_snapshot::value_hash(&data, row.start, row.end) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let ok = world_snapshot::claim(&mut claims, slots, &table, key, Some(value));
+        if !ok {
+            return None;
+        }
+        slots += 1;
+        if slots == 64 {
+            if !world_snapshot::verify(
+                &world,
+                world_len,
+                asset_rows::baseline_schema(),
+                root,
+                &claims,
+                slots,
+            ) {
+                return None;
+            }
+            slots = 0;
+        }
+        previous = p.height;
+        last = row;
+        i += 1;
+    }
+    if !done(&r)
+        || previous != height
+        || (slots > 0
+            && !world_snapshot::verify(
+                &world,
+                world_len,
+                asset_rows::baseline_schema(),
+                root,
+                &claims,
+                slots,
+            )) {
+        return None;
+    }
+    let size = last.end - last.start;
+    if framed.len() < 40 || size > framed.len() - 40 {
+        return None;
+    }
+    i = 0;
+    while i < size
+        decreases size - i
+    {
+        framed[i + 40] = data[last.start + i];
+        i += 1;
+    }
+    let name = b"iroha_data_model::consensus::FinalizedGlobalThresholdBeaconPulseV1";
+    let schema = sha256::schema_hash(&name);
+    let sealed = frame::seal_frame(&mut framed, &schema, Layout::Compact, 8, 40 + size);
+    sealed
+}
+
+pub fn entropy(
+    world: &[u8],
+    world_len: usize,
+    root: [u8; 32],
+    current: &epoch_boundary::InitialEpoch,
+    network: [u8; 32],
+    anchor: &beacon_pulse::Parent,
+    active: [u8; 32],
+    session: &[u8],
+    session_len: usize,
+    pulses: &[u8],
+    pulses_len: usize,
+) -> Option<beacon_pulse::Link> {
+    let h = current.context.height;
+    if !current.npos
+        || h < 3
+        || h == u64::MAX
+        || current.last_height != h
+        || current.context.epoch > u64::MAX - 2 {
+        return None;
+    }
+    let mut at_pulse = current;
+    at_pulse.context.height = h - 1;
+    let mut at_next = current;
+    at_next.context.height = h + 1;
+    let key = match beacon_pulse::retained_session(
+        &session,
+        session_len,
+        network,
+        active,
+        &at_pulse,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if beacon_pulse::retained_session(&session, session_len, network, active, &at_next)
+        != Some(key) {
+        return None;
+    }
+    let mut framed = [0u8; 1024];
+    let extracted = pulse_tail(&world, world_len, root, &pulses, pulses_len, h - 1, &mut framed);
+    let size = match extracted {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let link = match beacon_pulse::verify(&framed, size, &key, at_pulse.context, &anchor) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let id_hash = match epoch_pulse_world::array_hash(active) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let key_hash = match world_snapshot::value_hash(&session, 0, session_len) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let single = [0u8; 8];
+    let singleton = match world_snapshot::value_hash(&single, 0, 8) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let cursor = match epoch_pulse_world::next_cursor(&link, h - 1) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let name = b"world.global_beacon_active_session";
+    let sessions = b"world.global_beacon_key_sessions";
+    let latest = b"world.global_beacon_latest_pulse";
+    let mut claims = [0u8; 480];
+    let a = world_snapshot::claim(&mut claims, 0, &name, singleton, Some(id_hash));
+    let b = world_snapshot::table_count(&mut claims, 1, &name, 1);
+    let c = world_snapshot::claim(&mut claims, 2, &sessions, id_hash, Some(key_hash));
+    let d = world_snapshot::claim(&mut claims, 3, &latest, singleton, Some(cursor));
+    let e = world_snapshot::table_count(&mut claims, 4, &latest, 1);
+    if !a
+        || !b
+        || !c
+        || !d
+        || !e
+        || !world_snapshot::verify(
+            &world,
+            world_len,
+            asset_rows::baseline_schema(),
+            root,
+            &claims,
+            5,
+        )
+        || link.successor_seed == [0u8; 32] {
+        return None;
+    }
+    Some(link)
+}
+
+#[derive(Copy)]
+struct Slot {
+    item: Span,
+    context: Span,
+    params: Span,
+}
+
+fn ready(data: &[u8], s: Span, h: u64) -> Option<Slot> {
+    let content = match compact_record::variant(&data, s, 0) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut r = reader(&data, content);
+    let at = field(&data, &mut r);
+    let context = field(&data, &mut r);
+    let params = field(&data, &mut r);
+    if !done(&r) || word(&data, at, 8) != Some(h) || params.end - params.start != 50 {
+        return None;
+    }
+    Some(Slot { item: s, context: context, params: params })
+}
+
+#[derive(Copy)]
+struct Slots {
+    incumbent: Slot,
+    pending: Span,
+}
+
+fn before_slots(data: &[u8], used: usize, context: sumeragi::Context) -> Option<Slots> {
+    let h = context.height;
+    if h < 3 || h > u64::MAX - 2 {
+        return None;
+    }
+    let mut r = reader(&data, Span { start: 0, end: used });
+    let list = field(&data, &mut r);
+    if !done(&r) {
+        return None;
+    }
+    let mut elements = reader(&data, list);
+    let count = compact_record::count(&data, &mut elements);
+    let one = field(&data, &mut elements);
+    let two = field(&data, &mut elements);
+    let three = field(&data, &mut elements);
+    if count != 3 || !done(&elements) {
+        return None;
+    }
+    let previous = match ready(&data, one, h - 1) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let current = match ready(&data, two, h) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if compare(&data, previous.context, &data, current.context) != 0 {
+        return None;
+    }
+    let tag = match payload::read_tag(&data, three.start, three.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if tag.value != 1 {
+        return None;
+    }
+    let mut p = reader(&data, Span { start: tag.next, end: three.end });
+    let at = field(&data, &mut p);
+    let boundary = field(&data, &mut p);
+    let identity = field(&data, &mut p);
+    let params = field(&data, &mut p);
+    if !done(&p)
+        || word(&data, at, 8) != Some(h + 1)
+        || word(&data, boundary, 8) != Some(h)
+        || compare(&data, identity, &context.epoch_context, Span { start: 0, end: 32 }) != 0
+        || params.end - params.start != 50 {
+        return None;
+    }
+    Some(Slots { incumbent: current, pending: params })
+}
+
+fn scalar(w: &mut encoder::Writer, out: &mut [u8], width: usize, value: u64) {
+    encoder::write_length(&mut w, &mut out, width as u64);
+    encoder::write_word(&mut w, &mut out, width, value);
+}
+fn original_field(w: &mut encoder::Writer, out: &mut [u8], data: &[u8], s: Span) {
+    encoder::write_length(&mut w, &mut out, (s.end - s.start) as u64);
+    let mut i = s.start;
+    while i < s.end
+        decreases s.end - i
+    {
+        encoder::write_word(&mut w, &mut out, 1, data[i] as u64);
+        i += 1;
+    }
+}
+
+fn append_slot(
+    w: &mut encoder::Writer,
+    out: &mut [u8],
+    f: &Frozen,
+    h: u64,
+    params: &[u8; 50],
+    world: bool,
+) {
+    let slot = encoder::begin_field(&mut w, &mut out);
+    encoder::write_tag(&mut w, &mut out, 0);
+    if world {
+        let ready = encoder::begin_field(&mut w, &mut out);
+        scalar(&mut w, &mut out, 8, h);
+        original_field(&mut w, &mut out, &f.next, Span { start: 0, end: f.used });
+        encoder::write_field(&mut w, &mut out, &params);
+        encoder::finish_field(&mut w, &mut out, ready);
+    } else {
+        scalar(&mut w, &mut out, 8, h);
+        encoder::write_field(&mut w, &mut out, &params);
+    }
+    encoder::finish_field(&mut w, &mut out, slot);
+}
+
+pub fn schedule(frozen: &Frozen, original: &[u8], used: usize, out: &mut [u8]) -> Option<usize> {
+    if world_snapshot::value_hash(&original, 0, used) != Some(frozen.before) {
+        return None;
+    }
+    let slots = match before_slots(&original, used, frozen.current) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut temp = [0u8; 32768];
+    let mut w = encoder::start(Layout::Compact, 8);
+    let list = encoder::begin_field(&mut w, &mut temp);
+    encoder::write_count(&mut w, &mut temp, 3);
+    original_field(&mut w, &mut temp, &original, slots.incumbent.item);
+    append_slot(&mut w, &mut temp, &frozen, frozen.current.height + 1, &frozen.lag_one, true);
+    append_slot(&mut w, &mut temp, &frozen, frozen.current.height + 2, &frozen.lag_two, true);
+    encoder::finish_field(&mut w, &mut temp, list);
+    let name = b"iroha_data_model::sumeragi_finality::ConsensusSchedule";
+    let schema = sha256::schema_hash(&name);
+    let sealed = encoder::seal(&w, &mut temp, &schema);
+    let n = match sealed {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if n < 40 || n - 40 > out.len() {
+        return None;
+    }
+    let mut i: usize = 40;
+    while i < n
+        decreases n - i
+    {
+        out[i - 40] = temp[i];
+        i += 1;
+    }
+    Some(n - 40)
+}
+
+pub fn absent() -> Frozen {
+    let zero = [0u8; 32];
+    let ctx = sumeragi::Context { instance: zero, epoch: 0, epoch_context: zero, height: 0 };
+    Frozen {
+        current: ctx,
+        network: zero,
+        root: zero,
+        anchor: zero,
+        before: zero,
+        after: zero,
+        next: [0u8; 8192],
+        used: 0,
+        lag_one: [0u8; 50],
+        lag_two: [0u8; 50],
+    }
+}
+pub fn present(frozen: &Frozen) -> bool {
+    frozen.used != 0
+}
+
+pub fn freeze(
+    world: &[u8],
+    world_len: usize,
+    root: [u8; 32],
+    current: sumeragi::Context,
+    network: [u8; 32],
+    parent: [u8; 32],
+    anchor: &beacon_pulse::Parent,
+    schedule: &[u8],
+    schedule_len: usize,
+    parameters: &[u8],
+    params_len: usize,
+    currency: &[u8],
+    currency_len: usize,
+    keys: &[u8],
+    keys_len: usize,
+    active: [u8; 32],
+    session: &[u8],
+    session_len: usize,
+    pulses: &[u8],
+    pulses_len: usize,
+) -> Option<Frozen> {
+    if parent == [0u8; 32] {
+        return None;
+    }
+    let slots = match before_slots(&schedule, schedule_len, current) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let incumbent = match epoch_boundary::admitted_epoch(
+        &schedule,
+        slots.incumbent.context,
+        current.instance,
+        network,
+        current.height,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if current != incumbent.context {
+        return None;
+    }
+    let prior = match world_snapshot::value_hash(&schedule, 0, schedule_len) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let name = b"world.consensus_schedule";
+    let mut claim = [0u8; 96];
+    let ok = world_snapshot::cell(&mut claim, 0, &name, prior);
+    if !ok
+        || !world_snapshot::verify(
+            &world,
+            world_len,
+            asset_rows::baseline_schema(),
+            root,
+            &claim,
+            1,
+        ) {
+        return None;
+    }
+    let policy = match empty_pool(
+        &world,
+        world_len,
+        root,
+        &parameters,
+        params_len,
+        &currency,
+        currency_len,
+        &keys,
+        keys_len,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let link = match entropy(
+        &world,
+        world_len,
+        root,
+        &incumbent,
+        network,
+        &anchor,
+        active,
+        &session,
+        session_len,
+        &pulses,
+        pulses_len,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let record = match beacon_pulse::retained_session(
+        &session,
+        session_len,
+        network,
+        active,
+        &incumbent,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut f = Frozen {
+        current: current,
+        network: network,
+        root: root,
+        anchor: parent,
+        before: prior,
+        after: [0u8; 32],
+        next: [0u8; 8192],
+        used: 0,
+        lag_one: [0u8; 50],
+        lag_two: [0u8; 50],
+    };
+    let mut i: usize = 0;
+    while i < 50
+        decreases 50 - i
+    {
+        f.lag_one[i] = schedule[slots.pending.start + i];
+        i += 1;
+    }
+    let valid = retained_schedule::lagged_parameters(
+        &parameters,
+        params_len,
+        incumbent.layout.max_payload as u64,
+        &mut f.lag_two,
+    );
+    if !valid {
+        return None;
+    }
+    let made = epoch_boundary::retained_context(
+        &schedule,
+        slots.incumbent.context,
+        current,
+        network,
+        policy.epoch_length_blocks,
+        active,
+        record.transcript,
+        link.successor_seed,
+        &mut f.next,
+    );
+    f.used = match made {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut future = [0u8; 32768];
+    let made = retained_election::schedule(&f, &schedule, schedule_len, &mut future);
+    let len = match made {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    f.after = match world_snapshot::value_hash(&future, 0, len) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    Some(f)
+}
+
+pub fn write_outcome(
+    frozen: &Frozen,
+    net: [u8; 32],
+    height: u64,
+    root: [u8; 32],
+    after: &[u8],
+    after_len: usize,
+    w: &mut encoder::Writer,
+    out: &mut [u8],
+) -> bool {
+    if frozen.current.height != height
+        || frozen.root != root
+        || frozen.network != net
+        || world_snapshot::value_hash(&after, 0, after_len) != Some(frozen.after) {
+        return false;
+    }
+    let mut r = reader(&after, Span { start: 0, end: after_len });
+    let s = field(&after, &mut r);
+    let mut list = reader(&after, s);
+    let count = compact_record::count(&after, &mut list);
+    let first = field(&after, &mut list);
+    let active = match ready(&after, first, height) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let outcome = encoder::begin_field(&mut w, &mut out);
+    scalar(&mut w, &mut out, 8, height);
+    original_field(&mut w, &mut out, &after, active.context);
+    let option = encoder::begin_field(&mut w, &mut out);
+    encoder::write_bool(&mut w, &mut out, true);
+    let boundary = encoder::begin_field(&mut w, &mut out);
+    scalar(&mut w, &mut out, 2, 1);
+    scalar(&mut w, &mut out, 8, height);
+    encoder::write_field(&mut w, &mut out, &frozen.current.epoch_context);
+    encoder::write_field(&mut w, &mut out, &frozen.anchor);
+    original_field(&mut w, &mut out, &frozen.next, Span { start: 0, end: frozen.used });
+    let none = [0u8; 1];
+    encoder::write_field(&mut w, &mut out, &none);
+    encoder::finish_field(&mut w, &mut out, boundary);
+    encoder::finish_field(&mut w, &mut out, option);
+    append_slot(&mut w, &mut out, &frozen, height + 1, &frozen.lag_one, false);
+    append_slot(&mut w, &mut out, &frozen, height + 2, &frozen.lag_two, false);
+    encoder::finish_field(&mut w, &mut out, outcome);
+    true
+}

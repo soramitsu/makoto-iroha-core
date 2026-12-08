@@ -1,3 +1,13 @@
+pub fn journal_consistent(
+    aliased: bool,
+    opening: Quantity,
+    debited: Quantity,
+    credit_before: Quantity,
+    closing: Quantity,
+) -> bool {
+    !aliased || (debited == credit_before && closing == opening)
+}
+
 pub fn transfer(
     source: Option<Quantity>,
     destination: Option<Quantity>,
@@ -42,11 +52,16 @@ pub fn transfer(
             return None;
         }
     };
+    if !journal_consistent(self_transfer, balance, debited, before, credited) {
+        return None;
+    }
     let source_after = if self_transfer { credited } else { debited };
     Some(Balances {
         source_present: source_after != quantity::zero(),
         source: source_after,
         destination: credited,
+        debited: debited,
+        credit_before: before,
     })
 }
 
@@ -59,10 +74,31 @@ fn existing_missing_exhausted_and_self_transfer() {
     let consumed = transfer(Some(eight), None, eight, false, 0);
     let exact_self = transfer(Some(eight), Some(eight), eight, true, 0);
     let self_short = transfer(Some(three), Some(three), five, true, 0);
-    assert moved == Some(Balances { source_present: true, source: three, destination: eight });
+    assert moved
+        == Some(Balances {
+            source_present: true,
+            source: three,
+            destination: eight,
+            debited: three,
+            credit_before: three,
+        });
     let empty = quantity::zero();
-    assert consumed == Some(Balances { source_present: false, source: empty, destination: eight });
-    assert exact_self == Some(Balances { source_present: true, source: eight, destination: eight });
+    assert consumed
+        == Some(Balances {
+            source_present: false,
+            source: empty,
+            destination: eight,
+            debited: empty,
+            credit_before: empty,
+        });
+    assert exact_self
+        == Some(Balances {
+            source_present: true,
+            source: eight,
+            destination: eight,
+            debited: empty,
+            credit_before: empty,
+        });
     assert self_short == None;
 }
 
@@ -86,6 +122,14 @@ fn precision_overflow_and_invalid_balances() {
     scaled.scale = 2;
     let mut quarters = quantity::from_u64(25);
     quarters.scale = 2;
+    let zero = quantity::zero();
     let split = transfer(Some(scaled), None, quarters, false, 2);
-    assert split == Some(Balances { source_present: true, source: one, destination: quarters });
+    assert split
+        == Some(Balances {
+            source_present: true,
+            source: one,
+            destination: quarters,
+            debited: one,
+            credit_before: zero,
+        });
 }

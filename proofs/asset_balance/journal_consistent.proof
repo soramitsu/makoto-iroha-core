@@ -1,0 +1,4 @@
+-- @goal asset_balance::journal_consistent#s9.postcondition.1 sha256:3dacc1223a65491b7ec976da515994b4178c63795f58580e320e2111fdb29f20
+intro alias opening debited credit closing
+intros
+cases alias <;> by_cases h : debited = credit <;> by_cases k : closing = opening <;> simp_all

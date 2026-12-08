@@ -572,8 +572,10 @@ pub fn write(
     result_hash: &mut [u8; 32],
 ) -> Option<usize> {
     let none = epoch_pulse_world::absent();
+    let ordinary = retained_election::absent();
     write_control(
         &none,
+        &ordinary,
         &proposal,
         used,
         network,
@@ -604,6 +606,7 @@ pub fn write(
 
 pub fn write_control(
     control: &epoch_pulse_world::Control,
+    frozen: &retained_election::Frozen,
     proposal: &[u8],
     used: usize,
     network: [u8; 32],
@@ -682,15 +685,33 @@ pub fn write_control(
     tree_field(&mut w, &mut scratch, input_root, transactions);
     tree_field(&mut w, &mut scratch, output_root, transactions);
     encoder::finish_field(&mut w, &mut scratch, execution);
-    let scheduled = write_schedule(
-        &control,
-        &mut w,
-        &mut scratch,
-        &schedule_after,
-        schedule_size,
-        network,
-        height,
-    );
+    let scheduled = if retained_election::present(&frozen) {
+        if epoch_pulse_world::present(&control) {
+            return None;
+        }
+        let ok = retained_election::write_outcome(
+            &frozen,
+            network,
+            height,
+            parent_world_root,
+            &schedule_after,
+            schedule_size,
+            &mut w,
+            &mut scratch,
+        );
+        ok
+    } else {
+        let ok = write_schedule(
+            &control,
+            &mut w,
+            &mut scratch,
+            &schedule_after,
+            schedule_size,
+            network,
+            height,
+        );
+        ok
+    };
     if !scheduled {
         return None;
     }

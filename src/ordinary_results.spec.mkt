@@ -64,7 +64,9 @@ pub fn write_receipt(
 /// rejected position selects the original instruction. Repetition embeds its AccountId and
 /// a missing metadata key embeds its original Name. A duplicate grant (139) embeds its Permission
 /// in a Grant repetition, a missing revoke (140) embeds a boxed Permission in Find, and an
-/// unauthorized grant or revoke (141) carries the executor's issuer refusal. Other outcomes use position zero.
+/// unauthorized grant or revoke (141) carries the executor's issuer refusal. A foreign
+/// transfer (142), a zero transfer (143) or a missing source holding (144) binds the
+/// signed failing instruction. The missing holding includes its exact physical AssetId.
 /// Refusal leaves both destinations untouched.
 pub fn write_output(
     proposal: &[u8],

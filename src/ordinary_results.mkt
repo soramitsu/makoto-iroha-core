@@ -93,12 +93,13 @@ fn outcome(
         return true;
     }
     let mut id = Span { start: 0, end: 0 };
+    let mut missing_holding = [0u8; 118];
     if verdict == 0 || verdict == 130 {
         if rejected != 0 {
             return false;
         }
     } else {
-        if verdict < 131 || verdict > 142 || rejected == 0 || rejected as usize > batch.count {
+        if verdict < 131 || verdict > 144 || rejected == 0 || rejected as usize > batch.count {
             return false;
         }
         let mut cursor = batch;
@@ -134,13 +135,30 @@ fn outcome(
                     return false;
                 }
                 id = op.token;
-            } else if verdict == 137 || verdict == 138 || verdict == 142 {
+            } else if verdict == 137 || verdict == 138 || verdict >= 142 {
                 let leg = match asset_amount_isi::decode(&proposal, wrapped) {
                     Some(v) => v,
                     None => {
                         return false;
                     }
                 };
+                if verdict >= 143 {
+                    if leg.kind != Kind::Transfer
+                        || (leg.amount == quantity::zero()) != (verdict == 143) {
+                        return false;
+                    }
+                    if verdict == 144 {
+                        missing_holding = match asset_rows::global_asset_id(
+                            leg.asset.definition,
+                            leg.asset.holder,
+                        ) {
+                            Some(v) => v,
+                            None => {
+                                return false;
+                            }
+                        };
+                    }
+                }
                 if (verdict == 142
                     && (leg.kind != Kind::Transfer || leg.asset.holder == batch.authority))
                     || (verdict == 137 && leg.kind != Kind::Mint)
@@ -265,6 +283,14 @@ fn outcome(
             }
             encoder::finish_field(&mut w, &mut wire, target);
             encoder::finish_field(&mut w, &mut wire, repeated);
+        } else if verdict == 144 {
+            encoder::write_tag(&mut w, &mut wire, 3); // InstructionExecutionError::Find
+            let detail = encoder::begin_field(&mut w, &mut wire);
+            encoder::write_tag(&mut w, &mut wire, 0); // FindError::Asset(Box<AssetId>)
+            let boxed = encoder::begin_field(&mut w, &mut wire);
+            encoder::write_field(&mut w, &mut wire, &missing_holding);
+            encoder::finish_field(&mut w, &mut wire, boxed);
+            encoder::finish_field(&mut w, &mut wire, detail);
         } else if verdict == 136 || verdict == 140 {
             encoder::write_tag(&mut w, &mut wire, 3); // InstructionExecutionError::Find
             let detail = encoder::begin_field(&mut w, &mut wire);
@@ -290,7 +316,10 @@ fn outcome(
         } else {
             encoder::write_tag(&mut w, &mut wire, 10); // InvariantViolation
             let detail = encoder::begin_field(&mut w, &mut wire);
-            if verdict == 130 {
+            if verdict == 143 {
+                let message = b"asset transfer amount must be non-zero";
+                encoder::write_string(&mut w, &mut wire, &message);
+            } else if verdict == 130 {
                 let message = b"insufficient fee custody balance";
                 encoder::write_string(&mut w, &mut wire, &message);
             } else {
@@ -405,7 +434,7 @@ pub fn add_gas(total: u64, cost: u64) -> Option<u64> {
 
 fn permits_decision(kind: OperationKind, code: u8) -> bool {
     match kind {
-        OperationKind::Transfer => code == 0 || code == 130 || code == 142,
+        OperationKind::Transfer => code == 0 || code == 130 || (code >= 142 && code <= 144),
         OperationKind::Mint => code == 137 || code == 130,
         OperationKind::Burn => code == 138 || code == 130,
         OperationKind::Register => code == 131 || code == 132,

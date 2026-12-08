@@ -602,7 +602,14 @@ pub fn transfer(
     amount: quantity::Quantity,
     facts: Facts,
 ) -> bool {
-    if quantity::checked_sub(facts.source_before, amount) != Some(facts.source_after)
+    if !asset_balance::journal_consistent(
+        source == destination,
+        facts.source_before,
+        facts.source_after,
+        facts.destination_before,
+        facts.destination_after,
+    )
+        || quantity::checked_sub(facts.source_before, amount) != Some(facts.source_after)
         || quantity::checked_add(facts.destination_before, amount)
             != Some(facts.destination_after) {
         return false;

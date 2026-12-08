@@ -82,6 +82,7 @@ pub struct Facts {
 
 /// Append the locally committed business transfer, then append its fee burn separately.
 /// Bind the signer into both authority digests and the physical source holder into the debit.
+/// A transfer within one holding conserves the original amount across both ordered legs.
 pub fn transfer(
     journal: &mut Journal,
     asset: [u8; 16],

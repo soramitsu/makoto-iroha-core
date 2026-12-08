@@ -1,12 +1,15 @@
 use quantity::Quantity;
 
 /// Post-transfer records for the exact source and destination slots. An exhausted
-/// source record is absent. For a self-transfer both fields refer to the same slot.
+/// source record is absent. With one physical slot the final source and destination
+/// are identical. The debit and credit input remain distinct journal boundaries.
 #[derive(Copy)]
 pub struct Balances {
     pub source_present: bool,
     pub source: Quantity,
     pub destination: Quantity,
+    pub debited: Quantity,
+    pub credit_before: Quantity,
 }
 
 /// Compute both ordinary transparent balance mutations atomically. The caller
@@ -20,3 +23,14 @@ pub fn transfer(
     self_transfer: bool,
     max_scale: u32,
 ) -> Option<Balances>;
+
+/// Check both ordered observation points of a quantity transfer. A shared holding
+/// joins the debit to the credit input and the final assignment to its opening.
+pub fn journal_consistent(
+    aliased: bool,
+    opening: Quantity,
+    debited: Quantity,
+    credit_before: Quantity,
+    closing: Quantity,
+) -> bool
+    ensures result == (!aliased || (debited == credit_before && closing == opening));
