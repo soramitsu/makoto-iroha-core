@@ -250,40 +250,60 @@ fn prefix(data: &[u8], s: Span, literal: &[u8]) -> bool {
     }
     true
 }
+fn metadata_subject(data: &[u8], item: Span) -> Option<Span> {
+    let mut token = reader(&data, item);
+    let raw_name = field(&data, &mut token);
+    let name = text(&data, raw_name);
+    let raw = field(&data, &mut token);
+    let mut j = reader(&data, raw);
+    let raw_json = field(&data, &mut j);
+    let json = text(&data, raw_json);
+    let expected = b"CanModifyAccountMetadata";
+    let open = b"{\"account\":\"";
+    let close = b"\"}";
+    if !done(&token) || !done(&j) {
+        return None;
+    }
+    if name.end - name.start != expected.len()
+        || !prefix(&data, name, &expected)
+        || json.end - json.start <= open.len() + 2
+        || !prefix(&data, json, &open)
+        || !prefix(&data, Span { start: json.end - 2, end: json.end }, &close) {
+        return Some(Span { start: 0, end: 0 });
+    }
+    Some(Span { start: json.start + open.len(), end: json.end - 2 })
+}
+pub fn metadata_owner(data: &[u8], token: Span, chain: u32) -> Option<[u8; 32]> {
+    if chain > 65535 {
+        return None;
+    }
+    match metadata_subject(&data, token) {
+        Some(s) => i105_account::ed25519_key(&data, s.start, s.end, chain as u16),
+        None => None,
+    }
+}
+
 pub fn permission(data: &[u8], original: Span, account: [u8; 32], chain: u32) -> bool {
     if chain > 65535 {
         return false;
     }
     let mut r = reader(&data, original);
     let n = compact_record::count(&data, &mut r);
-    let expected = b"CanModifyAccountMetadata";
-    let open = b"{\"account\":\"";
-    let close = b"\"}";
     let mut found = false;
     let mut i: usize = 0;
     while i < n && r.ok
         decreases n - i
     {
         let item = field(&data, &mut r);
-        let mut token = reader(&data, item);
-        let raw_name = field(&data, &mut token);
-        let name = text(&data, raw_name);
-        let raw = field(&data, &mut token);
-        let mut j = reader(&data, raw);
-        let raw_json = field(&data, &mut j);
-        let json = text(&data, raw_json);
-        if !done(&token) || !done(&j) {
-            return false;
-        }
-        if name.end - name.start == expected.len()
-            && prefix(&data, name, &expected)
-            && json.end - json.start > open.len() + 2
-            && prefix(&data, json, &open)
-            && prefix(&data, Span { start: json.end - 2, end: json.end }, &close) {
-            if i105_account::ed25519_key(&data, json.start + open.len(), json.end - 2, chain as u16)
-                == Some(account) {
-                found = true;
+        let s = match metadata_subject(&data, item) {
+            Some(v) => v,
+            None => {
+                return false;
             }
+        };
+        if s.start < s.end
+            && i105_account::ed25519_key(&data, s.start, s.end, chain as u16) == Some(account) {
+            found = true;
         }
         i += 1;
     }

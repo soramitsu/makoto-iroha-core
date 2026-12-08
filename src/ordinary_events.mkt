@@ -158,6 +158,7 @@ fn account_events(
     proposal: &[u8],
     batch: transfer_input::Batch,
     metadata: bool,
+    permissions: bool,
     removed: &Removed,
     at: &mut usize,
 ) -> bool {
@@ -175,7 +176,19 @@ fn account_events(
         let mut original = Span { start: 0, end: 0 };
         let mut previous = Span { start: 0, end: 0 };
         let mut removal = false;
-        if metadata {
+        let mut permission_token = Span { start: 0, end: 0 };
+        let mut revoked = false;
+        if permissions {
+            let op = match grant_history::direct_instruction(&proposal, wrapped) {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+            original = op.id;
+            permission_token = op.token;
+            revoked = op.remove;
+        } else if metadata {
             let op = match account_metadata::decode(&proposal, wrapped) {
                 Some(v) => v,
                 None => {
@@ -219,7 +232,15 @@ fn account_events(
         encoder::write_tag(
             &mut w,
             &mut wire,
-            if removal { 8u32 } else if metadata { 7u32 } else { CREATED },
+            if permissions {
+                if revoked { 4u32 } else { 3u32 }
+            } else if removal {
+                8u32
+            } else if metadata {
+                7u32
+            } else {
+                CREATED
+            },
         );
         let body = encoder::begin_field(&mut w, &mut wire);
         if !metadata {
@@ -231,6 +252,20 @@ fn account_events(
         {
             encoder::write_word(&mut w, &mut wire, 1, proposal[j] as u64);
             j += 1;
+        }
+        if permissions {
+            encoder::write_length(
+                &mut w,
+                &mut wire,
+                (permission_token.end - permission_token.start) as u64,
+            );
+            let mut i = permission_token.start;
+            while i < permission_token.end
+                decreases permission_token.end - i
+            {
+                encoder::write_word(&mut w, &mut wire, 1, proposal[i] as u64);
+                i += 1;
+            }
         }
         if removal {
             encoder::write_length(&mut w, &mut wire, (previous.end - previous.start) as u64);
@@ -488,8 +523,16 @@ pub fn root_with_removed(
                 return None;
             }
         };
-        if (op.registrations || op.metadata) && verdicts[i] == 1 {
-            let added = account_events(&mut tree, &proposal, batch, op.metadata, &removed, &mut at);
+        if (op.registrations || op.metadata || op.permissions) && verdicts[i] == 1 {
+            let added = account_events(
+                &mut tree,
+                &proposal,
+                batch,
+                op.metadata,
+                op.permissions,
+                &removed,
+                &mut at,
+            );
             if !added {
                 return None;
             }

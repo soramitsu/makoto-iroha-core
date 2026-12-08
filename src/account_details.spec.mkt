@@ -15,3 +15,6 @@ pub fn set(
     ensures result == None ==> out == old(out);
 /// An exact direct-permission lookup in an already authenticated, complete native permission set.
 pub fn permission(data: &[u8], original: Span, account: [u8; 32], chain: u32) -> bool;
+
+/// Decode the subject of an exact CanModifyAccountMetadata token under the governed address prefix.
+pub fn metadata_owner(data: &[u8], token: Span, chain: u32) -> Option<[u8; 32]>;

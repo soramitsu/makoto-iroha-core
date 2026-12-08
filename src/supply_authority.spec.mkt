@@ -41,3 +41,13 @@ pub fn roles_original(
     original: &[u8],
     size: usize,
 ) -> bool;
+
+/// Make the exact World row claim of a locally maintained canonical direct set. An
+/// eight-byte zero count identifies an absent row after its last grant is revoked.
+pub fn permission_row(
+    claims: &mut [u8],
+    index: usize,
+    signer: [u8; 32],
+    data: &[u8],
+    set: Span,
+) -> bool;

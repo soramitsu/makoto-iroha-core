@@ -36,3 +36,51 @@ pub fn ingest(
 ) -> bool;
 /// Write the ordered compact Vec<Role> or direct Permissions candidate accumulated so far.
 pub fn finish(found: &Candidates, arena: &[u8], out: &mut [u8]) -> Option<usize>;
+
+/// Canonical sparse direct-permission rows exist exactly while their set is nonempty.
+/// Returns the new cardinality of an admitted mutation within the retained candidate bound.
+pub fn size_after(total: usize, member: bool, revoke: bool) -> Option<usize>
+    ensures member != revoke ==> result == None
+    ensures total == 0 && !member && !revoke ==> result == Some(1usize)
+    ensures total == 1 && member && revoke ==> result == Some(0usize)
+    ensures match result {
+        Some(n) => member == revoke
+            && if revoke { n as int + 1 == total as int } else { n as int == total as int + 1 },
+        None => member != revoke
+            || total > 511
+            || (revoke && total == 0)
+            || (!revoke && total == 511),
+    };
+
+pub enum Status {
+    Applied,
+    Duplicate,
+    Missing,
+}
+#[derive(Copy)]
+pub struct Mutation {
+    pub status: Status,
+    pub size: usize,
+}
+/// Apply an ordinary grant or revocation to the authenticated entire predecessor set.
+/// Duplicate and missing memberships preserve the existing bytes. An applied eight-byte original encodes
+/// the empty set and requires deletion of the corresponding World row.
+pub fn update_permissions(
+    current: &[u8],
+    original: Span,
+    data: &[u8],
+    token: Span,
+    revoke: bool,
+    out: &mut [u8],
+) -> Option<Mutation>;
+
+#[derive(Copy)]
+pub struct Direct {
+    pub token: Span,
+    pub id: Span,
+    pub target: [u8; 32],
+    pub remove: bool,
+}
+/// Read an original Grant<Permission, Account> or Revoke<Permission, Account>.
+/// Authorization uses the token and the governed address prefix at execution time.
+pub fn direct_instruction(data: &[u8], wrapped: Span) -> Option<Direct>;

@@ -751,10 +751,26 @@ pub fn restore(
     found: &mut Candidates,
     arena: &mut [u8],
 ) -> bool {
-    if size > original.len() || found.count != 0 || found.bytes != 0 {
+    let restored = restore_span(
+        &original,
+        Span { start: 0, end: size },
+        roles,
+        &mut found,
+        &mut arena,
+    );
+    restored
+}
+fn restore_span(
+    original: &[u8],
+    span: Span,
+    roles: bool,
+    found: &mut Candidates,
+    arena: &mut [u8],
+) -> bool {
+    if span.start > span.end || span.end > original.len() || found.count != 0 || found.bytes != 0 {
         return false;
     }
-    let mut r = reader(&original, Span { start: 0, end: size });
+    let mut r = reader(&original, span);
     let n = count(&original, &mut r);
     if !r.ok || n > 511 || n > r.end - r.at {
         return false;
@@ -1230,5 +1246,107 @@ fn alternating_grants_reuse_the_live_set_arena() {
         );
         assert removed && current.count == 0 && current.bytes == 0;
         h += 1;
+    }
+}
+
+pub fn size_after(total: usize, member: bool, revoke: bool) -> Option<usize> {
+    if member != revoke {
+        return None;
+    }
+    if total > 511 {
+        return None;
+    }
+    if revoke {
+        if total == 0 {
+            return None;
+        }
+        return Some(total - 1);
+    }
+    if total == 511 {
+        return None;
+    }
+    Some(total + 1)
+}
+
+pub fn update_permissions(
+    current: &[u8],
+    original: Span,
+    data: &[u8],
+    token: Span,
+    revoke: bool,
+    out: &mut [u8],
+) -> Option<Mutation> {
+    if token.start >= token.end
+        || token.end > data.len()
+        || order(&data, token, false, &data, token) != Some(1u8) {
+        return None;
+    }
+    let mut found = empty();
+    let mut arena = [0u8; 16384];
+    let loaded = restore_span(&current, original, false, &mut found, &mut arena);
+    if !loaded {
+        return None;
+    }
+    let mut member = false;
+    let mut i: usize = 0;
+    while i < found.count && !member
+        decreases found.count - i
+    {
+        let prior = Span { start: found.starts[i], end: found.ends[i] };
+        member = order(&data, token, false, &arena, prior) == Some(1u8);
+        i += 1;
+    }
+    if member != revoke {
+        return if revoke {
+            Some(Mutation { status: Status::Missing, size: 0 })
+        } else {
+            Some(Mutation { status: Status::Duplicate, size: 0 })
+        };
+    }
+    let expected = size_after(found.count, member, revoke);
+    let changed = item(&mut found, &mut arena, &data, token, false, revoke);
+    if !changed || expected != Some(found.count) {
+        return None;
+    }
+    let written = finish(&found, &arena, &mut out);
+    match written {
+        Some(n) => Some(Mutation { status: Status::Applied, size: n }),
+        None => None,
+    }
+}
+
+pub fn direct_instruction(data: &[u8], wrapped: Span) -> Option<Direct> {
+    let grant = b"\x0biroha.grant";
+    let add_type = b"iroha_data_model::isi::GrantBox";
+    let mut removed = false;
+    let raw = match transfer_input::typed_box(&data, wrapped, &grant, &add_type) {
+        Some(v) => v,
+        None => {
+            let revoke = b"\x0ciroha.revoke";
+            let revoke_type = b"iroha_data_model::isi::RevokeBox";
+            removed = true;
+            match transfer_input::typed_box(&data, wrapped, &revoke, &revoke_type) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            }
+        }
+    };
+    let body = match variant(&data, raw, 0) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut r = reader(&data, body);
+    let token = field(&data, &mut r);
+    let id = field(&data, &mut r);
+    if !done(&r) || order(&data, token, false, &data, token) != Some(1u8) {
+        return None;
+    }
+    match account_id::ed25519_key_at(&data, id.start, id.end) {
+        Some(k) => Some(Direct { token: token, id: id, target: k, remove: removed }),
+        None => None,
     }
 }

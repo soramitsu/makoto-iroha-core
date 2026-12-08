@@ -7,6 +7,7 @@ use payload::Span;
 pub struct Operation {
     pub original: Span,
     pub quantity_instruction: bool,
+    pub permissions: bool,
     pub registrations: bool,
     pub metadata: bool,
     pub gas: u64,
@@ -40,9 +41,11 @@ pub fn write_receipt(
 /// are committed, including empty trigger, batch receipt and emission lists.
 /// Also return the typed external entrypoint digest, which binds the signed
 /// payload and excludes signatures. Mint and burn permission refusals (137 and 138) carry
-/// the initial executor's exact NotPermitted reason. For local outcomes 131 through 138 the one-based
+/// the initial executor's exact NotPermitted reason. For local outcomes 131 through 141 the one-based
 /// rejected position selects the original instruction. Repetition embeds its AccountId and
-/// a missing metadata key embeds its original Name. Other outcomes use position zero.
+/// a missing metadata key embeds its original Name. A duplicate grant (139) embeds its Permission
+/// in a Grant repetition, a missing revoke (140) embeds a boxed Permission in Find, and an
+/// unauthorized grant or revoke (141) carries the executor's issuer refusal. Other outcomes use position zero.
 /// Refusal leaves both destinations untouched.
 pub fn write_output(
     proposal: &[u8],

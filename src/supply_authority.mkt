@@ -262,3 +262,29 @@ pub fn roles_original(
     }
     world_snapshot::verify(&world, used, asset_rows::baseline_schema(), root, &claims, n + 1)
 }
+
+pub fn permission_row(
+    claims: &mut [u8],
+    index: usize,
+    signer: [u8; 32],
+    data: &[u8],
+    set: Span,
+) -> bool {
+    let key = match signer_key(signer) {
+        Some(k) => k,
+        None => {
+            return false;
+        }
+    };
+    let mut rows = compact_record::reader(&data, set);
+    let n = compact_record::count(&data, &mut rows);
+    if !rows.ok || (n == 0 && !compact_record::done(&rows)) {
+        return false;
+    }
+    let value = if n == 0 { None } else { world_snapshot::value_hash(&data, set.start, set.end) };
+    if n != 0 && value == None {
+        return false;
+    }
+    let table = b"world.account_permissions";
+    world_snapshot::claim(&mut claims, index, &table, key, value)
+}

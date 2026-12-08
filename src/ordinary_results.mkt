@@ -98,7 +98,7 @@ fn outcome(
             return false;
         }
     } else {
-        if verdict < 131 || verdict > 138 || rejected == 0 || rejected as usize > batch.count {
+        if verdict < 131 || verdict > 141 || rejected == 0 || rejected as usize > batch.count {
             return false;
         }
         let mut cursor = batch;
@@ -113,7 +113,20 @@ fn outcome(
                     return false;
                 }
             };
-            if verdict == 137 || verdict == 138 {
+            if verdict >= 139 {
+                let op = match grant_history::direct_instruction(&proposal, wrapped) {
+                    Some(v) => v,
+                    None => {
+                        return false;
+                    }
+                };
+                if i + 1 == rejected {
+                    if verdict != 141 && op.remove != (verdict == 140) {
+                        return false;
+                    }
+                    id = op.token;
+                }
+            } else if verdict == 137 || verdict == 138 {
                 let leg = match asset_amount_isi::decode(&proposal, wrapped) {
                     Some(v) => v,
                     None => {
@@ -163,11 +176,19 @@ fn outcome(
     let reason = encoder::begin_field(&mut w, &mut wire);
     encoder::write_tag(&mut w, &mut wire, 2); // Validation
     let validation = encoder::begin_field(&mut w, &mut wire);
-    if verdict == 132 || verdict == 133 || verdict == 135 || verdict == 137 || verdict == 138 {
+    if verdict == 132
+        || verdict == 133
+        || verdict == 135
+        || verdict == 137
+        || verdict == 138
+        || verdict == 141 {
         encoder::write_tag(&mut w, &mut wire, 0); // NotPermitted
         let detail = encoder::begin_field(&mut w, &mut wire);
         if verdict == 132 {
             let message = b"account registration cannot seed reserved native metadata";
+            encoder::write_string(&mut w, &mut wire, &message);
+        } else if verdict == 141 {
+            let message = b"authority cannot grant or revoke permission `CanModifyAccountMetadata`";
             encoder::write_string(&mut w, &mut wire, &message);
         } else if verdict == 137 {
             let message = b"Can't mint an asset without owning its definition or an exact mint permission";
@@ -189,12 +210,12 @@ fn outcome(
         if verdict == 0 {
             encoder::write_tag(&mut w, &mut wire, 6); // InstructionExecutionError::Math
             word_field(&mut w, &mut wire, 4, 1); // MathError::NotEnoughQuantity
-        } else if verdict == 131 {
+        } else if verdict == 131 || verdict == 139 {
             encoder::write_tag(&mut w, &mut wire, 4); // Repetition
             let repeated = encoder::begin_field(&mut w, &mut wire);
-            word_field(&mut w, &mut wire, 4, 3);
+            word_field(&mut w, &mut wire, 4, if verdict == 139 { 8u64 } else { 3u64 });
             let target = encoder::begin_field(&mut w, &mut wire);
-            encoder::write_tag(&mut w, &mut wire, 1);
+            encoder::write_tag(&mut w, &mut wire, if verdict == 139 { 10u32 } else { 1u32 });
             encoder::write_length(&mut w, &mut wire, (id.end - id.start) as u64);
             let mut j = id.start;
             while j < id.end
@@ -205,11 +226,20 @@ fn outcome(
             }
             encoder::finish_field(&mut w, &mut wire, target);
             encoder::finish_field(&mut w, &mut wire, repeated);
-        } else if verdict == 136 {
+        } else if verdict == 136 || verdict == 140 {
             encoder::write_tag(&mut w, &mut wire, 3); // InstructionExecutionError::Find
             let detail = encoder::begin_field(&mut w, &mut wire);
-            encoder::write_tag(&mut w, &mut wire, 6); // FindError::MetadataKey(Name)
-            encoder::write_length(&mut w, &mut wire, (id.end - id.start) as u64);
+            encoder::write_tag(&mut w, &mut wire, if verdict == 140 { 12u32 } else { 6u32 }); // Permission or MetadataKey
+            // Find::Permission carries Box<Permission>. Its bare encoding wraps the token once.
+            let size = (id.end - id.start) as u64;
+            if verdict == 140 {
+                encoder::write_length(
+                    &mut w,
+                    &mut wire,
+                    size + payload::length_size(Layout::Compact, size) as u64,
+                );
+            }
+            encoder::write_length(&mut w, &mut wire, size);
             let mut j = id.start;
             while j < id.end
                 decreases id.end - j
@@ -338,6 +368,7 @@ pub fn operation(
                 original: item,
                 quantity_instruction: false,
                 metadata: false,
+                permissions: false,
                 registrations: true,
                 gas: batch.count as u64 * price,
                 transfers: 0,
@@ -387,6 +418,7 @@ pub fn operation(
             return Some(Operation {
                 original: item,
                 quantity_instruction: false,
+                permissions: false,
                 registrations: false,
                 metadata: true,
                 gas: cost,
@@ -394,6 +426,41 @@ pub fn operation(
             });
         }
         None => {}
+    }
+    if grant_history::direct_instruction(&proposal, item) != None {
+        if decision != None
+            && decision != Some(1u8)
+            && decision != Some(139u8)
+            && decision != Some(140u8)
+            && decision != Some(141u8) {
+            return None;
+        }
+        while cursor.remaining > 0
+            decreases cursor.remaining
+        {
+            let next = transfer_input::next_box(&proposal, &mut cursor);
+            let wrapped = match next {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            if grant_history::direct_instruction(&proposal, wrapped) == None {
+                return None;
+            }
+        }
+        if batch.count as u64 > u64::MAX / 96 {
+            return None;
+        }
+        return Some(Operation {
+            original: item,
+            quantity_instruction: false,
+            registrations: false,
+            metadata: false,
+            permissions: true,
+            gas: 96 * batch.count as u64,
+            transfers: 0,
+        });
     }
     let leg = asset_amount_isi::decode(&proposal, item);
     match leg {
@@ -441,6 +508,7 @@ pub fn operation(
             Some(Operation {
                 original: item,
                 metadata: false,
+                permissions: false,
                 registrations: false,
                 quantity_instruction: true,
                 gas: price,
@@ -455,6 +523,7 @@ pub fn operation(
                 Some(n) => Some(Operation {
                     original: item,
                     metadata: false,
+                    permissions: false,
                     registrations: false,
                     quantity_instruction: false,
                     gas: n,

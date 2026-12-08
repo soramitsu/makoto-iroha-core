@@ -1,28 +1,28 @@
--- @goal account_details::set#s21.postcondition.1 sha256:6e125f4a032d30a4ec6e16a1ac7808b832345614928e78da9b8ace3d9cedbf08
+-- @goal account_details::set#s21.postcondition.1 sha256:5797ad7d63abac19edaba332a29e83428637d2ec852e5e9d5957d8e8c2a762bd
 intros
 first | rfl | contradiction | simp_all
 
--- @goal account_details::set#s26.postcondition.1 sha256:67bf9945458ef59d77f4e52805f9fb3d5c4808cbf5829cd4388f3009968261c5
+-- @goal account_details::set#s26.postcondition.1 sha256:274e2e76394f856c912032617fe9c6c40c225c33533342711fa072564fceed9c
 intros
 first | rfl | contradiction | simp_all
 
--- @goal account_details::set#s74.postcondition.1 sha256:775f5e4647e7a1e314a7df2f0b243d7c39387419d6e86541546cf7f6b3d1890e
+-- @goal account_details::set#s74.postcondition.1 sha256:cebd0875d1a5c4d8bf4e94a02e6cc5bb3c25d6195418104820aa049c5be0f9e9
 intros
 first | rfl | contradiction | simp_all
 
--- @goal account_details::set#s80.postcondition.1 sha256:7e5992ceffc27aaae05a664afe37cfbb0f011bcc5193fe1b0a17781447691b2b
+-- @goal account_details::set#s80.postcondition.1 sha256:79e5ad88e812cfa692bd4079138a420bc5f9c5d48235b6d2286d0304523ad06d
 intros
 first | rfl | contradiction | simp_all
 
--- @goal account_details::set#s131.postcondition.1 sha256:6686529369ea6a474c77c64f8a846b3510185075281ecfcdb02072b86db09025
+-- @goal account_details::set#s131.postcondition.1 sha256:0a7d0d0f387683f99f06173f7b80c3c8163658b9d23a9428fd1fde2435b0bc47
 intros
 first | rfl | contradiction | simp_all
 
--- @goal account_details::set#s145.postcondition.1 sha256:ebfecc837a021b3e77c18866c965128351397bb1d42039decd1a1e1320db6176
+-- @goal account_details::set#s145.postcondition.1 sha256:38a2cfe7a6fe38428a2e9b6f64a5009aa830a3a41e4e2d00e9a9bc2715a6f9a3
 intros
 first | rfl | contradiction | simp_all
 
--- @goal account_details::set#s159.postcondition.1 sha256:5af856be9574329884f9bfb0b15dbc01e379b8b3277eba236acfd637a28bfbe7
+-- @goal account_details::set#s159.postcondition.1 sha256:c31b75510d5154238256326af07b7c2bb1834a363de9df3c6da354a058346350
 intros
 rename_i returned _ refused
 have impossible := returned.symm.trans refused
