@@ -340,7 +340,7 @@ pub fn operation(
                 metadata: false,
                 registrations: true,
                 gas: batch.count as u64 * price,
-                applied_transfer: false,
+                transfers: 0,
             });
         }
         None => {}
@@ -390,7 +390,7 @@ pub fn operation(
                 registrations: false,
                 metadata: true,
                 gas: cost,
-                applied_transfer: false,
+                transfers: 0,
             });
         }
         None => {}
@@ -398,9 +398,7 @@ pub fn operation(
     let leg = asset_amount_isi::decode(&proposal, item);
     match leg {
         Some(v) => {
-            if v.kind == Kind::Transfer && cursor.remaining != 0 {
-                return None;
-            }
+            let mut transfers = if v.kind == Kind::Transfer { 1u32 } else { 0u32 };
             let mut price = asset_amount_isi::gas(v);
             let mut has_mint = v.kind == Kind::Mint;
             let mut has_burn = v.kind == Kind::Burn;
@@ -415,7 +413,10 @@ pub fn operation(
                     }
                 };
                 if item.kind == Kind::Transfer {
-                    return None;
+                    if transfers == u32::MAX {
+                        return None;
+                    }
+                    transfers += 1;
                 }
                 let gas = asset_amount_isi::gas(item);
                 if gas > u64::MAX - price {
@@ -429,7 +430,7 @@ pub fn operation(
                 Some(code) => {
                     if code != 1
                         && code != 130
-                        && (v.kind != Kind::Transfer || code != 0)
+                        && (transfers == 0 || code != 0)
                         && (!has_mint || code != 137)
                         && (!has_burn || code != 138) {
                         return None;
@@ -443,7 +444,7 @@ pub fn operation(
                 registrations: false,
                 quantity_instruction: true,
                 gas: price,
-                applied_transfer: v.kind == Kind::Transfer && decision == Some(1u8),
+                transfers: if decision == Some(1u8) { transfers } else { 0 },
             })
         }
         None => {
@@ -457,7 +458,7 @@ pub fn operation(
                     registrations: false,
                     quantity_instruction: false,
                     gas: n,
-                    applied_transfer: false,
+                    transfers: 0,
                 }),
                 None => None,
             }
@@ -476,7 +477,7 @@ fn encode(
     rejected: u32,
     out: &mut [u8],
     input_hash: &mut [u8; 32],
-    applied_transfer: &mut bool,
+    transfers: &mut u32,
 ) -> Option<usize> {
     if height < 2 {
         return None;
@@ -573,7 +574,7 @@ fn encode(
     let size = publish(&wire, frame::payload_start(Layout::Compact, 8), end, &mut out);
     if size != None {
         input_hash = source;
-        applied_transfer = op.applied_transfer;
+        transfers = op.transfers;
     }
     size
 }
@@ -587,7 +588,7 @@ pub fn write_receipt(
     out: &mut [u8],
 ) -> Option<usize> {
     let mut digest = [0u8; 32];
-    let mut applied = false;
+    let mut applied = 0u32;
     let size = encode(
         &proposal,
         entry,
@@ -616,8 +617,8 @@ pub fn write_output(
     out: &mut [u8],
     input_hash: &mut [u8; 32],
 ) -> Option<usize> {
-    let mut applied = false;
-    let size = write_output_with_transfer(
+    let mut applied = 0u32;
+    let size = write_output_with_transfers(
         &proposal,
         entry,
         network,
@@ -633,7 +634,7 @@ pub fn write_output(
     size
 }
 
-pub fn write_output_with_transfer(
+pub fn write_output_with_transfers(
     proposal: &[u8],
     entry: Span,
     network: [u8; 32],
@@ -644,7 +645,7 @@ pub fn write_output_with_transfer(
     rejected: u32,
     out: &mut [u8],
     input_hash: &mut [u8; 32],
-    applied_transfer: &mut bool,
+    transfers: &mut u32,
 ) -> Option<usize> {
     let size = encode(
         &proposal,
@@ -657,7 +658,7 @@ pub fn write_output_with_transfer(
         rejected,
         &mut out,
         &mut input_hash,
-        &mut applied_transfer,
+        &mut transfers,
     );
     size
 }

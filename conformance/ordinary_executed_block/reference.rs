@@ -53,6 +53,9 @@ fn main() {
         let mut changed = map.clone();
         changed.get_mut(k).unwrap().push(v[0].clone());
         emit(&norito::codec::encode_adaptive(&changed));
+        let mut omitted = map.clone();
+        omitted.get_mut(k).unwrap().pop().unwrap();
+        emit(&norito::codec::encode_adaptive(&omitted));
         let mut wrong = map.clone();
         wrong.get_mut(k).unwrap()[0].batch_hash = Hash::new(b"other");
         emit(&norito::codec::encode_adaptive(&wrong));

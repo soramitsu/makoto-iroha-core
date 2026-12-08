@@ -10,7 +10,7 @@ pub struct Operation {
     pub registrations: bool,
     pub metadata: bool,
     pub gas: u64,
-    pub applied_transfer: bool,
+    pub transfers: u32,
 }
 pub fn operation(
     proposal: &[u8],
@@ -19,7 +19,7 @@ pub fn operation(
 ) -> Option<Operation>;
 
 /// Write the bare V2 Global direct-burn fee receipt from an authority-signed
-/// one-instruction transfer, mint, burn or ordinary Log and the authenticated parent fee schedule.
+/// quantity-instruction batch or ordinary Log and the authenticated parent fee schedule.
 /// Both accepted and rolled-back business instructions pay their metered fee.
 /// The caller supplies the execution height and the original External entry.
 /// A zero charge, fee cap violation, wrong currency or invalid input is refused.
@@ -57,9 +57,9 @@ pub fn write_output(
     input_hash: &mut [u8; 32],
 ) -> Option<usize>;
 
-/// Also return whether the committed network output must have an original transfer transcript.
+/// Also return the number of original transfer transcripts committed by the network output.
 /// On refusal all three output parameters retain their original values.
-pub fn write_output_with_transfer(
+pub fn write_output_with_transfers(
     proposal: &[u8],
     entry: Span,
     network: [u8; 32],
@@ -70,7 +70,7 @@ pub fn write_output_with_transfer(
     rejected: u32,
     out: &mut [u8],
     input_hash: &mut [u8; 32],
-    applied_transfer: &mut bool,
+    transfers: &mut u32,
 ) -> Option<usize>;
 
 /// Calculate both count-bound ordered Merkle roots from a complete resultless

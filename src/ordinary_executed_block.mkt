@@ -115,13 +115,7 @@ fn smt_witness(map: &[u8], witness: Span) -> bool {
     done(&sequence)
 }
 
-fn transfer_group(map: &[u8], items: Span, key: [u8; 32]) -> bool {
-    let mut v = reader(&map, items);
-    let n = count(&map, &mut v);
-    let item = field(&map, &mut v);
-    if n != 1 || !done(&v) {
-        return false;
-    }
+fn transfer_occurrence(map: &[u8], item: Span, key: [u8; 32]) -> bool {
     let mut t = reader(&map, item);
     let batch = field(&map, &mut t);
     let deltas = field(&map, &mut t);
@@ -172,16 +166,40 @@ fn transfer_group(map: &[u8], items: Span, key: [u8; 32]) -> bool {
     done(&d) && smt_witness(&map, sender) && smt_witness(&map, recipient)
 }
 
-// Store ordered keys and one used bit in the scratch tail immediately after
-// the immutable output vector. The output-cache writer reuses this storage.
-fn consume_key(scratch: &mut [u8], index: usize, keys: usize, key: [u8; 32]) -> bool {
+fn transfer_count(map: &[u8], items: Span, key: [u8; 32]) -> Option<u32> {
+    let mut group = reader(&map, items);
+    let n = count(&map, &mut group);
+    if !group.ok || n == 0 || n > u32::MAX as usize || n > group.end - group.at {
+        return None;
+    }
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        let item = field(&map, &mut group);
+        if !group.ok || !transfer_occurrence(&map, item, key) {
+            return None;
+        }
+        i += 1;
+    }
+    if done(&group) { Some(n as u32) } else { None }
+}
+// The scratch index holds each ordered hash, its transfer count and a consumed bit.
+// The output-cache writer reuses this space after checking every input.
+fn consume_key(
+    scratch: &mut [u8],
+    index: usize,
+    keys: usize,
+    key: [u8; 32],
+    expected: u32,
+) -> bool {
     let mut low: usize = 0;
     let mut high = keys;
     while low < high
         decreases high - low
     {
         let middle = low + (high - low) / 2;
-        let at = index + 33 * middle;
+        let at = index + 37 * middle;
         let current = match digest(&scratch, Span { start: at + 1, end: at + 33 }) {
             Some(v) => v,
             None => {
@@ -189,7 +207,9 @@ fn consume_key(scratch: &mut [u8], index: usize, keys: usize, key: [u8; 32]) -> 
             }
         };
         if current == key {
-            if scratch[at] != 0 {
+            if scratch[at] != 0
+                || compact_record::word(&scratch, Span { start: at + 33, end: at + 37 }, 4)
+                    != Some(expected as u64) {
                 return false;
             }
             scratch[at] = 1;
@@ -219,9 +239,9 @@ fn valid_map(
     if !r.ok
         || n != applied
         || flags > scratch.len()
-        || total > scratch.len() - flags
+        || total > (scratch.len() - flags) / 4
         || index > flags
-        || n > (flags - index) / 33 {
+        || n > (flags - index) / 37 {
         return false;
     }
     let mut previous = [0u8; 32];
@@ -237,10 +257,20 @@ fn valid_map(
                 return false;
             }
         };
-        if !r.ok || (i > 0 && !increasing(&previous, &key)) || !transfer_group(&map, values, key) {
+        if !r.ok || (i > 0 && !increasing(&previous, &key)) {
             return false;
         }
-        let at = index + 33 * i;
+        let occurrences = match transfer_count(&map, values, key) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let at = index + 37 * i;
+        let recorded = payload::write_word(&mut scratch, at + 33, 4, occurrences as u64);
+        if recorded != Some(at + 37) {
+            return false;
+        }
         scratch[at] = 0;
         copy(&mut scratch, at + 1, &key, 0, 32);
         previous = key;
@@ -260,14 +290,25 @@ fn valid_map(
         decreases total - i
     {
         let row = field(&scratch, &mut output);
-        if scratch[flags + i] != 0 {
+        let start = flags + 4 * i;
+        let expected = match compact_record::word(
+            &scratch,
+            Span { start: start, end: start + 4 },
+            4,
+        ) {
+            Some(v) => v as u32,
+            None => {
+                return false;
+            }
+        };
+        if expected != 0 {
             let key = match fee_source(&scratch, row) {
                 Some(v) => v,
                 None => {
                     return false;
                 }
             };
-            let consumed = consume_key(&mut scratch, index, n, key);
+            let consumed = consume_key(&mut scratch, index, n, key, expected);
             if !consumed {
                 return false;
             }
@@ -360,10 +401,10 @@ fn result_fields(
     let mut w = encoder::start(Layout::Compact, 8);
     let group = encoder::begin_field(&mut w, &mut scratch);
     encoder::write_count(&mut w, &mut scratch, n as u64);
-    if n > scratch.len() {
+    if n > scratch.len() / 4 {
         return None;
     }
-    let flags = scratch.len() - n;
+    let flags = scratch.len() - n * 4;
     let mut applied: usize = 0;
     let mut i: usize = 0;
     let mut bare = [0u8; 1024];
@@ -372,8 +413,8 @@ fn result_fields(
     {
         let entry = field(&proposal, &mut r);
         let mut source = [0u8; 32];
-        let mut transferred = false;
-        let wrote = ordinary_results::write_output_with_transfer(
+        let mut transferred = 0u32;
+        let wrote = ordinary_results::write_output_with_transfers(
             &proposal,
             entry,
             network,
@@ -397,8 +438,11 @@ fn result_fields(
             return None;
         }
         range_field(&mut w, &mut scratch, &bare, Span { start: 0, end: size });
-        scratch[flags + i] = if transferred { 1 } else { 0 };
-        if transferred {
+        let stored = payload::write_word(&mut scratch, flags + 4 * i, 4, transferred as u64);
+        if stored != Some(flags + 4 * i + 4) {
+            return None;
+        }
+        if transferred != 0 {
             applied += 1;
         }
         i += 1;
@@ -616,15 +660,19 @@ fn transcript_keys_are_consumed_once_in_execution_order() {
     let second = [3u8; 32];
     let third = [5u8; 32];
     let absent = [7u8; 32];
-    let mut index = [0u8; 101];
+    let mut index = [0u8; 113];
+    index[35] = 2;
+    index[72] = 1;
+    index[109] = 3;
     copy(&mut index, 3, &first, 0, 32);
-    copy(&mut index, 36, &second, 0, 32);
-    copy(&mut index, 69, &third, 0, 32);
-    let right = consume_key(&mut index, 2, 3, third);
-    let left = consume_key(&mut index, 2, 3, first);
-    let repeated = consume_key(&mut index, 2, 3, first);
-    let middle = consume_key(&mut index, 2, 3, second);
-    let missing = consume_key(&mut index, 2, 3, absent);
-    assert right && left && !repeated && middle && !missing;
-    assert index[2] == 1 && index[35] == 1 && index[68] == 1;
+    copy(&mut index, 40, &second, 0, 32);
+    copy(&mut index, 77, &third, 0, 32);
+    let wrong_count = consume_key(&mut index, 2, 3, third, 2);
+    let right = consume_key(&mut index, 2, 3, third, 3);
+    let left = consume_key(&mut index, 2, 3, first, 2);
+    let repeated = consume_key(&mut index, 2, 3, first, 2);
+    let middle = consume_key(&mut index, 2, 3, second, 1);
+    let missing = consume_key(&mut index, 2, 3, absent, 1);
+    assert !wrong_count && right && left && !repeated && middle && !missing;
+    assert index[2] == 1 && index[39] == 1 && index[76] == 1;
 }

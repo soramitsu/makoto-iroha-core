@@ -3,8 +3,8 @@ use payload::Span;
 /// Assemble the versioned, result-bearing V1 SignedBlockWire before certificate publication.
 /// The proposal is a checked unsigned resultless Global block. The caller supplies locally
 /// executed verdicts, the governed fee schedule, and the canonical FASTPQ map calculated
-/// from the same execution overlay. Its hash keys and single-transfer grouping must match
-/// the successful input identities. Transcript balances, SMT witnesses and Poseidon digests
+/// from the same execution overlay. Each successful input with transfers has one group keyed by its
+/// typed input identity, with one single-delta transcript per executed transfer in order. Transcript balances, SMT witnesses and Poseidon digests
 /// are produced by the caller from the authenticated state transition.
 /// Empty predecessor Space Directory manifests and permanent AXT counters authenticate the
 /// empty policy snapshot for this ordinary family. Transfers and fee-paying rolled-back

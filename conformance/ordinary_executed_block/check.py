@@ -36,7 +36,7 @@ def cases(directory, reference):
     oracle = BytesIO(subprocess.check_output([reference, directory, str(height)]))
 
     grouped = take(oracle)
-    invalid_groups = [take(oracle) for _ in range(1 if grouped == bytes(8) else 8)]
+    invalid_groups = [take(oracle) for _ in range(1 if grouped == bytes(8) else 9)]
     schema, world = take(oracle), take(oracle)
     assert world.hex() == facts["opening_root"]
     manifests, manifest_root, counters, counter_root = [take(oracle) for _ in range(4)]
@@ -60,7 +60,7 @@ def cases(directory, reference):
     yield item(3, net=bytes(32))
     yield item(3, position=height + 1)
     yield item(3, original=encoded)
-    yield item(3, decisions=verdicts[:-1] + b"\0")
+    yield item(3, decisions=verdicts[:-1] + b"\xff")
     yield item(3, state=prior[:-1])
     yield item(3, root=bytes(32))
     yield item(3, model=bytes(32))
@@ -70,27 +70,59 @@ def cases(directory, reference):
     yield item(3, capacity=len(encoded) - 1)
 
 
+def driver(records):
+    # Native Makoto scratch extents are literals. Compile the exact extents used
+    # by these stock captures so every short-buffer case exercises its own bounds.
+    capacities = set()
+    maxima = [0] * 5
+    for record in records:
+        capacities.add((int.from_bytes(record[1:5], "little"), int.from_bytes(record[5:9], "little")))
+        payload = BytesIO(record[113:])
+        take(payload)  # decisions
+        for i in range(len(maxima)):
+            maxima[i] = max(maxima[i], len(take(payload)))
+        assert not payload.read()
+
+    cases = []
+    for scratch, capacity in sorted(capacities):
+        cases.append(f"""    if scratch_size == {scratch} && out_size == {capacity} {{
+        let ok = sample(mode, &mut block, &mut world, &mut params, &mut map, &mut expected,
+                        &mut scratch_bytes({scratch}), &mut scratch_bytes({capacity}));
+        return ok;
+    }}""")
+    source = (HERE / "driver.mkt").read_text().replace("    // CAPACITY_CASES", "\n".join(cases))
+    for name, maximum in zip(("BLOCK_SIZE", "WORLD_SIZE", "PARAMETERS_SIZE", "MAP_SIZE", "EXPECTED_SIZE"), maxima):
+        source = source.replace(name, str(maximum))
+    return source
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("directory", type=Path)
+    parser.add_argument("directory", type=Path, nargs="?")
+    parser.add_argument("--case", action="append", type=Path, default=[])
     parser.add_argument("--deps", type=Path, required=True)
     parser.add_argument("--kamotsu", type=Path, required=True)
     args = parser.parse_args()
+    directories = list(args.case)
+    if args.directory:
+        directories = [args.directory, args.directory / "height-3", args.directory / "height-4", *directories]
+    if not directories:
+        parser.error("supply an ordinary chain directory or at least one --case")
     with tempfile.TemporaryDirectory(prefix="ordinary-executed-block-") as tmp:
         package = Path(tmp).resolve()
         reference = package / "reference"
         helpers["rust_reference"](args.deps.resolve(), reference, HERE / "reference.rs")
         (package / "src").mkdir()
-        (package / "src/main.mkt").write_bytes((HERE / "driver.mkt").read_bytes())
+        records = [record for directory in directories for record in cases(directory, reference)]
+        (package / "src/main.mkt").write_text(driver(records))
         core = json.dumps(os.path.relpath(HERE.parents[1], package))
         (package / "Kamotsu.toml").write_text(
             '[package]\nname="executed_block_check"\nversion="0.1.0"\nedition="2027"\n'
             '[toolchain]\nmakoto="0.1.0"\n[capabilities]\nio=true\n[dependencies]\n'
             f'iroha_core={{path={core}}}\n')
         subprocess.run([args.kamotsu.resolve(), "--package", package, "build"], check=True)
-        records = [record for directory in (args.directory, args.directory / "height-3", args.directory / "height-4")
-                   for record in cases(directory, reference)]
         subprocess.run([package / "target/debug/executed_block_check"], input=b"".join(records) + b"\0", check=True)
+        print(f"{len(records)} executed-block comparisons passed on {len(directories)} stock blocks.")
 
 
 if __name__ == "__main__":

@@ -148,115 +148,15 @@ fn buffers(
 {
     let scratch_size = word(4);
     let out_size = word(4);
-    if scratch_size == 32 {
-        let checked = sample(
-            mode,
-            &mut block,
-            &mut world,
-            &mut params,
-            &mut map,
-            &mut expected,
-            &mut scratch_bytes(32),
-            &mut scratch_bytes(16384),
-        );
-        return checked;
-    }
-    if out_size == 2249 {
-        let checked = sample(
-            mode,
-            &mut block,
-            &mut world,
-            &mut params,
-            &mut map,
-            &mut expected,
-            &mut scratch_bytes(16384),
-            &mut scratch_bytes(2249),
-        );
-        return checked;
-    }
-    if out_size == 2250 {
-        let checked = sample(
-            mode,
-            &mut block,
-            &mut world,
-            &mut params,
-            &mut map,
-            &mut expected,
-            &mut scratch_bytes(16384),
-            &mut scratch_bytes(2250),
-        );
-        return checked;
-    }
-    if out_size == 3032 {
-        let checked = sample(
-            mode,
-            &mut block,
-            &mut world,
-            &mut params,
-            &mut map,
-            &mut expected,
-            &mut scratch_bytes(16384),
-            &mut scratch_bytes(3032),
-        );
-        return checked;
-    }
-    if out_size == 3033 {
-        let checked = sample(
-            mode,
-            &mut block,
-            &mut world,
-            &mut params,
-            &mut map,
-            &mut expected,
-            &mut scratch_bytes(16384),
-            &mut scratch_bytes(3033),
-        );
-        return checked;
-    }
-    if out_size == 3747 {
-        let checked = sample(
-            mode,
-            &mut block,
-            &mut world,
-            &mut params,
-            &mut map,
-            &mut expected,
-            &mut scratch_bytes(16384),
-            &mut scratch_bytes(3747),
-        );
-        return checked;
-    }
-    if out_size == 3748 {
-        let checked = sample(
-            mode,
-            &mut block,
-            &mut world,
-            &mut params,
-            &mut map,
-            &mut expected,
-            &mut scratch_bytes(16384),
-            &mut scratch_bytes(3748),
-        );
-        return checked;
-    }
-    let checked = sample(
-        mode,
-        &mut block,
-        &mut world,
-        &mut params,
-        &mut map,
-        &mut expected,
-        &mut scratch_bytes(16384),
-        &mut scratch_bytes(16384),
-    );
-    checked
+    // CAPACITY_CASES
+    false
 }
 fn main() -> u8
     uses io
 {
     let mut i: usize = 0;
-    while i < 255
-        decreases 255 - i
+    while i < 4294967295
+        decreases 4294967295 - i
     {
         let mode = byte();
         if mode == 0 {
@@ -266,11 +166,11 @@ fn main() -> u8
         }
         let ok = buffers(
             mode,
-            &mut scratch_bytes(8192),
-            &mut scratch_bytes(131072),
-            &mut scratch_bytes(8192),
-            &mut scratch_bytes(8192),
-            &mut scratch_bytes(16384),
+            &mut scratch_bytes(BLOCK_SIZE),
+            &mut scratch_bytes(WORLD_SIZE),
+            &mut scratch_bytes(PARAMETERS_SIZE),
+            &mut scratch_bytes(MAP_SIZE),
+            &mut scratch_bytes(EXPECTED_SIZE),
         );
         if !ok {
             print_uint(i as u64);
