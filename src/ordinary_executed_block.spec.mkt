@@ -9,7 +9,8 @@ use payload::Span;
 /// Empty predecessor Space Directory manifests and permanent AXT counters authenticate the
 /// empty policy snapshot for this ordinary family. Transfers and fee-paying rolled-back
 /// burns and homogeneous account registration batches have one committed fee fragment each,
-/// no AXT envelopes, and no authorization transitions. The failed instruction index binds
+/// no AXT envelopes, and no authorization transitions. A refused unpaid input contributes
+/// zero committed fragments. An accepted unpaid input contributes its one business fragment. The failed instruction index binds
 /// the native typed account refusal to its original transaction instruction.
 /// Scratch holds the intermediate BlockResult. On refusal out keeps its original bytes.
 pub fn write(

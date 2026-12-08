@@ -134,3 +134,14 @@ pub fn verify_assets(
     fee_asset: [u8; 16],
     fee_inc: [u8; 32],
 ) -> bool;
+
+/// Authenticate only the two asset incarnations. The ledger authenticates role and membership tables independently before resolving any permissions.
+pub fn verify_incarnations(
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+    asset: [u8; 16],
+    inc: [u8; 32],
+    fee_asset: [u8; 16],
+    fee_inc: [u8; 32],
+) -> bool;

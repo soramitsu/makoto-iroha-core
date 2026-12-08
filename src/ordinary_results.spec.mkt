@@ -57,7 +57,8 @@ pub fn write_receipt(
 /// with an overdrawn existing transfer source (0, Math::NotEnoughQuantity),
 /// or a transfer or burn rolled back for insufficient fee custody (130). The local executor supplies
 /// the verdict. The ordered source index, complete typed result and direct fee
-/// are committed, including empty trigger, batch receipt and emission lists.
+/// are committed, including empty trigger, batch receipt and emission lists. A zero
+/// computed charge encodes the fee receipt as None, for either business outcome.
 /// Also return the typed external entrypoint digest, which binds the signed
 /// payload and excludes signatures. Mint and burn permission refusals (137 and 138) carry
 /// the initial executor's exact NotPermitted reason. For local outcomes 131 through 141 the one-based

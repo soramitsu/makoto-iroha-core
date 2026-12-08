@@ -552,9 +552,6 @@ pub fn root_with_removed(
                 return None;
             }
         };
-        if batch.fee_asset != policy.asset {
-            return None;
-        }
         let op = match ordinary_results::operation(&proposal, batch, Some(verdicts[i])) {
             Some(v) => v,
             None => {
@@ -727,28 +724,31 @@ pub fn root_with_removed(
                 return None;
             }
         };
-        if charge == quantity::zero() || !quantity::at_most(charge, batch.fee_limit) {
+        if (charge != quantity::zero() && batch.fee_asset != policy.asset)
+            || !quantity::at_most(charge, batch.fee_limit) {
             return None;
         }
-        supply = match quantity::checked_sub(supply, charge) {
-            Some(q) => q,
-            None => {
+        if charge != quantity::zero() {
+            supply = match quantity::checked_sub(supply, charge) {
+                Some(q) => q,
+                None => {
+                    return None;
+                }
+            };
+            let charged = supply_change(
+                &mut tree,
+                policy.asset,
+                batch.authority,
+                charge,
+                supply,
+                false,
+                false,
+            );
+            if !charged {
                 return None;
             }
-        };
-        let charged = supply_change(
-            &mut tree,
-            policy.asset,
-            batch.authority,
-            charge,
-            supply,
-            false,
-            false,
-        );
-        if !charged {
-            return None;
+            emitted += 2;
         }
-        emitted += 2;
         i += 1;
     }
     if !compact_record::done(&r) || at != removed.used {

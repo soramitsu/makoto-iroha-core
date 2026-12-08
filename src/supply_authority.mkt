@@ -35,7 +35,7 @@ pub fn direct(
     world_snapshot::claim(&mut claims, index, &field, key, value)
 }
 
-fn assignment_key(original: &[u8], id: Span, signer: [u8; 32]) -> Option<[u8; 32]> {
+pub fn assignment_key(original: &[u8], id: Span, signer: [u8; 32]) -> Option<[u8; 32]> {
     // The outer field contains the complete RoleId, including its original compact Name.
     // Accommodate names up to 1024 encoded bytes within this bounded projection.
     if id.start >= id.end || id.end > original.len() || id.end - id.start > 1024 {

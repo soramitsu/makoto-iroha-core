@@ -87,3 +87,15 @@ pub struct Direct {
 /// Read an original Grant<Permission, Account> or Revoke<Permission, Account>.
 /// Authorization uses the token and the governed address prefix at execution time.
 pub fn direct_instruction(data: &[u8], wrapped: Span) -> Option<Direct>;
+
+/// Encode a newly registered Role with every permission stamped at the registration height. The incoming epoch map must be empty.
+pub fn stamped(
+    data: &[u8],
+    role: Span,
+    height: u64,
+    out: &mut [u8],
+    epoch: &mut [u8],
+) -> Option<usize>;
+
+/// Check the complete Role, ordered permission set and matching sparse grant epochs.
+pub fn role_shape(data: &[u8], row: Span) -> bool;
