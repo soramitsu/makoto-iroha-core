@@ -8,6 +8,8 @@ use da_manifest::DaLayout;
 #[derive(Copy)]
 pub struct Initial {
     pub context: Context,
+    /// The NPoS schedule requires a native threshold pulse exactly one height before its boundary.
+    pub pulse_required: bool,
     pub admitted: AdmittedRoster,
     pub keys: [u8; 1554],
     pub key_bytes: usize,

@@ -19,3 +19,47 @@ pub fn writes(
     after: &mut [u8],
     at: usize,
 ) -> Option<beacon_pulse::Link>;
+
+/// A checked native control and its two authenticated World writes. Only admission
+/// against the projected parent World can create a present value.
+#[derive(Copy)]
+pub struct Control {
+    context: sumeragi::Context,
+    network: [u8; 32],
+    root: [u8; 32],
+    bare: [u8; 1024],
+    used: usize,
+    before: [u8; 192],
+    after: [u8; 192],
+}
+pub fn absent() -> Control;
+pub fn present(control: &Control) -> bool;
+pub fn admit(
+    world: &[u8],
+    world_len: usize,
+    root: [u8; 32],
+    network: [u8; 32],
+    context: sumeragi::Context,
+    schedule: &[u8],
+    schedule_size: usize,
+    parent: &beacon_pulse::Parent,
+    active: [u8; 32],
+    retained: &[u8],
+    retained_len: usize,
+    previous: &[u8],
+    previous_len: usize,
+    message: &[u8],
+    span: payload::Span,
+) -> Option<Control>;
+pub fn claims(
+    control: &Control,
+    context: sumeragi::Context,
+    network: [u8; 32],
+    root: [u8; 32],
+    before: &mut [u8],
+    after: &mut [u8],
+    at: usize,
+) -> bool;
+pub fn encodable(control: &Control, height: u64, network: [u8; 32], root: [u8; 32]) -> bool;
+pub fn context(control: &Control) -> sumeragi::Context;
+pub fn write_beacon(control: &Control, w: &mut encoder::Writer, out: &mut [u8]);
