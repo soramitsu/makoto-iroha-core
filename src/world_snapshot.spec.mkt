@@ -40,3 +40,24 @@ pub fn replaced_hash(
     b: &[u8],
     m: usize,
 ) -> Option<[u8; 32]>;
+
+/// Recompute the complete successor World root from an authenticated predecessor and
+/// paired exact row claims. The caller selects known field names and semantic hashes
+/// under the independently pinned schema. Before and after slots use the existing
+/// 96-byte claim representation and identify the same position in each pair.
+/// A table insertion proves prior absence, a replacement or removal proves the
+/// exact old value, and a singleton cell can replace only its exact old value.
+/// Each position occurs once. Pairs may arrive in any order. A wildcard,
+/// cardinality, absent-to-absent pair, or duplicate position is invalid.
+/// Both the complete predecessor and resulting row count must fit the snapshot
+/// bounds. An empty batch authenticates and reproduces the parent root.
+/// Refusal returns None and all inputs are read-only.
+pub fn updated_root(
+    wire: &[u8],
+    used: usize,
+    schema: [u8; 32],
+    parent_root: [u8; 32],
+    before: &[u8],
+    after: &[u8],
+    count: usize,
+) -> Option<[u8; 32]>;

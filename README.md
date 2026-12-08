@@ -40,6 +40,8 @@ The pure `grant_history` module constructs candidate originals for direct accoun
 
 `world_snapshot::verify` authenticates a complete compact `WorldStateSnapshotV1` against a caller-pinned baseline schema and a certified post-execution World root. It checks the ordered field identities, native path hashes, every BLAKE3 derive-key element and the summed 1,024 LtHash lanes. Callers specify up to 512 exact value, membership, absence or table cardinality claims. A World snapshot contains all ledger row hashes and requires the same access controls as a complete ledger read.
 
+`world_snapshot::updated_root` authenticates that same complete predecessor and takes up to 512 paired exact row claims. The result includes every unchanged row, updates table membership and binds a singleton replacement to its cell path. A failed predecessor or row check returns no successor root. The [Rust comparison](conformance/world_updates/README.md) rebuilds each complete expected snapshot using the stock data model.
+
 `asset_rows` builds those claims for Ed25519 accounts, global asset quantities and the selected native asset definition. See the [World verifier](src/world_snapshot.spec.mkt) and [asset claims](src/asset_rows.spec.mkt) for the public interfaces.
 
 The [issuer policy module](src/issuer_policy.spec.mkt) reads the original definition's

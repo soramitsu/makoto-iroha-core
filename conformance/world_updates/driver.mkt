@@ -1,0 +1,66 @@
+fn byte() -> u8
+    uses io
+{
+    match read_byte() {
+        Some(v) => v,
+        None => { assert false; return 0; }
+    }
+}
+fn word() -> usize
+    uses io
+{
+    let mut number: usize = 0;
+    let mut i: usize = 0;
+    while i < 4 decreases 4 - i {
+        let n = byte();
+        number |= (n as usize) << (i * 8) as u32;
+        i += 1;
+    }
+    number
+}
+fn read(data: &mut [u8], n: usize)
+    uses io
+{
+    assert n <= data.len();
+    let mut i: usize = 0;
+    while i < n decreases n - i {
+        let b = byte();
+        data[i] = b;
+        i += 1;
+    }
+}
+fn run(tag: u8, world: &mut [u8], before: &mut [u8], after: &mut [u8]) -> bool
+    uses io
+{
+    let mut schema = [0u8; 32];
+    let mut root = [0u8; 32];
+    read(&mut schema, 32);
+    read(&mut root, 32);
+    let used = word();
+    read(&mut world, used);
+    let count = word();
+    assert count <= 513;
+    read(&mut before, 96 * count);
+    read(&mut after, 96 * count);
+    let expected: Option<[u8; 32]> = if tag == 1 {
+        let mut value = [0u8; 32];
+        read(&mut value, 32);
+        Some(value)
+    } else { None };
+    let actual = world_snapshot::updated_root(&world, used, schema, root, &before, &after, count);
+    actual == expected
+}
+fn main() -> u8
+    uses io
+{
+    let mut i: usize = 0;
+    while i < 1024 decreases 1024 - i {
+        let tag = byte();
+        if tag == 0 { print_uint(i as u64); println(); return 0; }
+        assert tag == 1 || tag == 2;
+        let equal = run(tag, &mut scratch_bytes(65536), &mut scratch_bytes(49248), &mut scratch_bytes(49248));
+        if !equal { print_uint(i as u64); println(); return 1; }
+        i += 1;
+    }
+    2
+}

@@ -351,7 +351,29 @@ fn ordered(data: &[u8], before: &Row, row: &Row) -> bool {
     cmp(&before.key, s, &row.key, s) < 0
 }
 
-fn add(lanes: &mut [u16; 1024], template: &blake3::Stream, digest: [u8; 32], row: &Row) {
+fn element_template() -> blake3::Stream {
+    let domain = b"iroha 2026-09-30 world-state lthash16 element v1";
+    blake3::start_derive(&domain)
+}
+
+fn adjust_lane(sum: u16, value: u16, remove: bool) -> u16
+    ensures if remove {
+        (result as int + value as int) % 65536 == sum as int
+    } else {
+        result as int == (sum as int + value as int) % 65536
+    }
+{
+    if remove { sum -% value } else { sum +% value }
+}
+
+fn adjust(
+    lanes: &mut [u16; 1024],
+    template: &blake3::Stream,
+    digest: [u8; 32],
+    key: [u8; 32],
+    value: [u8; 32],
+    remove: bool,
+) {
     let mut h: blake3::Stream = template;
     let mut i: usize = 0;
     while i < 32
@@ -361,14 +383,14 @@ fn add(lanes: &mut [u16; 1024], template: &blake3::Stream, digest: [u8; 32], row
         assert ok;
         i += 1;
     }
-    let key_tag = if row.kind == 0 { 1u8 } else { 0u8 };
+    let key_tag = if key == [0u8; 32] { 0u8 } else { 1u8 };
     let added = blake3::push(&mut h, key_tag);
     assert added;
     i = 0;
     while i < 32
         decreases 32 - i
     {
-        let ok = blake3::push(&mut h, row.key[i]);
+        let ok = blake3::push(&mut h, key[i]);
         assert ok;
         i += 1;
     }
@@ -376,7 +398,7 @@ fn add(lanes: &mut [u16; 1024], template: &blake3::Stream, digest: [u8; 32], row
     while i < 32
         decreases 32 - i
     {
-        let ok = blake3::push(&mut h, row.value[i]);
+        let ok = blake3::push(&mut h, value[i]);
         assert ok;
         i += 1;
     }
@@ -387,7 +409,7 @@ fn add(lanes: &mut [u16; 1024], template: &blake3::Stream, digest: [u8; 32], row
         decreases 1024 - i
     {
         let lane = (bytes[2 * i] as u16) | ((bytes[2 * i + 1] as u16) << 8);
-        lanes[i] = lanes[i] +% lane;
+        lanes[i] = adjust_lane(lanes[i], lane, remove);
         i += 1;
     }
 }
@@ -415,6 +437,7 @@ fn observe(
     seen: &mut [u32; 512],
     digest: [u8; 32],
     row: &Row,
+    record_at: u32,
 ) -> bool {
     let mut i: usize = 0;
     while i < count
@@ -434,59 +457,59 @@ fn observe(
             if requested != any_value() && requested != row.value {
                 return false;
             }
-            seen[i] = 1;
+            // The nonzero original record offset also identifies a selected cell.
+            seen[i] = record_at;
         }
         i += 1;
     }
     true
 }
 
-pub fn verify(
+fn authenticate(
     wire: &[u8],
     used: usize,
     schema: [u8; 32],
     root: [u8; 32],
     claims: &[u8],
     count: usize,
-) -> bool {
+    lanes: &mut [u16; 1024],
+    seen: &mut [u32; 512],
+) -> Option<u64> {
     if used > 33554432
         || count > 512
         || count > claims.len() / 96
         || !valid(schema)
         || !valid(root) {
-        return false;
+        return None;
     }
     let name = b"iroha.sumeragi.world-state-snapshot.v1";
     let frame_id = sha256::schema_hash(&name);
     let view = match frame::open_frame(&wire, used, &frame_id, 8) {
         Some(v) => v,
         None => {
-            return false;
+            return None;
         }
     };
     if view.layout != Layout::Compact {
-        return false;
+        return None;
     }
     let mut snap = Reader { at: view.start, end: used, ok: true };
     let schema_span = field(&wire, &mut snap);
     let seq = field(&wire, &mut snap);
     if !done(&snap) || !equal(&wire, schema_span, &schema) {
-        return false;
+        return None;
     }
     let n = match payload::read_count(&wire, seq.start, seq.end, Layout::Compact) {
         Some(v) => v,
         None => {
-            return false;
+            return None;
         }
     };
     if n.value > 262144 || n.value > (seq.end - n.next) as u64 {
-        return false;
+        return None;
     }
-    let domain = b"iroha 2026-09-30 world-state lthash16 element v1";
-    let template = blake3::start_derive(&domain);
-    let mut lanes = [0u16; 1024];
+    let template = element_template();
     let mut entries = Reader { at: n.next, end: seq.end, ok: true };
-    let mut seen = [0u32; 512];
     let mut prior = Row {
         name: Span { start: 0, end: 0 },
         kind: 0,
@@ -497,23 +520,24 @@ pub fn verify(
     while i < n.value
         decreases n.value - i
     {
+        let record_at = entries.at as u32;
         let s = field(&wire, &mut entries);
         let row = match decode_row(&wire, s) {
             Some(v) => v,
             None => {
-                return false;
+                return None;
             }
         };
         if i > 0 && !ordered(&wire, &prior, &row) {
-            return false;
+            return None;
         }
         let digest = match path(&wire, row.name, row.kind) {
             Some(v) => v,
             None => {
-                return false;
+                return None;
             }
         };
-        add(&mut lanes, &template, digest, &row);
+        adjust(&mut lanes, &template, digest, row.key, row.value, false);
         // Compare names in a common domain, then require the claim and row kinds to match.
         let lookup_path = if row.kind == 0 {
             digest
@@ -521,19 +545,19 @@ pub fn verify(
             match path(&wire, row.name, 0) {
                 Some(v) => v,
                 None => {
-                    return false;
+                    return None;
                 }
             }
         };
-        let ok = observe(&claims, count, &mut seen, lookup_path, &row);
+        let ok = observe(&claims, count, &mut seen, lookup_path, &row, record_at);
         if !ok {
-            return false;
+            return None;
         }
         prior = row;
         i += 1;
     }
     if !done(&entries) || world_root(schema, n.value, &lanes) != root {
-        return false;
+        return None;
     }
     let mut j: usize = 0;
     while j < count
@@ -543,22 +567,160 @@ pub fn verify(
         let key = hash_at(&claims, at + 32);
         let expected = hash_at(&claims, at + 64);
         if !valid(hash_at(&claims, at)) {
-            return false;
+            return None;
         }
         if key == any_value() {
             if expected != cardinality(seen[j]) {
-                return false;
+                return None;
             }
         } else {
             if (key == [0u8; 32] && !valid(expected))
                 || (key != [0u8; 32] && !valid(key))
                 || ((seen[j] == 0) != (expected == [0u8; 32])) {
-                return false;
+                return None;
             }
         }
         j += 1;
     }
+    Some(n.value)
+}
+
+pub fn verify(
+    wire: &[u8],
+    used: usize,
+    schema: [u8; 32],
+    root: [u8; 32],
+    claims: &[u8],
+    count: usize,
+) -> bool {
+    let mut lanes = [0u16; 1024];
+    let mut seen = [0u32; 512];
+    let rows = authenticate(&wire, used, schema, root, &claims, count, &mut lanes, &mut seen);
+    rows != None
+}
+
+fn paired(before: &[u8], after: &[u8], count: usize) -> bool {
+    if count > 512 || count > before.len() / 96 || count > after.len() / 96 {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < count
+        decreases count - i
+    {
+        let at = 96 * i;
+        let identity = Span { start: at, end: at + 64 };
+        let key = hash_at(&before, at + 32);
+        let was = hash_at(&before, at + 64);
+        let next = hash_at(&after, at + 64);
+        let absent = [0u8; 32];
+        if cmp(&before, identity, &after, identity) != 0
+            || key == any_value()
+            || (was != absent && !valid(was))
+            || (next != absent && !valid(next))
+            || (was == absent && next == absent)
+            || (key == absent && (was == absent || next == absent)) {
+            return false;
+        }
+        let mut j: usize = 0;
+        while j < i
+            decreases i - j
+        {
+            let prior = Span { start: 96 * j, end: 96 * j + 64 };
+            if cmp(&before, identity, &before, prior) == 0 {
+                return false;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
     true
+}
+
+pub fn updated_root(
+    wire: &[u8],
+    used: usize,
+    schema: [u8; 32],
+    parent_root: [u8; 32],
+    before: &[u8],
+    after: &[u8],
+    count: usize,
+) -> Option<[u8; 32]> {
+    if !paired(&before, &after, count) {
+        return None;
+    }
+    let mut lanes = [0u16; 1024];
+    let mut seen = [0u32; 512];
+    let original = authenticate(
+        &wire,
+        used,
+        schema,
+        parent_root,
+        &before,
+        count,
+        &mut lanes,
+        &mut seen,
+    );
+    let rows = match original {
+        Some(n) => n,
+        None => {
+            return None;
+        }
+    };
+    let template = element_template();
+    let mut removed: u64 = 0;
+    let mut inserted: u64 = 0;
+    let mut i: usize = 0;
+    while i < count
+        decreases count - i
+    {
+        let at = 96 * i;
+        let key = hash_at(&before, at + 32);
+        let was = hash_at(&before, at + 64);
+        let next = hash_at(&after, at + 64);
+        if was != next {
+            let mut digest = hash_at(&before, at);
+            if key == [0u8; 32] {
+                // Claims use a common name hash to detect a kind mismatch. The cell's
+                // LtHash element binds its kind-specific path from the authenticated row.
+                let record = match payload::read_field(
+                    &wire,
+                    seen[i] as usize,
+                    used,
+                    Layout::Compact,
+                ) {
+                    Some(s) => s,
+                    None => {
+                        return None;
+                    }
+                };
+                let row = match decode_row(&wire, record) {
+                    Some(r) => r,
+                    None => {
+                        return None;
+                    }
+                };
+                digest = match path(&wire, row.name, row.kind) {
+                    Some(v) => v,
+                    None => {
+                        return None;
+                    }
+                };
+            }
+            if was != [0u8; 32] {
+                adjust(&mut lanes, &template, digest, key, was, true);
+                removed += 1;
+            }
+            if next != [0u8; 32] {
+                adjust(&mut lanes, &template, digest, key, next, false);
+                inserted += 1;
+            }
+        }
+        i += 1;
+    }
+    if removed > rows || rows - removed + inserted > 262144 {
+        return None;
+    }
+    Some(world_root(schema, rows - removed + inserted, &lanes))
 }
 
 #[test]
@@ -592,9 +754,9 @@ fn present_rows_reject_a_false_absence_or_an_incorrect_value() {
     let mut claims = [0u8; 96];
     let mut seen = [0u32; 512];
     let absent = claim(&mut claims, 0, &name, key, None);
-    let refused_absence = observe(&claims, 1, &mut seen, digest, &row);
+    let refused_absence = observe(&claims, 1, &mut seen, digest, &row, 1);
     let incorrect = claim(&mut claims, 0, &name, key, Some([35u8; 32]));
-    let refused_value = observe(&claims, 1, &mut seen, digest, &row);
+    let refused_value = observe(&claims, 1, &mut seen, digest, &row, 1);
     assert absent && incorrect && !refused_absence && !refused_value && seen[0] == 0;
 }
 
@@ -708,4 +870,42 @@ fn substituted_value_hashes_match_the_exact_canonical_byte_ranges() {
     let backwards = replaced_hash(&source, 5, second, &a, 1, first, &bb, 3);
     let truncated = replaced_hash(&source, 4, first, &a, 1, second, &bb, 3);
     assert actual == expected && actual != None && backwards == None && truncated == None;
+}
+
+#[test]
+fn updated_world_authenticates_the_empty_batch_and_its_predecessor() {
+    let wire = rust_fixture();
+    let schema = hash_at(&wire, 41);
+    let root = b"\xae\xf4\x31\x74\x8d\x9a\x80\x6f\x6d\x2e\x22\xd8\x8c\x5e\x9b\x86\x71\xe8\xf0\x2c\x4a\x3f\x29\x30\x2c\xe9\xf1\x8b\xf8\x08\x94\x77";
+    let empty = [0u8; 0];
+    let original = updated_root(&wire, wire.len(), schema, root, &empty, &empty, 0);
+    let foreign = updated_root(&wire, wire.len(), schema, schema, &empty, &empty, 0);
+    assert original == Some(root) && foreign == None;
+}
+
+#[test]
+fn row_pairs_require_distinct_exact_positions() {
+    let name = b"world.assets";
+    let key = [17u8; 32];
+    let mut before = [0u8; 192];
+    let mut after = [0u8; 192];
+    let a = claim(&mut before, 0, &name, key, None);
+    let b = claim(&mut after, 0, &name, key, Some([23u8; 32]));
+    let c = claim(&mut before, 1, &name, key, None);
+    let d = claim(&mut after, 1, &name, key, Some([25u8; 32]));
+    let one = paired(&before, &after, 1);
+    let duplicate = paired(&before, &after, 2);
+    let absent = paired(&before, &before, 1);
+    let cap = paired(&before, &after, 3);
+    let wildcard = present(&mut before, 0, &name, key);
+    let unspecified = paired(&before, &after, 1);
+    assert a && b && c && d && wildcard && one && !duplicate && !absent && !cap && !unspecified;
+}
+
+#[test]
+fn lthash_lane_removal_is_the_exact_inverse_of_inclusion() {
+    let wrapped = adjust_lane(65530, 10, false);
+    let restored = adjust_lane(wrapped, 10, true);
+    let negative = adjust_lane(2, 10, true);
+    assert wrapped == 4 && restored == 65530 && negative == 65528;
 }
