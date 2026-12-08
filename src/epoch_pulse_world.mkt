@@ -258,48 +258,12 @@ pub fn admit(
         || schedule_size > schedule.len() {
         return None;
     }
-    let mut r = compact_record::reader(&schedule, payload::Span { start: 0, end: schedule_size });
-    let list = compact_record::field(&schedule, &mut r);
-    if !compact_record::done(&r) {
-        return None;
-    }
-    let mut l = compact_record::reader(&schedule, list);
-    let n = compact_record::count(&schedule, &mut l);
-    let earlier = compact_record::field(&schedule, &mut l);
-    let current = compact_record::field(&schedule, &mut l);
-    let future = compact_record::field(&schedule, &mut l);
-    if n != 3 || !compact_record::done(&l) {
-        return None;
-    }
-    let entry = match compact_record::variant(&schedule, current, 0) {
+    let authority = match scheduled_epoch(&schedule, schedule_size, network, context) {
         Some(v) => v,
         None => {
             return None;
         }
     };
-    let mut data = compact_record::reader(&schedule, entry);
-    let at = compact_record::field(&schedule, &mut data);
-    let epoch = compact_record::field(&schedule, &mut data);
-    let params = compact_record::field(&schedule, &mut data);
-    if !compact_record::done(&data)
-        || compact_record::word(&schedule, at, 8) != Some(context.height) {
-        return None;
-    }
-    let authority = match epoch_boundary::admitted_epoch(
-        &schedule,
-        epoch,
-        context.instance,
-        network,
-        context.height,
-    ) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
-    if authority.context != context {
-        return None;
-    }
     let mut checked_control = absent();
     checked_control.context = context;
     checked_control.network = network;
@@ -392,4 +356,55 @@ pub fn write_beacon(control: &Control, w: &mut encoder::Writer, out: &mut [u8]) 
         i += 1;
     }
     encoder::finish_field(&mut w, &mut out, frame);
+}
+
+pub fn scheduled_epoch(
+    schedule: &[u8],
+    schedule_size: usize,
+    network: [u8; 32],
+    context: sumeragi::Context,
+) -> Option<epoch_boundary::InitialEpoch> {
+    let mut r = compact_record::reader(&schedule, payload::Span { start: 0, end: schedule_size });
+    let list = compact_record::field(&schedule, &mut r);
+    if !compact_record::done(&r) {
+        return None;
+    }
+    let mut l = compact_record::reader(&schedule, list);
+    let n = compact_record::count(&schedule, &mut l);
+    let earlier = compact_record::field(&schedule, &mut l);
+    let current = compact_record::field(&schedule, &mut l);
+    let future = compact_record::field(&schedule, &mut l);
+    if n != 3 || !compact_record::done(&l) {
+        return None;
+    }
+    let entry = match compact_record::variant(&schedule, current, 0) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut data = compact_record::reader(&schedule, entry);
+    let at = compact_record::field(&schedule, &mut data);
+    let epoch = compact_record::field(&schedule, &mut data);
+    let params = compact_record::field(&schedule, &mut data);
+    if !compact_record::done(&data)
+        || compact_record::word(&schedule, at, 8) != Some(context.height) {
+        return None;
+    }
+    let authority = match epoch_boundary::admitted_epoch(
+        &schedule,
+        epoch,
+        context.instance,
+        network,
+        context.height,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if authority.context != context {
+        return None;
+    }
+    Some(authority)
 }

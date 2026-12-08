@@ -1,0 +1,162 @@
+pub fn requested(proposal: &[u8], used: usize, network: [u8; 32]) -> Option<payload::Span> {
+    let entries = match transfer_input::entries(&proposal, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut r = compact_record::reader(&proposal, entries);
+    let n = compact_record::count(&proposal, &mut r);
+    if n != 1 {
+        return None;
+    }
+    let entry = compact_record::field(&proposal, &mut r);
+    if !compact_record::done(&r) {
+        return None;
+    }
+    let envelope = match transfer_input::envelope(&proposal, entry) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut batch = match transfer_input::open(&proposal, envelope, network) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if batch.count != 1 {
+        return None;
+    }
+    let next = transfer_input::next_box(&proposal, &mut batch);
+    let item = match next {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if beacon_dkg::lifecycle(&proposal, item) { Some(item) } else { None }
+}
+pub fn admit(
+    world: &[u8],
+    world_len: usize,
+    root: [u8; 32],
+    schedule: &[u8],
+    schedule_len: usize,
+    network: [u8; 32],
+    context: sumeragi::Context,
+    proposal: &[u8],
+    item: payload::Span,
+) -> Option<Effect> {
+    let active = b"world.global_beacon_active_session";
+    let sessions = b"world.global_beacon_key_sessions";
+    let path = b"world.consensus_schedule";
+    let schedule_hash = match world_snapshot::value_hash(&schedule, 0, schedule_len) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut original = [0u8; 288];
+    let a = world_snapshot::cell(&mut original, 0, &path, schedule_hash);
+    let b = world_snapshot::table_count(&mut original, 1, &active, 0);
+    let c = world_snapshot::table_count(&mut original, 2, &sessions, 0);
+    if !a
+        || !b
+        || !c
+        || !world_snapshot::verify(
+            &world,
+            world_len,
+            asset_rows::baseline_schema(),
+            root,
+            &original,
+            3,
+        ) {
+        return None;
+    }
+    let epoch = match epoch_pulse_world::scheduled_epoch(
+        &schedule,
+        schedule_len,
+        network,
+        context,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let permit = match beacon_dkg::admit(&proposal, item, network, &epoch) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut record = [0u8; 65535];
+    let encoded = beacon_dkg::activated(&proposal, &permit, &mut record);
+    let size = match encoded {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let hash = match world_snapshot::value_hash(&record, 0, size) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let id = match epoch_pulse_world::array_hash(beacon_dkg::session_id(&permit)) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let key = [0u8; 8];
+    let singleton = match world_snapshot::value_hash(&key, 0, 8) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut before = [0u8; 192];
+    let mut after = before;
+    let start = world_snapshot::claim(&mut before, 0, &active, singleton, None);
+    let finish = world_snapshot::claim(&mut after, 0, &active, singleton, Some(id));
+    let old_row = world_snapshot::claim(&mut before, 1, &sessions, id, None);
+    let new_row = world_snapshot::claim(&mut after, 1, &sessions, id, Some(hash));
+    if !start || !finish || !old_row || !new_row {
+        return None;
+    }
+    Some(Effect { permit: permit, before: before, after: after })
+}
+pub fn matches(proposal: &[u8], item: payload::Span, effect: &Effect) -> bool {
+    beacon_dkg::matches(&proposal, item, &effect.permit)
+}
+pub fn claims(effect: &Effect, before: &mut [u8], after: &mut [u8], at: usize) -> bool {
+    if before.len() / 96 < 2
+        || after.len() / 96 < 2
+        || at > before.len() / 96 - 2
+        || at > after.len() / 96 - 2 {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < 192
+        decreases 192 - i
+    {
+        before[at * 96 + i] = effect.before[i];
+        after[at * 96 + i] = effect.after[i];
+        i += 1;
+    }
+    true
+}
+pub fn names(names: &mut [u8], at: usize) -> bool {
+    let active = b"world.global_beacon_active_session";
+    let sessions = b"world.global_beacon_key_sessions";
+    let first = world_snapshot::field_name(&mut names, at, &active);
+    if !first {
+        return false;
+    }
+    let second = world_snapshot::field_name(&mut names, at + 1, &sessions);
+    second
+}

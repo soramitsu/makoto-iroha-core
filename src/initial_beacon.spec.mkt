@@ -1,0 +1,25 @@
+/// Bootstrap is one signed lifecycle instruction. The complete public transcript,
+/// scheduled quorum and the two empty parent tables are checked before deriving writes.
+/// Rotation and batches containing other operations remain outside this executor.
+#[derive(Copy)]
+pub struct Effect {
+    permit: beacon_dkg::Installation,
+    before: [u8; 192],
+    after: [u8; 192],
+}
+/// Discover a candidate only. Other instructions still require their own handler.
+pub fn requested(proposal: &[u8], used: usize, network: [u8; 32]) -> Option<payload::Span>;
+pub fn admit(
+    world: &[u8],
+    world_len: usize,
+    root: [u8; 32],
+    schedule: &[u8],
+    schedule_len: usize,
+    network: [u8; 32],
+    context: sumeragi::Context,
+    proposal: &[u8],
+    item: payload::Span,
+) -> Option<Effect>;
+pub fn matches(proposal: &[u8], item: payload::Span, effect: &Effect) -> bool;
+pub fn claims(effect: &Effect, before: &mut [u8], after: &mut [u8], at: usize) -> bool;
+pub fn names(names: &mut [u8], at: usize) -> bool;

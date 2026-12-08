@@ -10,6 +10,7 @@ pub enum OperationKind {
     Permission,
     Membership,
     Log,
+    BeaconInstallation,
 }
 #[derive(Copy)]
 pub struct Meter {
@@ -17,6 +18,8 @@ pub struct Meter {
     pub gas: u64,
     pub reserved: bool,
 }
+/// Structural cost only. Execution of a beacon installation additionally requires
+/// initial_beacon::admit against the exact parent World and signed public transcript.
 pub fn meter(data: &[u8], wrapped: Span) -> Option<Meter>;
 
 /// Append one positive instruction charge. The sum is exact before conversion to the wire gas counter.

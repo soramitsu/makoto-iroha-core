@@ -1,5 +1,5 @@
--- @goal contract_state_rows::open_value#s14.overflow.1 sha256:83b8608e59e16d934a1d7fa8002ec8da08e6e06feec876aa39a81bff25ba8865
+-- @goal contract_state_rows::open_value#s14.overflow.1 sha256:af9060bbd91a974e80a1de7a386279e4068f4791073e36cf7ba71897d2265c63
 intros <;> subst_vars <;> simp_all <;> omega
 
--- @goal contract_state_rows::open_value#s41.postcondition.1 sha256:d3b1c7005793ed3f143c23abc78876df8db072a854b6ea4581768ae939faa7a0
+-- @goal contract_state_rows::open_value#s41.postcondition.1 sha256:e32463425dca47a24b9a21dc7250f389ae3c381f3fb11d2a5f5830b7ad9660be
 intros <;> subst_vars <;> simp_all <;> omega

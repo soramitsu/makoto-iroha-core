@@ -7,6 +7,8 @@ use asset_amount_isi::Kind;
 
 // Stable Norito variant tags in EventBox, DataEvent and their typed payloads.
 const DATA: u32 = 2;
+const GOVERNANCE: u32 = 19;
+const THRESHOLD_KEY_LIFECYCLE_APPLIED: u32 = 12;
 const TIME: u32 = 3;
 const ASSET: u32 = 3;
 const ASSET_DEFINITION: u32 = 4;
@@ -41,6 +43,38 @@ fn append(tree: &mut Frontier, writer: &encoder::Writer, wire: &mut [u8]) -> boo
     };
     let stored = iroha_merkle::append(&mut tree, &leaf);
     stored
+}
+
+fn installation_event(tree: &mut Frontier, data: &[u8], item: Span) -> bool {
+    let state = match beacon_dkg::public_state(&data, item) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut wire = [0u8; 512];
+    let mut w = encoder::start(Layout::Compact, 8);
+    encoder::write_tag(&mut w, &mut wire, DATA);
+    let event = encoder::begin_field(&mut w, &mut wire);
+    let shared = encoder::begin_field(&mut w, &mut wire);
+    let payload = encoder::begin_field(&mut w, &mut wire);
+    encoder::write_tag(&mut w, &mut wire, GOVERNANCE);
+    let category = encoder::begin_field(&mut w, &mut wire);
+    encoder::write_tag(&mut w, &mut wire, THRESHOLD_KEY_LIFECYCLE_APPLIED);
+    let body = encoder::begin_field(&mut w, &mut wire);
+    let finalize = [0u8; 4];
+    encoder::write_field(&mut w, &mut wire, &finalize);
+    encoder::write_field(&mut w, &mut wire, &state.identity);
+    encoder::write_field(&mut w, &mut wire, &state.transcript);
+    encoder::write_length(&mut w, &mut wire, 8);
+    encoder::write_word(&mut w, &mut wire, 8, state.activation);
+    encoder::finish_field(&mut w, &mut wire, body);
+    encoder::finish_field(&mut w, &mut wire, category);
+    encoder::finish_field(&mut w, &mut wire, payload);
+    encoder::finish_field(&mut w, &mut wire, shared);
+    encoder::finish_field(&mut w, &mut wire, event);
+    let ok = append(&mut tree, &w, &mut wire);
+    ok
 }
 
 fn data_event(
@@ -700,7 +734,16 @@ pub fn root_with_removed(
                 if !by_instruction && destination_created[i] != 0 {
                     return None;
                 }
-                if item.kind != OperationKind::Log && verdicts[i] == 1 {
+                if item.kind == OperationKind::BeaconInstallation && verdicts[i] == 1 {
+                    let added = installation_event(&mut tree, &proposal, span);
+                    if !added {
+                        return None;
+                    }
+                    emitted += 1;
+                }
+                if item.kind != OperationKind::Log
+                    && item.kind != OperationKind::BeaconInstallation
+                    && verdicts[i] == 1 {
                     let added = account_event(
                         &mut tree,
                         &proposal,
