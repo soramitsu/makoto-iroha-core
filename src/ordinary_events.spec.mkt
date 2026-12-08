@@ -55,6 +55,7 @@ pub fn record_creation(bits: &mut [u8], offset: usize) -> bool
 /// Authenticate the supported Global event scope and return the definition's original supply.
 pub fn event_supply(definition: &[u8], used: usize, id: [u8; 16]) -> Option<quantity::Quantity>;
 
+/// A zero computed fee emits no fee burn or supply event.
 /// Require one prior value per applied RemoveKeyValue and exhaust the journal exactly.
 /// With by_instruction, each original InstructionBox start indexes one creation bit.
 /// Rolled-back instructions contribute no events irrespective of their provisional bits.

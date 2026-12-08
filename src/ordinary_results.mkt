@@ -536,9 +536,6 @@ fn encode(
             return None;
         }
     };
-    if batch.fee_asset != policy.asset {
-        return None;
-    }
     let op = match operation(&proposal, batch, decision) {
         Some(v) => v,
         None => {
@@ -557,7 +554,8 @@ fn encode(
             return None;
         }
     };
-    if charge == quantity::zero() || !quantity::at_most(charge, batch.fee_limit) {
+    if (charge != quantity::zero() && batch.fee_asset != policy.asset)
+        || !quantity::at_most(charge, batch.fee_limit) {
         return None;
     }
     let source = match external_input(&proposal, signed) {
@@ -572,6 +570,9 @@ fn encode(
     let mut w = encoder::start(Layout::Compact, 8);
     match decision {
         None => {
+            if charge == quantity::zero() {
+                return None;
+            }
             let ok = receipt(&mut w, &mut wire, source, batch, height, gas, policy, charge);
             if !ok {
                 return None;
@@ -590,13 +591,17 @@ fn encode(
             encoder::finish_field(&mut w, &mut wire, value);
             word_field(&mut w, &mut wire, 8, 0); // per-leg receipts
             let option = encoder::begin_field(&mut w, &mut wire);
-            encoder::write_word(&mut w, &mut wire, 1, 1);
-            let original = encoder::begin_field(&mut w, &mut wire);
-            let ok = receipt(&mut w, &mut wire, source, batch, height, gas, policy, charge);
-            if !ok {
-                return None;
+            if charge == quantity::zero() {
+                encoder::write_word(&mut w, &mut wire, 1, 0);
+            } else {
+                encoder::write_word(&mut w, &mut wire, 1, 1);
+                let original = encoder::begin_field(&mut w, &mut wire);
+                let ok = receipt(&mut w, &mut wire, source, batch, height, gas, policy, charge);
+                if !ok {
+                    return None;
+                }
+                encoder::finish_field(&mut w, &mut wire, original);
             }
-            encoder::finish_field(&mut w, &mut wire, original);
             encoder::finish_field(&mut w, &mut wire, option);
             word_field(&mut w, &mut wire, 8, 0); // contract emissions
             encoder::finish_field(&mut w, &mut wire, tx_result);
