@@ -1,0 +1,133 @@
+fn byte() -> u8
+    uses io
+{
+    match read_byte() {
+        Some(v) => v,
+        None => {
+            assert false;
+            return 0;
+        }
+    }
+}
+fn word(width: usize) -> u64
+    uses io
+{
+    let mut value = 0u64;
+    let mut i: usize = 0;
+    while i < width
+        decreases width - i
+    {
+        let b = byte();
+        value |= (b as u64) << (8 * i) as u32;
+        i += 1;
+    }
+    value
+}
+fn read(data: &mut [u8], size: usize)
+    uses io
+{
+    assert size <= data.len();
+    let mut i: usize = 0;
+    while i < size
+        decreases size - i
+    {
+        let b = byte();
+        data[i] = b;
+        i += 1;
+    }
+}
+fn region(data: &mut [u8]) -> usize
+    uses io
+{
+    let n = word(4) as usize;
+    read(&mut data, n);
+    n
+}
+fn check(
+    mode: u8,
+    block: &mut [u8],
+    definition: &mut [u8],
+    fee: &mut [u8],
+    params: &mut [u8],
+) -> bool
+    uses io
+{
+    let mut network = [0u8; 32];
+    read(&mut network, 32);
+    let mut selected = [0u8; 16];
+    read(&mut selected, 16);
+    let parent_ms = word(8);
+    let block_ms = word(8);
+    let mut decisions = [0u8; 128];
+    let count = region(&mut decisions);
+    let mut created = [0u8; 128];
+    let effects = region(&mut created);
+    assert effects == count;
+    let block_size = region(&mut block);
+    let definition_size = region(&mut definition);
+    let fee_size = region(&mut fee);
+    let params_size = region(&mut params);
+    let rust_count = word(8);
+    let mut rust_root = [0u8; 32];
+    read(&mut rust_root, 32);
+    let mut claims = [0u8; 96];
+    let parsed = root_fee_policy::claim(&params, params_size, &mut claims, 0);
+    let policy = match parsed {
+        Some(p) => p,
+        None => {
+            return false;
+        }
+    };
+    let mut published = u64::MAX;
+    let root = ordinary_events::root(
+        &block,
+        block_size,
+        network,
+        selected,
+        &definition,
+        definition_size,
+        &fee,
+        fee_size,
+        policy,
+        &decisions,
+        &created,
+        count,
+        parent_ms,
+        block_ms,
+        &mut published,
+    );
+    if mode == 3 {
+        return root == None && published == u64::MAX;
+    }
+    let equal = root == Some(rust_root) && published == rust_count;
+    root != None && equal == (mode == 1)
+}
+fn main() -> u8
+    uses io
+{
+    let mut i: usize = 0;
+    while i < 255
+        decreases 255 - i
+    {
+        let mode = byte();
+        if mode == 0 {
+            print_uint(i as u64);
+            println();
+            return 0;
+        }
+        let ok = check(
+            mode,
+            &mut scratch_bytes(16384),
+            &mut scratch_bytes(4096),
+            &mut scratch_bytes(4096),
+            &mut scratch_bytes(8192),
+        );
+        if !ok {
+            print_uint(i as u64);
+            println();
+            return 1;
+        }
+        i += 1;
+    }
+    2
+}

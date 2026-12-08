@@ -44,6 +44,8 @@ The pure `grant_history` module constructs candidate originals for direct accoun
 
 `world_snapshot::materialize` also emits the complete canonical successor for the next height. The caller supplies each selected field-name preimage using `world_snapshot::field_name`. A sorted merge copies every unchanged record and re-encodes changed records. The library verifies the resulting frame against the independently calculated successor root before publishing its bytes and root.
 
+`ordinary_events::root` derives the ordered event commitment for applied Global transfers and fee-paying overdraft burns from their signed inputs, local execution verdicts, holding creation flags, governed fee policy and unscoped definition originals. It returns the root and event count for comparison with certified execution. [Native event conformance](conformance/ordinary_events/README.md)
+
 `asset_rows` builds those claims for Ed25519 accounts, global asset quantities and the selected native asset definition. See the [World verifier](src/world_snapshot.spec.mkt) and [asset claims](src/asset_rows.spec.mkt) for the public interfaces.
 
 The [issuer policy module](src/issuer_policy.spec.mkt) reads the original definition's

@@ -1,0 +1,347 @@
+use payload::Layout;
+use payload::Span;
+use quantity::Quantity;
+use iroha_merkle::Frontier;
+use asset_amount_isi::Kind;
+
+// Stable Norito variant tags in EventBox, DataEvent and their typed payloads.
+const DATA: u32 = 2;
+const TIME: u32 = 3;
+const ASSET: u32 = 3;
+const ASSET_DEFINITION: u32 = 4;
+const CREATED: u32 = 0;
+const ADDED: u32 = 2;
+const REMOVED: u32 = 3;
+const TRANSFERRED: u32 = 4;
+const TOTAL_QUANTITY_CHANGED: u32 = 6;
+
+// The typed leaf hashes the bare compact EventBox. The writer owns the alignment
+// and nested field lengths. Its frame header is outside the leaf.
+fn append(tree: &mut Frontier, writer: &encoder::Writer, wire: &mut [u8]) -> bool {
+    let name = b"iroha_data_model::events::model::EventBox";
+    let schema = sha256::schema_hash(&name);
+    let sealed = encoder::seal(&writer, &mut wire, &schema);
+    let n = match sealed {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let start = frame::payload_start(Layout::Compact, 8);
+    if start > n {
+        return false;
+    }
+    let leaf = match iroha_hash::hash_range(&wire, start, n - start) {
+        Some(h) => h,
+        None => {
+            return false;
+        }
+    };
+    let stored = iroha_merkle::append(&mut tree, &leaf);
+    stored
+}
+
+fn data_event(
+    tree: &mut Frontier,
+    group: u32,
+    kind: u32,
+    first: &[u8],
+    second: &[u8],
+    amount: Quantity,
+) -> bool {
+    let mut q = [0u8; 75];
+    let encoded = quantity::write_bare(amount, &mut q);
+    let size = match encoded {
+        Some(n) => n,
+        None => {
+            return false;
+        }
+    };
+    let mut wire = [0u8; 512];
+    let mut w = encoder::start(Layout::Compact, 8);
+    encoder::write_tag(&mut w, &mut wire, DATA);
+    let event = encoder::begin_field(&mut w, &mut wire);
+    // SharedDataEvent and its shared payload each frame the original DataEvent.
+    let shared = encoder::begin_field(&mut w, &mut wire);
+    let payload = encoder::begin_field(&mut w, &mut wire);
+    encoder::write_tag(&mut w, &mut wire, group);
+    let category = encoder::begin_field(&mut w, &mut wire);
+    encoder::write_tag(&mut w, &mut wire, kind);
+    let body = encoder::begin_field(&mut w, &mut wire);
+    encoder::write_field(&mut w, &mut wire, &first);
+    if second.len() != 0 {
+        encoder::write_field(&mut w, &mut wire, &second);
+    }
+    encoder::write_length(&mut w, &mut wire, size as u64);
+    let mut i: usize = 0;
+    while i < size
+        decreases size - i
+    {
+        encoder::write_word(&mut w, &mut wire, 1, q[i] as u64);
+        i += 1;
+    }
+    encoder::finish_field(&mut w, &mut wire, body);
+    encoder::finish_field(&mut w, &mut wire, category);
+    encoder::finish_field(&mut w, &mut wire, payload);
+    encoder::finish_field(&mut w, &mut wire, shared);
+    encoder::finish_field(&mut w, &mut wire, event);
+    let ok = append(&mut tree, &w, &mut wire);
+    ok
+}
+
+// A regressing clock anchors the zero-length interval at the child timestamp.
+fn interval_start(parent_ms: u64, block_ms: u64) -> u64
+    ensures result <= block_ms
+    ensures result == (if parent_ms <= block_ms { parent_ms } else { block_ms })
+{
+    if parent_ms <= block_ms { parent_ms } else { block_ms }
+}
+
+fn time_event(tree: &mut Frontier, parent_ms: u64, block_ms: u64) -> bool {
+    let since = interval_start(parent_ms, block_ms);
+    let mut wire = [0u8; 64];
+    let mut w = encoder::start(Layout::Compact, 8);
+    encoder::write_tag(&mut w, &mut wire, TIME);
+    let event = encoder::begin_field(&mut w, &mut wire);
+    let interval = encoder::begin_field(&mut w, &mut wire);
+    encoder::write_length(&mut w, &mut wire, 8);
+    encoder::write_word(&mut w, &mut wire, 8, since);
+    encoder::write_length(&mut w, &mut wire, 8);
+    encoder::write_word(&mut w, &mut wire, 8, block_ms - since);
+    encoder::finish_field(&mut w, &mut wire, interval);
+    encoder::finish_field(&mut w, &mut wire, event);
+    let ok = append(&mut tree, &w, &mut wire);
+    ok
+}
+
+fn transfer(tree: &mut Frontier, leg: asset_amount_isi::Instruction, created: bool) -> bool {
+    let source = match asset_rows::global_asset_id(leg.asset.definition, leg.asset.holder) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let destination = match asset_rows::global_asset_id(leg.asset.definition, leg.recipient) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let empty = [0u8; 0];
+    if created {
+        if leg.asset.holder == leg.recipient {
+            return false;
+        }
+        let opened = data_event(&mut tree, ASSET, CREATED, &destination, &empty, quantity::zero());
+        if !opened {
+            return false;
+        }
+    }
+    let debit = data_event(&mut tree, ASSET, REMOVED, &source, &empty, leg.amount);
+    let credit = data_event(&mut tree, ASSET, ADDED, &destination, &empty, leg.amount);
+    let transfer_event = data_event(
+        &mut tree,
+        ASSET,
+        TRANSFERRED,
+        &source,
+        &destination,
+        leg.amount,
+    );
+    debit && credit && transfer_event
+}
+
+fn settle(
+    tree: &mut Frontier,
+    asset: [u8; 16],
+    payer: [u8; 32],
+    charge: Quantity,
+    total: Quantity,
+) -> bool {
+    let holder = match asset_rows::global_asset_id(asset, payer) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut id = [0u8; 32];
+    let size = payload::write_array(&mut id, 0, Layout::Compact, &asset);
+    if size != Some(32usize) {
+        return false;
+    }
+    let empty = [0u8; 0];
+    let supply = data_event(
+        &mut tree,
+        ASSET_DEFINITION,
+        TOTAL_QUANTITY_CHANGED,
+        &id,
+        &empty,
+        total,
+    );
+    let debit = data_event(&mut tree, ASSET, REMOVED, &holder, &empty, charge);
+    supply && debit
+}
+
+// Rust derives event routing from the definition's owning_domain, independently
+// of the Global balance scope. This projection requires the unscoped branch.
+fn unscoped(definition: &[u8], used: usize, id: [u8; 16]) -> bool {
+    if asset_rows::definition_fields(&definition, used, id) == None {
+        return false;
+    }
+    let mut reader = compact_record::reader(&definition, Span { start: 0, end: used });
+    let mut i: usize = 0;
+    while i < 9
+        decreases 9 - i
+    {
+        let prior = compact_record::field(&definition, &mut reader);
+        if !reader.ok {
+            return false;
+        }
+        i += 1;
+    }
+    let domain = compact_record::field(&definition, &mut reader);
+    reader.ok && compact_record::word(&definition, domain, 1) == Some(0u64)
+}
+
+pub fn root(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    selected: [u8; 16],
+    definition: &[u8],
+    definition_size: usize,
+    fee_definition: &[u8],
+    fee_size: usize,
+    policy: fee_receipt::Schedule,
+    verdicts: &[u8],
+    destination_created: &[u8],
+    transactions: usize,
+    parent_ms: u64,
+    block_ms: u64,
+    event_count: &mut u64,
+) -> Option<[u8; 32]> {
+    if transactions == 0
+        || transactions > verdicts.len()
+        || transactions > destination_created.len()
+        || !unscoped(&definition, definition_size, selected)
+        || !unscoped(&fee_definition, fee_size, policy.asset) {
+        return None;
+    }
+    let mut supply = match fee_supply::opening(&fee_definition, fee_size, policy.asset) {
+        Some(q) => q,
+        None => {
+            return None;
+        }
+    };
+    let entries = match transfer_input::entries(&proposal, used) {
+        Some(s) => s,
+        None => {
+            return None;
+        }
+    };
+    let mut r = compact_record::reader(&proposal, entries);
+    let count = compact_record::count(&proposal, &mut r);
+    if !r.ok || count != transactions {
+        return None;
+    }
+    let mut tree = iroha_merkle::empty();
+    let mut emitted = 0u64;
+    let mut i: usize = 0;
+    while i < transactions
+        decreases transactions - i
+    {
+        let entry = compact_record::field(&proposal, &mut r);
+        let signed = match transfer_input::envelope(&proposal, entry) {
+            Some(s) => s,
+            None => {
+                return None;
+            }
+        };
+        let mut batch = match transfer_input::open(&proposal, signed, network) {
+            Some(b) => b,
+            None => {
+                return None;
+            }
+        };
+        if batch.count != 1 || batch.fee_asset != policy.asset {
+            return None;
+        }
+        let next = asset_amount_isi::next(&proposal, &mut batch);
+        let leg = match next {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if batch.remaining != 0 || leg.asset.definition != selected {
+            return None;
+        }
+        if verdicts[i] == 1 && leg.kind == Kind::Transfer {
+            if destination_created[i] > 1 {
+                return None;
+            }
+            let added = transfer(&mut tree, leg, destination_created[i] == 1);
+            if !added {
+                return None;
+            }
+            emitted += 3 + destination_created[i] as u64;
+        } else {
+            if verdicts[i] != 130 || leg.kind != Kind::Burn || destination_created[i] != 0 {
+                return None;
+            }
+        }
+        let charge = match fee_receipt::charge_metered(
+            policy,
+            batch.payload_bytes,
+            1,
+            asset_amount_isi::gas(leg),
+        ) {
+            Some(q) => q,
+            None => {
+                return None;
+            }
+        };
+        if charge == quantity::zero() || !quantity::at_most(charge, batch.fee_limit) {
+            return None;
+        }
+        supply = match quantity::checked_sub(supply, charge) {
+            Some(q) => q,
+            None => {
+                return None;
+            }
+        };
+        let charged = settle(&mut tree, policy.asset, batch.authority, charge, supply);
+        if !charged {
+            return None;
+        }
+        emitted += 2;
+        i += 1;
+    }
+    if !compact_record::done(&r) {
+        return None;
+    }
+    let clock = time_event(&mut tree, parent_ms, block_ms);
+    if !clock {
+        return None;
+    }
+    let final_root = iroha_merkle::root(&tree);
+    if final_root != None {
+        event_count = emitted + 1;
+    }
+    final_root
+}
+
+#[test]
+fn native_time_event_binds_the_interval_and_clamps_a_regressing_clock() {
+    let mut actual = iroha_merkle::empty();
+    let recorded = time_event(&mut actual, 1004, 1006);
+    let mut expected = iroha_merkle::empty();
+    let rust_hash = b"\x7a\xd5\xc6\x82\x00\xf2\x03\xd8\x3a\x26\x59\xeb\xc6\xed\x18\x28\x58\x0c\x29\x03\x6a\xba\x75\xc5\x4b\xa7\x29\x00\x6f\xd4\xdf\x77";
+    let inserted = iroha_merkle::append(&mut expected, &rust_hash);
+    let actual_root = iroha_merkle::root(&actual);
+    let expected_root = iroha_merkle::root(&expected);
+    assert inserted && recorded && actual_root == expected_root;
+    let from = interval_start(u64::MAX, 0);
+    let to = interval_start(0, u64::MAX);
+    let same = interval_start(u64::MAX, u64::MAX);
+    assert from == 0 && to == 0 && same == u64::MAX;
+}

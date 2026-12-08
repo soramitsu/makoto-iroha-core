@@ -257,7 +257,7 @@ fn quantity_hash(q: Quantity) -> Option<[u8; 32]> {
     world_snapshot::value_hash(&bytes, 0, last)
 }
 
-fn global_asset_id(id: [u8; 16], key: [u8; 32]) -> Option<[u8; 118]> {
+pub fn global_asset_id(id: [u8; 16], key: [u8; 32]) -> Option<[u8; 118]> {
     if !transfer_input::valid_definition(id) {
         return None;
     }
