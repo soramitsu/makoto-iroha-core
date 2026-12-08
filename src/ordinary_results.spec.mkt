@@ -34,6 +34,7 @@ pub fn write_receipt(
 ) -> Option<usize>;
 
 /// Write the bare Network ExecutionOutputV1 for an applied transfer or ordinary Log (1),
+/// with an overdrawn existing transfer source (0, Math::NotEnoughQuantity),
 /// or a transfer or burn rolled back for insufficient fee custody (130). The local executor supplies
 /// the verdict. The ordered source index, complete typed result and direct fee
 /// are committed, including empty trigger, batch receipt and emission lists.

@@ -53,12 +53,13 @@ def cases(directory, reference):
     yield header(2) + flipped(roots[:32]) + roots[32:]
     if len(decisions) > 1:
         yield header(2) + reverse
-        yield header(3, verdicts=decisions[::-1]) + roots
+        if decisions != decisions[::-1]:
+            yield header(7, verdicts=decisions[::-1]) + roots
     yield header(3, network=bytes(32)) + roots
     yield header(3, block=signed[:-1]) + roots
     yield header(3, position=height+1) + roots
     yield header(3, verdicts=decisions[:-1]) + roots
-    yield header(3, verdicts=decisions[:-1] + b"\0") + roots
+    yield header(3, verdicts=decisions[:-1] + b"\xff") + roots
     yield header(3, policy=1) + roots
     yield header(3, policy=2) + roots
     yield header(3, policy=3) + roots
@@ -82,6 +83,7 @@ def cases(directory, reference):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--kamotsu", type=Path, required=True)
+    parser.add_argument("--extra-cut", action="append", type=Path, default=[])
     parser.add_argument("--deps", type=Path, required=True)
     parser.add_argument("directory", type=Path)
     args = parser.parse_args()
@@ -97,9 +99,11 @@ def main():
             '[toolchain]\nmakoto="0.1.0"\n[capabilities]\nio=true\n[dependencies]\n'
             f'iroha_core={{path={core}}}\n')
         subprocess.run([args.kamotsu.resolve(), "--package", package, "build"], check=True)
-        records = [record for directory in (args.directory, args.directory / "height-3", args.directory / "height-4")
-                   for record in cases(directory, reference)]
-        subprocess.run([package / "target/debug/ordinary_results_check"], input=b"".join(records)+b"\0", check=True)
+        directories = (args.directory, args.directory / "height-3", args.directory / "height-4", *args.extra_cut)
+        for directory in directories:
+            records = list(cases(directory, reference))
+            subprocess.run([package / "target/debug/ordinary_results_check"], input=b"".join(records)+b"\0", check=True)
+            print(f"{directory.name}: {len(records)} stock execution-result comparisons passed.")
 
 
 if __name__ == "__main__":

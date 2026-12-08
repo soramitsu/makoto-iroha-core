@@ -93,7 +93,7 @@ fn outcome(
         return true;
     }
     let mut id = Span { start: 0, end: 0 };
-    if verdict == 130 {
+    if verdict == 0 || verdict == 130 {
         if rejected != 0 {
             return false;
         }
@@ -161,7 +161,10 @@ fn outcome(
     } else {
         encoder::write_tag(&mut w, &mut wire, 2); // InstructionFailed
         let instruction = encoder::begin_field(&mut w, &mut wire);
-        if verdict == 131 {
+        if verdict == 0 {
+            encoder::write_tag(&mut w, &mut wire, 6); // InstructionExecutionError::Math
+            word_field(&mut w, &mut wire, 4, 1); // MathError::NotEnoughQuantity
+        } else if verdict == 131 {
             encoder::write_tag(&mut w, &mut wire, 4); // Repetition
             let repeated = encoder::begin_field(&mut w, &mut wire);
             word_field(&mut w, &mut wire, 4, 3);
@@ -363,7 +366,7 @@ pub fn operation(
             }
             match decision {
                 Some(code) => {
-                    if code != 130 && (v.kind != Kind::Transfer || code != 1) {
+                    if code != 130 && (v.kind != Kind::Transfer || (code != 1 && code != 0)) {
                         return None;
                     }
                 }

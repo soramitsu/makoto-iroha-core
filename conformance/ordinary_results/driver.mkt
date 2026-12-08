@@ -101,7 +101,7 @@ fn check(
     if change == 4 {
         policy.base = quantity::from_u64(5);
     }
-    if mode <= 3 {
+    if mode <= 3 || mode == 7 {
         let mut a = [0u8; 32];
         let mut b = [0u8; 32];
         read(&mut a, 32);
@@ -121,7 +121,12 @@ fn check(
             &mut actual_a,
             &mut actual_b,
         );
-        if mode == 3 {
+        // A crossed decision can be invalid for its instruction, or a different
+        // valid typed outcome. Neither may reproduce the committed roots.
+        if mode == 7 && ok {
+            return actual_a != a || actual_b != b;
+        }
+        if mode == 3 || mode == 7 {
             return !ok && actual_a == [17u8; 32] && actual_b == [21u8; 32];
         }
         return ok && ((actual_a == a && actual_b == b) == (mode == 1));
