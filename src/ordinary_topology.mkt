@@ -25,6 +25,7 @@ struct Slot {
     epoch: Span,
     parameters: Span,
     cadence: u64,
+    retry: u64,
     maximum: u64,
     window_maximum: u64,
 }
@@ -46,6 +47,7 @@ fn ready(data: &[u8], entry: Span, height: u64) -> Option<Slot> {
     let mut p = reader(&data, params);
     let mut i: usize = 0;
     let mut cadence = 0u64;
+    let mut retry = 0u64;
     let mut max_payload = 0u64;
     while i < 6
         decreases 6 - i
@@ -61,8 +63,11 @@ fn ready(data: &[u8], entry: Span, height: u64) -> Option<Slot> {
         if i == 0 {
             cadence = v;
         }
-        if i == 1 && (v == 0 || v < cadence) {
-            return None;
+        if i == 1 {
+            if v == 0 || v < cadence {
+                return None;
+            }
+            retry = v;
         }
         if i == 4 {
             if v > 16777216 {
@@ -79,6 +84,7 @@ fn ready(data: &[u8], entry: Span, height: u64) -> Option<Slot> {
         epoch: epoch,
         parameters: params,
         cadence: cadence,
+        retry: retry,
         maximum: max_payload,
         window_maximum: max_payload,
     })
@@ -110,6 +116,7 @@ fn retained_slot(
         epoch: epoch,
         parameters: epoch,
         cadence: 0,
+        retry: 0,
         maximum: 0,
         window_maximum: 0,
     };
@@ -314,6 +321,7 @@ fn retained(
         eligible_mask: round.set_a,
         max_block_bytes: slot.maximum as usize,
         block_time_ms: slot.cadence,
+        payload_retry_ms: slot.retry,
         drift_ms: allowance.drift,
         demotion_window: allowance.window,
         demoted: 0,
