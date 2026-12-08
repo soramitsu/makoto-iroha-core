@@ -42,6 +42,8 @@ The pure `grant_history` module constructs candidate originals for direct accoun
 
 `world_snapshot::updated_root` authenticates that same complete predecessor and takes up to 512 paired exact row claims. The result includes every unchanged row, updates table membership and binds a singleton replacement to its cell path. A failed predecessor or row check returns no successor root. The [Rust comparison](conformance/world_updates/README.md) rebuilds each complete expected snapshot using the stock data model.
 
+`world_snapshot::materialize` also emits the complete canonical successor for the next height. The caller supplies each selected field-name preimage using `world_snapshot::field_name`. A sorted merge copies every unchanged record and re-encodes changed records. The library verifies the resulting frame against the independently calculated successor root before publishing its bytes and root.
+
 `asset_rows` builds those claims for Ed25519 accounts, global asset quantities and the selected native asset definition. See the [World verifier](src/world_snapshot.spec.mkt) and [asset claims](src/asset_rows.spec.mkt) for the public interfaces.
 
 The [issuer policy module](src/issuer_policy.spec.mkt) reads the original definition's

@@ -1,0 +1,65 @@
+-- @goal world_snapshot::append_span#s5.postcondition.1 sha256:5dee6adc55b7ddec59d85a9636da9e48634fa461e6abfe4766c28e79bbd52d37
+intros
+rfl
+
+-- @goal world_snapshot::append_span#s11.postcondition.1 sha256:912e5bf91fb1d3530f06f7505b6898d2b3df76030e4bc4acff1947b5f9bc3679
+intros
+rfl
+
+-- @goal world_snapshot::append_span#s16.postcondition.1 sha256:dfaa670dd3b3d4d9fde7f55841c8d6f4073ee777d2b7a01953416649e0af9aa0
+intros
+rfl
+
+-- @goal world_snapshot::append_span#s19.overflow.1 sha256:5ee4d5e3d1fb9a67c93221853af0f2a0bbdb2fa4d5d0f977026f1ba3d32dac2c
+intros
+subst_vars
+simp_all <;> omega
+
+-- @goal world_snapshot::append_span#s21.overflow.1 sha256:1ceb1af2491a46deea54025db82d3c2a87aac9c4cf94e07706adc2dc8c8bf7f8
+intros
+subst_vars
+simp_all <;> omega
+
+-- @goal world_snapshot::append_span#s25.postcondition.1 sha256:106fc73a76b78b318ce704d4826dfd35ee04397706e39192b3bd2f62f1bb736c
+intros
+rfl
+
+-- @goal world_snapshot::append_span#s27.termination.1 sha256:5529b5750165e6b1c6f3e2e504f15389336867b81a27d77487f1af79d04177f1
+intros
+subst_vars
+simp_all <;> omega
+
+-- @goal world_snapshot::append_span#s29.overflow.1 sha256:0bdac0cea1a2efb5d85357efbd92d24981c0f646a8df84c7c67e417d6f7aea9c
+intros
+subst_vars
+simp_all <;> omega
+
+-- @goal world_snapshot::append_span#s30.bounds.1 sha256:58d2ec0cd1694e21c314ae4f466199e428d720969df80be23e5d646303b75afa
+intros
+subst_vars
+simp_all <;> omega
+
+-- @goal world_snapshot::append_span#s32.overflow.1 sha256:dc82def92b44fcdda5f182ecedd1e5c4e927b431b73b682dcc7818c8d2e9e935
+intros
+subst_vars
+simp_all <;> omega
+
+-- @goal world_snapshot::append_span#s33.bounds.1 sha256:88412b9c03f0ffaa46bbfbf0c3791d97eb0e14497469a3528c63715af90e6405
+intros
+subst_vars
+simp_all <;> omega
+
+-- @goal world_snapshot::append_span#s37.overflow.1 sha256:28e4f997e82e279f64455c60fd943fb776526f68aaebcd00e970aca6e055094e
+intros
+subst_vars
+simp_all <;> omega
+
+-- @goal world_snapshot::append_span#s39.overflow.1 sha256:ed15864e06fb3445621ecdbf6696da26dca593a5555604ed89c71c00e7bbed68
+intros
+subst_vars
+simp_all <;> omega
+
+-- @goal world_snapshot::append_span#s41.postcondition.1 sha256:c2a581ffc4ad22977534b575d4704354998f29d4f8cc4e8a9582caceea00e9f3
+intros
+subst_vars
+simp_all <;> omega

@@ -61,3 +61,27 @@ pub fn updated_root(
     after: &[u8],
     count: usize,
 ) -> Option<[u8; 32]>;
+
+/// Store one field-name preimage for materialization. Each slot reserves 193 bytes.
+/// The first byte gives the name length. The following bytes hold the exact field name.
+pub fn field_name(names: &mut [u8], index: usize, field: &[u8]) -> bool;
+
+/// Materialize the canonical complete successor under the same update rules as updated_root.
+/// names contains a path preimage for every pair. The path hash must match both slots.
+/// scratch is temporary working space. Both scratch and output must fit the successor.
+/// On success output[..used] and root_out describe a newly authenticated complete snapshot.
+/// On refusal output and root_out retain their original contents.
+pub fn materialize(
+    wire: &[u8],
+    used: usize,
+    schema: [u8; 32],
+    parent_root: [u8; 32],
+    before: &[u8],
+    after: &[u8],
+    count: usize,
+    names: &[u8],
+    scratch: &mut [u8],
+    output: &mut [u8],
+    root_out: &mut [u8; 32],
+) -> Option<usize>
+    ensures result == None ==> (output == old(output) && root_out == old(root_out));

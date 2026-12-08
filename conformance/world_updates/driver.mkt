@@ -29,7 +29,7 @@ fn read(data: &mut [u8], n: usize)
         i += 1;
     }
 }
-fn run(tag: u8, world: &mut [u8], before: &mut [u8], after: &mut [u8]) -> bool
+fn run(tag: u8, world: &mut [u8], before: &mut [u8], after: &mut [u8], names: &mut [u8], scratch: &mut [u8], output: &mut [u8]) -> bool
     uses io
 {
     let mut schema = [0u8; 32];
@@ -38,29 +38,50 @@ fn run(tag: u8, world: &mut [u8], before: &mut [u8], after: &mut [u8]) -> bool
     read(&mut root, 32);
     let used = word();
     read(&mut world, used);
+    if tag==3 {
+        let mut i: usize=0;
+        while i<used decreases used-i {
+            if output[i]!=world[i] {return false;}
+            world[i]=output[i];
+            i+=1;
+        }
+    }
     let count = word();
     assert count <= 513;
     read(&mut before, 96 * count);
     read(&mut after, 96 * count);
-    let expected: Option<[u8; 32]> = if tag == 1 {
-        let mut value = [0u8; 32];
-        read(&mut value, 32);
-        Some(value)
-    } else { None };
+    read(&mut names, 193 * count);
+    let mut expected = [0u8;32];
+    if tag!=2 {read(&mut expected,32);}
     let actual = world_snapshot::updated_root(&world, used, schema, root, &before, &after, count);
-    actual == expected
+    let mut published = [0xeeu8;32];
+    let staged=world_snapshot::materialize(&world,used,schema,root,&before,&after,count,&names,&mut scratch,&mut output,&mut published);
+    if tag==2 {return actual==None && staged==None && published==[0xeeu8;32];}
+    let size=word();
+    if actual!=Some(expected) || staged!=Some(size) || published!=expected {return false;}
+    let mut i: usize=0;
+    while i<size decreases size-i {
+        let b=byte();
+        if output[i]!=b {return false;}
+        i+=1;
+    }
+    true
 }
-fn main() -> u8
+fn cases(output: &mut [u8]) -> u8
     uses io
 {
     let mut i: usize = 0;
     while i < 1024 decreases 1024 - i {
         let tag = byte();
         if tag == 0 { print_uint(i as u64); println(); return 0; }
-        assert tag == 1 || tag == 2;
-        let equal = run(tag, &mut scratch_bytes(65536), &mut scratch_bytes(49248), &mut scratch_bytes(49248));
+        assert tag >= 1 && tag <= 3;
+        let equal = run(tag, &mut scratch_bytes(65536), &mut scratch_bytes(49248), &mut scratch_bytes(49248), &mut scratch_bytes(99009), &mut scratch_bytes(65536), &mut output);
         if !equal { print_uint(i as u64); println(); return 1; }
         i += 1;
     }
     2
+}
+fn main() -> u8 uses io {
+    let code = cases(&mut scratch_bytes(65536));
+    code
 }

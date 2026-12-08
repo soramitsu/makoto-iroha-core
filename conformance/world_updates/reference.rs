@@ -5,7 +5,7 @@ use iroha_data_model::sumeragi_finality::{
 };
 use std::{collections::BTreeSet, io::Write};
 
-type Edit = (&'static str, Option<u64>, Option<u64>, Option<u64>);
+type Edit<'a> = (&'a str, Option<u64>, Option<u64>, Option<u64>);
 
 fn digest(n: Option<u64>) -> [u8; 32] {
     n.map(|x| *world_state_value_hash_v1(&x).unwrap().as_ref())
@@ -40,7 +40,7 @@ fn snapshot(rows: Vec<Row>) -> Snapshot {
     result
 }
 
-fn successor(wire: &[u8], schema: &[u8], parent: &[u8], edits: &[Edit]) -> Option<[u8; 32]> {
+fn successor(wire: &[u8], schema: &[u8], parent: &[u8], edits: &[Edit<'_>]) -> Option<Snapshot> {
     if edits.len() > 512 {
         return None;
     }
@@ -81,13 +81,7 @@ fn successor(wire: &[u8], schema: &[u8], parent: &[u8], edits: &[Edit]) -> Optio
     }
     sort(&mut successor);
     let encoded = norito::encode_canonical(&successor).unwrap();
-    Some(
-        *Snapshot::decode_bounded_canonical(&encoded)
-            .ok()?
-            .root()
-            .ok()?
-            .as_ref(),
-    )
+    Snapshot::decode_bounded_canonical(&encoded).ok()
 }
 
 #[derive(Copy, Clone)]
@@ -99,6 +93,7 @@ enum Input {
     Unsorted,
     DuplicateRow,
     OtherUntouchedValue,
+    Continue,
 }
 
 fn main() {
@@ -120,7 +115,7 @@ fn main() {
         (cell, None, k(40), k(41)),
     ];
     let mut stdout = std::io::stdout().lock();
-    let mut emit = |initial: &Snapshot, edits: &[Edit], input: Input, accepted: bool| {
+    let mut emit = |initial: &Snapshot, edits: &[Edit<'_>], input: Input, accepted: bool| {
         let mut src = initial.clone();
         let mut schema = *src.schema_hash.as_ref();
         let mut pin = *src.root().unwrap().as_ref();
@@ -137,7 +132,7 @@ fn main() {
                     .unwrap();
                 entry.value_hash = world_state_value_hash_v1(&98u64).unwrap();
             }
-            Input::Valid | Input::Truncated => {}
+            Input::Valid | Input::Continue | Input::Truncated => {}
         }
         let mut wire = norito::encode_canonical(&src).unwrap();
         if matches!(input, Input::Truncated) {
@@ -145,7 +140,15 @@ fn main() {
         }
         let expected = successor(&wire, &schema, &pin, edits);
         assert_eq!(expected.is_some(), accepted);
-        stdout.write_all(&[if accepted { 1 } else { 2 }]).unwrap();
+        stdout
+            .write_all(&[if matches!(input, Input::Continue) {
+                3
+            } else if accepted {
+                1
+            } else {
+                2
+            }])
+            .unwrap();
         stdout.write_all(&schema).unwrap();
         stdout.write_all(&pin).unwrap();
         stdout
@@ -167,8 +170,19 @@ fn main() {
                 }
             }
         }
-        if let Some(hash) = expected {
-            stdout.write_all(&hash).unwrap();
+        for &(field, _, _, _) in edits {
+            let mut slot = [0u8; 193];
+            slot[0] = field.len() as u8;
+            slot[1..1 + field.len()].copy_from_slice(field.as_bytes());
+            stdout.write_all(&slot).unwrap();
+        }
+        if let Some(snapshot) = expected {
+            let wire = norito::encode_canonical(&snapshot).unwrap();
+            stdout.write_all(snapshot.root().unwrap().as_ref()).unwrap();
+            stdout
+                .write_all(&(wire.len() as u32).to_le_bytes())
+                .unwrap();
+            stdout.write_all(&wire).unwrap();
         }
     };
     emit(&base, &[], Input::Valid, true);
@@ -228,5 +242,34 @@ fn main() {
         .collect::<Vec<_>>();
     emit(&base, &batch[..512], Input::Valid, true);
     emit(&base, &batch, Input::Valid, false);
+    emit(&base, &mixed, Input::Valid, true);
+    let wire = norito::encode_canonical(&base).unwrap();
+    let first = successor(
+        &wire,
+        base.schema_hash.as_ref(),
+        base.root().unwrap().as_ref(),
+        &mixed,
+    )
+    .unwrap();
+    let second = [
+        (empty, k(0), k(50), None),
+        (table, k(1), None, k(20)),
+        (cell, None, k(41), k(40)),
+    ];
+    emit(&first, &second, Input::Continue, true);
+    let wire = norito::encode_canonical(&first).unwrap();
+    let next = successor(
+        &wire,
+        first.schema_hash.as_ref(),
+        first.root().unwrap().as_ref(),
+        &second,
+    )
+    .unwrap();
+    emit(&next, &[(table, k(0), k(11), k(10))], Input::Continue, true);
+    // Exercise multi-byte compact lengths for both nested field-name prefixes.
+    let long = format!("world.{}", "x".repeat(186));
+    let mut extended = base.clone();
+    extended.schema_hash = world_state_value_hash_v1(&192u64).unwrap();
+    emit(&extended, &[(&long, k(0), None, k(1))], Input::Valid, true);
     stdout.write_all(&[0]).unwrap();
 }

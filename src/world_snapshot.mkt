@@ -465,6 +465,31 @@ fn observe(
     true
 }
 
+fn snapshot_id() -> [u8; 16] {
+    let name = b"iroha.sumeragi.world-state-snapshot.v1";
+    sha256::schema_hash(&name)
+}
+
+fn sequence(wire: &[u8], used: usize, schema: [u8; 32]) -> Option<Span> {
+    let frame_id = snapshot_id();
+    let view = match frame::open_frame(&wire, used, &frame_id, 8) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if view.layout != Layout::Compact {
+        return None;
+    }
+    let mut snap = Reader { at: view.start, end: used, ok: true };
+    let schema_span = field(&wire, &mut snap);
+    let seq = field(&wire, &mut snap);
+    if !done(&snap) || !equal(&wire, schema_span, &schema) {
+        return None;
+    }
+    Some(seq)
+}
+
 fn authenticate(
     wire: &[u8],
     used: usize,
@@ -482,23 +507,12 @@ fn authenticate(
         || !valid(root) {
         return None;
     }
-    let name = b"iroha.sumeragi.world-state-snapshot.v1";
-    let frame_id = sha256::schema_hash(&name);
-    let view = match frame::open_frame(&wire, used, &frame_id, 8) {
-        Some(v) => v,
+    let seq = match sequence(&wire, used, schema) {
+        Some(span) => span,
         None => {
             return None;
         }
     };
-    if view.layout != Layout::Compact {
-        return None;
-    }
-    let mut snap = Reader { at: view.start, end: used, ok: true };
-    let schema_span = field(&wire, &mut snap);
-    let seq = field(&wire, &mut snap);
-    if !done(&snap) || !equal(&wire, schema_span, &schema) {
-        return None;
-    }
     let n = match payload::read_count(&wire, seq.start, seq.end, Layout::Compact) {
         Some(v) => v,
         None => {
@@ -908,4 +922,430 @@ fn lthash_lane_removal_is_the_exact_inverse_of_inclusion() {
     let restored = adjust_lane(wrapped, 10, true);
     let negative = adjust_lane(2, 10, true);
     assert wrapped == 4 && restored == 65530 && negative == 65528;
+}
+
+pub fn field_name(names: &mut [u8], index: usize, field: &[u8]) -> bool {
+    if index >= 512 || index >= names.len() / 193 || field.len() > 192 {
+        return false;
+    }
+    if path(&field, Span { start: 0, end: field.len() }, 0) == None {
+        return false;
+    }
+    let at = index * 193;
+    names[at] = field.len() as u8;
+    let mut i: usize = 0;
+    while i < field.len()
+        decreases field.len() - i
+    {
+        names[at + i + 1] = field[i];
+        i += 1;
+    }
+    true
+}
+
+fn label(names: &[u8], index: usize) -> Span {
+    let start = 193 * index + 1;
+    Span { start: start, end: start + names[start - 1] as usize }
+}
+
+fn position_order(
+    a: &[u8],
+    name: Span,
+    key: [u8; 32],
+    b: &[u8],
+    other: Span,
+    other_key: [u8; 32],
+) -> i32 {
+    let order = cmp(&a, name, &b, other);
+    if order != 0 {
+        return order;
+    }
+    let whole = Span { start: 0, end: 32 };
+    cmp(&key, whole, &other_key, whole)
+}
+
+fn order_edits(names: &[u8], claims: &[u8], count: usize, order: &mut [usize; 512]) -> bool {
+    if count > 512 || count > names.len() / 193 || count > claims.len() / 96 {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < count
+        decreases count - i
+    {
+        let name = label(&names, i);
+        if name.end - name.start > 192 || path(&names, name, 0) != Some(hash_at(&claims, 96 * i)) {
+            return false;
+        }
+        let key = hash_at(&claims, 96 * i + 32);
+        let mut j = i;
+        while j > 0
+            && position_order(
+                &names,
+                label(&names, order[j - 1]),
+                hash_at(&claims, 96 * order[j - 1] + 32),
+                &names,
+                name,
+                key,
+            )
+                > 0
+            decreases j
+        {
+            order[j] = order[j - 1];
+            j -= 1;
+        }
+        order[j] = i;
+        i += 1;
+    }
+    true
+}
+
+fn append_span(out: &mut [u8], at: usize, data: &[u8], span: Span) -> Option<usize>
+    ensures result == None ==> out == old(out)
+{
+    if span.start > span.end {
+        return None;
+    }
+    if span.end > data.len() {
+        return None;
+    }
+    if at > out.len() {
+        return None;
+    }
+    let size = span.end - span.start;
+    if size > out.len() - at {
+        return None;
+    }
+    let mut i: usize = 0;
+    while i < size
+        decreases size - i
+    {
+        out[at + i] = data[span.start + i];
+        i += 1;
+    }
+    Some(at + size)
+}
+
+fn framed_size(n: usize) -> usize {
+    n + payload::length_size(Layout::Compact, n as u64)
+}
+
+// A failed write leaves an out-of-range cursor. The wire primitives reject it.
+fn next_position(pos: Option<usize>) -> usize {
+    match pos {
+        Some(n) => n,
+        None => usize::MAX,
+    }
+}
+
+fn emit_edit(
+    out: &mut [u8],
+    at: usize,
+    names: &[u8],
+    claims: &[u8],
+    index: usize,
+) -> Option<usize> {
+    let key = hash_at(&claims, 96 * index + 32);
+    let value = hash_at(&claims, 96 * index + 64);
+    if value == [0u8; 32] {
+        return Some(at);
+    }
+    let name = label(&names, index);
+    let name_size = name.end - name.start;
+    let mut option = [0u8; 34];
+    let is_table = key != [0u8; 32];
+    let opt = if is_table {
+        payload::write_option(&mut option, 0, Layout::Compact, true, &key)
+    } else {
+        let empty = [0u8; 0];
+        payload::write_option(&mut option, 0, Layout::Compact, false, &empty)
+    };
+    let opt_size = match opt {
+        Some(n) => n,
+        None => {
+            return None;
+        }
+    };
+    // The enum carries a u32 tag. Each direct hash field carries 32 raw bytes.
+    let n = framed_size(framed_size(name_size))
+        + framed_size(4)
+        + framed_size(opt_size)
+        + framed_size(32);
+    if at > out.len() || framed_size(n) > out.len() - at {
+        return None;
+    }
+    let record_start = payload::write_length(&mut out, at, Layout::Compact, n as u64);
+    let name_start = payload::write_length(
+        &mut out,
+        next_position(record_start),
+        Layout::Compact,
+        framed_size(name_size) as u64,
+    );
+    let name_bytes = payload::write_length(
+        &mut out,
+        next_position(name_start),
+        Layout::Compact,
+        name_size as u64,
+    );
+    let name_end = append_span(&mut out, next_position(name_bytes), &names, name);
+    let kind = if is_table { [0u8; 4] } else { [1u8, 0, 0, 0] };
+    let kind_end = payload::write_field(&mut out, next_position(name_end), Layout::Compact, &kind);
+    let option_start = payload::write_length(
+        &mut out,
+        next_position(kind_end),
+        Layout::Compact,
+        opt_size as u64,
+    );
+    let option_end = append_span(
+        &mut out,
+        next_position(option_start),
+        &option,
+        Span { start: 0, end: opt_size },
+    );
+    payload::write_field(&mut out, next_position(option_end), Layout::Compact, &value)
+}
+
+fn stage_rows(
+    wire: &[u8],
+    seq: Span,
+    schema: [u8; 32],
+    before: &[u8],
+    after: &[u8],
+    count: usize,
+    names: &[u8],
+    order: &[usize; 512],
+    out: &mut [u8],
+) -> Option<usize> {
+    let opened = match payload::read_count(&wire, seq.start, seq.end, Layout::Compact) {
+        Some(n) => n,
+        None => {
+            return None;
+        }
+    };
+    let mut rows = opened.value;
+    let mut i: usize = 0;
+    while i < count
+        decreases count - i
+    {
+        if hash_at(&before, 96 * i + 64) == [0u8; 32] {
+            rows += 1;
+        }
+        if hash_at(&after, 96 * i + 64) == [0u8; 32] {
+            rows -= 1;
+        }
+        i += 1;
+    }
+    let start = frame::payload_start(Layout::Compact, 8);
+    let sc = payload::write_field(&mut out, start, Layout::Compact, &schema);
+    let seq_at = next_position(sc);
+    let child = payload::begin_field(&mut out, seq_at, Layout::Compact);
+    let wrote = payload::write_count(&mut out, next_position(child), Layout::Compact, rows);
+    let mut pos = next_position(wrote);
+    let mut incoming = Reader { at: opened.next, end: seq.end, ok: true };
+    let mut j: usize = 0;
+    while incoming.at < incoming.end
+        decreases incoming.end - incoming.at
+    {
+        let at = incoming.at;
+        let src = field(&wire, &mut incoming);
+        let row = match decode_row(&wire, src) {
+            Some(r) => r,
+            None => {
+                return None;
+            }
+        };
+        let mut compare: i32 = -1;
+        while j < count && compare < 0
+            decreases 2 * (count - j) + (if compare < 0 { 1 } else { 0 })
+        {
+            let index = order[j];
+            let key = hash_at(&after, 96 * index + 32);
+            compare = position_order(&names, label(&names, index), key, &wire, row.name, row.key);
+            if compare <= 0 {
+                let wrote = emit_edit(&mut out, pos, &names, &after, index);
+                pos = next_position(wrote);
+                j += 1;
+            }
+        }
+        if compare != 0 {
+            let copied = append_span(&mut out, pos, &wire, Span { start: at, end: incoming.at });
+            pos = next_position(copied);
+        }
+        if pos > out.len() {
+            return None;
+        }
+    }
+    while j < count
+        decreases count - j
+    {
+        let wrote = emit_edit(&mut out, pos, &names, &after, order[j]);
+        pos = next_position(wrote);
+        j += 1;
+    }
+    let final_pos = payload::finish_field(&mut out, seq_at, pos, Layout::Compact);
+    let id = snapshot_id();
+    frame::seal_frame(&mut out, &id, Layout::Compact, 8, next_position(final_pos))
+}
+
+pub fn materialize(
+    wire: &[u8],
+    used: usize,
+    schema: [u8; 32],
+    parent_root: [u8; 32],
+    before: &[u8],
+    after: &[u8],
+    count: usize,
+    names: &[u8],
+    scratch: &mut [u8],
+    output: &mut [u8],
+    root_out: &mut [u8; 32],
+) -> Option<usize> {
+    let root = match updated_root(&wire, used, schema, parent_root, &before, &after, count) {
+        Some(r) => r,
+        None => {
+            return None;
+        }
+    };
+    let mut order = [0usize; 512];
+    let sorted = order_edits(&names, &before, count, &mut order);
+    if !sorted {
+        return None;
+    }
+    let seq = match sequence(&wire, used, schema) {
+        Some(s) => s,
+        None => {
+            return None;
+        }
+    };
+    let staged = stage_rows(
+        &wire,
+        seq,
+        schema,
+        &before,
+        &after,
+        count,
+        &names,
+        &order,
+        &mut scratch,
+    );
+    let n = match staged {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let none = [0u8; 0];
+    if n > output.len() || !verify(&scratch, n, schema, root, &none, 0) {
+        return None;
+    }
+    let published = append_span(&mut output, 0, &scratch, Span { start: 0, end: n });
+    if published == Some(n) {
+        root_out = root;
+    }
+    published
+}
+
+#[test]
+fn materialization_publishes_only_to_a_complete_destination() {
+    let wire = rust_fixture();
+    let schema = hash_at(&wire, 41);
+    let root = b"\xae\xf4\x31\x74\x8d\x9a\x80\x6f\x6d\x2e\x22\xd8\x8c\x5e\x9b\x86\x71\xe8\xf0\x2c\x4a\x3f\x29\x30\x2c\xe9\xf1\x8b\xf8\x08\x94\x77";
+    let empty = [0u8; 0];
+    let mut root_out = [0xabu8; 32];
+    let mut exact = [0xabu8; 223];
+    let mut short = [0xbau8; 222];
+    let mut scratch = [0u8; 223];
+    let a = materialize(
+        &wire,
+        223,
+        schema,
+        root,
+        &empty,
+        &empty,
+        0,
+        &empty,
+        &mut scratch,
+        &mut short,
+        &mut root_out,
+    );
+    assert a == None && short == [0xbau8; 222] && root_out == [0xabu8; 32];
+    let b = materialize(
+        &wire,
+        223,
+        schema,
+        root,
+        &empty,
+        &empty,
+        0,
+        &empty,
+        &mut short,
+        &mut exact,
+        &mut root_out,
+    );
+    assert b == None && exact == [0xabu8; 223] && root_out == [0xabu8; 32];
+    let c = materialize(
+        &wire,
+        223,
+        schema,
+        root,
+        &empty,
+        &empty,
+        0,
+        &empty,
+        &mut scratch,
+        &mut exact,
+        &mut root_out,
+    );
+    assert c == Some(223) && exact == wire && root_out == root;
+}
+
+#[test]
+fn materialization_binds_insertions_to_the_claimed_field_name() {
+    let wire = rust_fixture();
+    let schema = hash_at(&wire, 41);
+    let root = b"\xae\xf4\x31\x74\x8d\x9a\x80\x6f\x6d\x2e\x22\xd8\x8c\x5e\x9b\x86\x71\xe8\xf0\x2c\x4a\x3f\x29\x30\x2c\xe9\xf1\x8b\xf8\x08\x94\x77";
+    let mut names = [0u8; 193];
+    let table = b"world.empty_table";
+    let other = b"world.another_table";
+    let mut before = [0u8; 96];
+    let mut after = [0u8; 96];
+    let a = claim(&mut before, 0, &table, [7u8; 32], None);
+    let b = claim(&mut after, 0, &table, [7u8; 32], Some([9u8; 32]));
+    let wrong = field_name(&mut names, 0, &other);
+    let mut scratch = [0u8; 400];
+    let mut out = [0xabu8; 400];
+    let mut value = [0xcdu8; 32];
+    let rejected = materialize(
+        &wire,
+        223,
+        schema,
+        root,
+        &before,
+        &after,
+        1,
+        &names,
+        &mut scratch,
+        &mut out,
+        &mut value,
+    );
+    assert a && b && wrong && rejected == None && out == [0xabu8; 400] && value == [0xcdu8; 32];
+    let bound = field_name(&mut names, 0, &table);
+    let staged = materialize(
+        &wire,
+        223,
+        schema,
+        root,
+        &before,
+        &after,
+        1,
+        &names,
+        &mut scratch,
+        &mut out,
+        &mut value,
+    );
+    let n = match staged {
+        Some(v) => v,
+        None => 0,
+    };
+    let verified = verify(&out, n, schema, value, &after, 1);
+    assert bound && verified && n > 223 && n < 400 && out[n] == 0xab;
 }
