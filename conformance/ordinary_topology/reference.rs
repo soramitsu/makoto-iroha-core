@@ -61,8 +61,9 @@ fn main() {
             .unwrap();
     let params: Parameters =
         norito::codec::decode_adaptive(&fs::read(d.join("parameters.bare")).unwrap()).unwrap();
-    let header: BlockHeader =
-        norito::decode_canonical(&fs::read(d.join("core-header.nrt")).unwrap()).unwrap();
+    let fresh = env::args_os().nth(2).map(PathBuf::from);
+    let path = fresh.clone().unwrap_or_else(|| d.join("core-header.nrt"));
+    let header: BlockHeader = norito::decode_canonical(&fs::read(path).unwrap()).unwrap();
     let genesis = iroha_data_model::block::decode_framed_signed_block(
         &fs::read(d.join("genesis.wire")).unwrap(),
     )
@@ -77,7 +78,8 @@ fn main() {
         .unwrap();
     assert_eq!(instance, header.instance);
     let mut out = io::stdout().lock();
-    for case in 0..20 {
+    let cases = if fresh.is_some() { 1 } else { 20 };
+    for case in 0..cases {
         let mut world = original.clone();
         let mut entries = schedule.entries().to_vec();
         let mut parameters = params.clone();
@@ -86,7 +88,12 @@ fn main() {
                 unreachable!()
             };
             match case {
-                1..=6 => s.epoch.leader_seed = [case as u8; 32],
+                1..=6 => {
+                    s.epoch.leader_seed = [case as u8; 32];
+                    if case == 6 {
+                        s.epoch.da_layout.chunk_size_bytes /= 2;
+                    }
+                }
                 7 => {
                     s.epoch.mode = ConsensusMode::Npos;
                     s.epoch.authorization.last_height = 3600;
@@ -177,6 +184,10 @@ fn main() {
             );
             assert!(topo.demoted().is_empty());
             let round = topo.round(0);
+            if fresh.is_some() {
+                assert_eq!((header.height, header.origin_view), (2, 0));
+                assert_eq!(round.leader(), header.proposer);
+            }
             out.write_all(&height.epoch.id.context.0).unwrap();
             out.write_all(&[
                 topo.n() as u8,
@@ -191,7 +202,18 @@ fn main() {
             for i in 0..topo.n() {
                 out.write_all(&[round.in_set_a(i as u32) as u8]).unwrap();
             }
+            let counted = iroha_sumeragi::preimage::committee_digest_preimage(&height.committee);
+            sized(
+                &mut out,
+                &counted[iroha_sumeragi::preimage::TAG_COMMITTEE.len()..],
+            );
+            let layout = &height.epoch.da_layout;
             for v in [
+                u64::from(layout.chunk_size_bytes),
+                u64::from(layout.data_shards),
+                u64::from(layout.parity_shards),
+                layout.max_payload_size_bytes,
+                u64::from(layout.max_chunk_count),
                 u64::from(sc.params.max_block_bytes),
                 sc.params.block_time_ms,
                 parameters.sumeragi.max_clock_drift_ms,

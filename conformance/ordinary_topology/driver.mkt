@@ -119,6 +119,32 @@ fn check(mode: u8, snapshot: &mut [u8], schedule: &mut [u8], params: &mut [u8]) 
         }
         i += 1;
     }
+    let used = word(4) as usize;
+    if used != v.key_bytes || used > v.keys.len() {
+        return false;
+    }
+    i = 0;
+    while i < used
+        decreases used - i
+    {
+        let key_byte = byte();
+        if v.keys[i] != key_byte {
+            return false;
+        }
+        i += 1;
+    }
+    let chunk = word(8);
+    let data_shards = word(8);
+    let parity = word(8);
+    let limit = word(8);
+    let chunks = word(8);
+    if chunk != v.layout.chunk_size as u64
+        || data_shards != v.layout.data_shards as u64
+        || parity != v.layout.parity_shards as u64
+        || limit != v.layout.max_payload as u64
+        || chunks != v.layout.max_chunks as u64 {
+        return false;
+    }
     let maximum = word(8);
     let cadence = word(8);
     let drift = word(8);

@@ -1,14 +1,14 @@
--- @goal ordinary_result_commitment::size_of_preimage#s7.postcondition.1 sha256:d6bdf41c4e031efc69b72cc8d2affbe8bfedfd3a7d385df18004f2555010cb90
+-- @goal ordinary_result_commitment::size_of_preimage#s7.postcondition.1 sha256:ae516919e2af77e087886c137493e6da17b6200af6ed382e5f096a1f374ded92
 intros
 subst_vars
 simp_all <;> omega
 
--- @goal ordinary_result_commitment::size_of_preimage#s8.overflow.1 sha256:430e9074b9b23ab9ee31f8ab0e6132261527e3e3eefe82df930c6604c6c6c0ba
+-- @goal ordinary_result_commitment::size_of_preimage#s8.overflow.1 sha256:69980d1dcbbf4e44dee5256df1aeeb87b018fcbea560a76301588c1c5d23ffb2
 intros
 subst_vars
 simp_all <;> omega
 
--- @goal ordinary_result_commitment::size_of_preimage#s10.postcondition.1 sha256:09bc7657d135c74eeced4d4f6fa2ae069ade2b36197a88934712c957813b774c
+-- @goal ordinary_result_commitment::size_of_preimage#s10.postcondition.1 sha256:b237714410cceeccbb55005804ebb7e76aa0fe80fc5fcf1ea23ed9e955a75c08
 intros
 subst_vars
 simp_all <;> omega

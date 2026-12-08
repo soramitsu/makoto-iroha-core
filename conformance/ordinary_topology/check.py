@@ -28,6 +28,7 @@ def rust_reference(deps, output):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
+    parser.add_argument("--fresh-header", type=Path)
     parser.add_argument("--deps", required=True, type=Path)
     parser.add_argument("--kamotsu", required=True, type=Path)
     args = parser.parse_args()
@@ -36,6 +37,9 @@ def main():
         reference = tmp / "reference"
         rust_reference(args.deps.resolve(), reference)
         cases = subprocess.check_output([reference, args.directory.resolve()])
+        if args.fresh_header:
+            assert cases[-1:] == b"\0"
+            cases = cases[:-1] + subprocess.check_output([reference, args.directory.resolve(), args.fresh_header.resolve()])
         (tmp / "src").mkdir()
         (tmp / "src/main.mkt").write_bytes((HERE / "driver.mkt").read_bytes())
         deps = json.dumps(os.path.relpath(HERE.parents[1], tmp))
