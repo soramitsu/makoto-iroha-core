@@ -1,0 +1,255 @@
+fn byte() -> u8
+    uses io
+{
+    match read_byte() {
+        Some(v) => v,
+        None => {
+            assert false;
+            return 0;
+        }
+    }
+}
+fn word(width: usize) -> u64
+    uses io
+{
+    let mut value = 0u64;
+    let mut i: usize = 0;
+    while i < width
+        decreases width - i
+    {
+        let b = byte();
+        value |= (b as u64) << (8 * i) as u32;
+        i += 1;
+    }
+    value
+}
+fn read(data: &mut [u8], size: usize)
+    uses io
+{
+    assert size <= data.len();
+    let mut i: usize = 0;
+    while i < size
+        decreases size - i
+    {
+        let b = byte();
+        data[i] = b;
+        i += 1;
+    }
+}
+fn region(data: &mut [u8]) -> usize
+    uses io
+{
+    let n = word(4) as usize;
+    read(&mut data, n);
+    n
+}
+fn sample(
+    mode: u8,
+    block: &mut [u8],
+    world: &mut [u8],
+    params: &mut [u8],
+    map: &mut [u8],
+    expected: &mut [u8],
+    scratch: &mut [u8],
+    out: &mut [u8],
+) -> bool
+    uses io
+{
+    let mut network = [0u8; 32];
+    read(&mut network, 32);
+    let mut schema = [0u8; 32];
+    read(&mut schema, 32);
+    let mut prior = [0u8; 32];
+    read(&mut prior, 32);
+    let height = word(8);
+    let mut verdicts = [0u8; 128];
+    let count = region(&mut verdicts);
+    let used = region(&mut block);
+    let world_size = region(&mut world);
+    let params_size = region(&mut params);
+    let map_size = region(&mut map);
+    let expected_size = region(&mut expected);
+    let mut claims = [0u8; 96];
+    let got = root_fee_policy::claim(&params, params_size, &mut claims, 0);
+    let policy = match got {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut i: usize = 0;
+    while i < out.len()
+        decreases out.len() - i
+    {
+        out[i] = 37;
+        i += 1;
+    }
+    let actual = ordinary_executed_block::write(
+        &block,
+        used,
+        network,
+        height,
+        policy,
+        &verdicts,
+        count,
+        &map,
+        map_size,
+        &world,
+        world_size,
+        schema,
+        prior,
+        &mut scratch,
+        &mut out,
+    );
+    if mode >= 3 {
+        if actual != None {
+            return false;
+        }
+        i = 0;
+        while i < out.len()
+            decreases out.len() - i
+        {
+            if out[i] != 37 {
+                return false;
+            }
+            i += 1;
+        }
+        return true;
+    }
+    let size = match actual {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut equal = size == expected_size;
+    i = 0;
+    while i < size
+        decreases size - i
+    {
+        if i >= expected_size || out[i] != expected[i] {
+            equal = false;
+        }
+        i += 1;
+    }
+    equal == (mode == 1) && (size == out.len() || out[size] == 37)
+}
+fn buffers(
+    mode: u8,
+    block: &mut [u8],
+    world: &mut [u8],
+    params: &mut [u8],
+    map: &mut [u8],
+    expected: &mut [u8],
+) -> bool
+    uses io
+{
+    let scratch_size = word(4);
+    let out_size = word(4);
+    if scratch_size == 32 {
+        let checked = sample(
+            mode,
+            &mut block,
+            &mut world,
+            &mut params,
+            &mut map,
+            &mut expected,
+            &mut scratch_bytes(32),
+            &mut scratch_bytes(16384),
+        );
+        return checked;
+    }
+    if out_size == 2249 {
+        let checked = sample(
+            mode,
+            &mut block,
+            &mut world,
+            &mut params,
+            &mut map,
+            &mut expected,
+            &mut scratch_bytes(16384),
+            &mut scratch_bytes(2249),
+        );
+        return checked;
+    }
+    if out_size == 2250 {
+        let checked = sample(
+            mode,
+            &mut block,
+            &mut world,
+            &mut params,
+            &mut map,
+            &mut expected,
+            &mut scratch_bytes(16384),
+            &mut scratch_bytes(2250),
+        );
+        return checked;
+    }
+    if out_size == 3747 {
+        let checked = sample(
+            mode,
+            &mut block,
+            &mut world,
+            &mut params,
+            &mut map,
+            &mut expected,
+            &mut scratch_bytes(16384),
+            &mut scratch_bytes(3747),
+        );
+        return checked;
+    }
+    if out_size == 3748 {
+        let checked = sample(
+            mode,
+            &mut block,
+            &mut world,
+            &mut params,
+            &mut map,
+            &mut expected,
+            &mut scratch_bytes(16384),
+            &mut scratch_bytes(3748),
+        );
+        return checked;
+    }
+    let checked = sample(
+        mode,
+        &mut block,
+        &mut world,
+        &mut params,
+        &mut map,
+        &mut expected,
+        &mut scratch_bytes(16384),
+        &mut scratch_bytes(16384),
+    );
+    checked
+}
+fn main() -> u8
+    uses io
+{
+    let mut i: usize = 0;
+    while i < 255
+        decreases 255 - i
+    {
+        let mode = byte();
+        if mode == 0 {
+            print_uint(i as u64);
+            println();
+            return 0;
+        }
+        let ok = buffers(
+            mode,
+            &mut scratch_bytes(8192),
+            &mut scratch_bytes(131072),
+            &mut scratch_bytes(8192),
+            &mut scratch_bytes(8192),
+            &mut scratch_bytes(16384),
+        );
+        if !ok {
+            print_uint(i as u64);
+            println();
+            return 1;
+        }
+        i += 1;
+    }
+    1
+}

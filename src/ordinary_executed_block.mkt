@@ -1,0 +1,621 @@
+use payload::Layout;
+use compact_record::reader;
+use compact_record::field;
+use compact_record::done;
+use compact_record::count;
+
+// Copy an already validated bare span into one field of the Compact writer.
+fn range_field(w: &mut encoder::Writer, wire: &mut [u8], data: &[u8], s: Span) {
+    encoder::write_length(&mut w, &mut wire, (s.end - s.start) as u64);
+    let mut i = s.start;
+    while i < s.end
+        decreases s.end - i
+    {
+        encoder::write_word(&mut w, &mut wire, 1, data[i] as u64);
+        i += 1;
+    }
+}
+
+fn digest(data: &[u8], s: Span) -> Option<[u8; 32]> {
+    if s.start > s.end
+        || s.end > data.len()
+        || s.end - s.start != 32
+        || (data[s.end - 1] & 1) == 0 {
+        return None;
+    }
+    let mut h = [0u8; 32];
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        h[i] = data[s.start + i];
+        i += 1;
+    }
+    Some(h)
+}
+
+fn increasing(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        if a[i] != b[i] {
+            return a[i] < b[i];
+        }
+        i += 1;
+    }
+    false
+}
+
+// Rows are created by ordinary_results::write_output. Read back their fee source
+// so transcript membership can be checked without verifying a signature twice.
+fn fee_source(data: &[u8], row: Span) -> Option<[u8; 32]> {
+    let network = match compact_record::variant(&data, row, 0) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut n = reader(&data, network);
+    let index = field(&data, &mut n);
+    let result_row = field(&data, &mut n);
+    let mut tx = reader(&data, result_row);
+    let outcome = field(&data, &mut tx);
+    let legs = field(&data, &mut tx);
+    let option = field(&data, &mut tx);
+    let receipt = match payload::read_option(&data, option.start, option.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !n.ok || !tx.ok || receipt.tag != 1 || receipt.end != option.end {
+        return None;
+    }
+    let mut r = reader(&data, Span { start: receipt.start, end: receipt.end });
+    let version = field(&data, &mut r);
+    let source = field(&data, &mut r);
+    digest(&data, source)
+}
+
+// These fields have different Norito representations: raw 32-byte roots,
+// packed path bytes, and a sequence of element-framed 32-byte sibling arrays.
+fn smt_witness(map: &[u8], witness: Span) -> bool {
+    let mut r = reader(&map, witness);
+    let before = field(&map, &mut r);
+    let after = field(&map, &mut r);
+    let path = field(&map, &mut r);
+    let siblings = field(&map, &mut r);
+    if !done(&r) || before.end - before.start != 32 || after.end - after.start != 32 {
+        return false;
+    }
+    let path_bytes = match payload::read_bytes(&map, path.start, path.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if path_bytes.end != path.end {
+        return false;
+    }
+    let mut sequence = reader(&map, siblings);
+    let n = count(&map, &mut sequence);
+    let mut i: usize = 0;
+    let mut node = [0u8; 32];
+    while i < n
+        decreases n - i
+    {
+        let step = field(&map, &mut sequence);
+        let end = payload::read_array(&map, step.start, step.end, Layout::Compact, &mut node);
+        if !sequence.ok || end != Some(step.end) {
+            return false;
+        }
+        i += 1;
+    }
+    done(&sequence)
+}
+
+fn transfer_group(map: &[u8], items: Span, key: [u8; 32]) -> bool {
+    let mut v = reader(&map, items);
+    let n = count(&map, &mut v);
+    let item = field(&map, &mut v);
+    if n != 1 || !done(&v) {
+        return false;
+    }
+    let mut t = reader(&map, item);
+    let batch = field(&map, &mut t);
+    let deltas = field(&map, &mut t);
+    let authority = field(&map, &mut t);
+    let poseidon = field(&map, &mut t);
+    if !done(&t) || digest(&map, batch) != Some(key) || digest(&map, authority) == None {
+        return false;
+    }
+    let binding = match payload::read_option(&map, poseidon.start, poseidon.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if binding.tag != 1
+        || binding.end != poseidon.end
+        || digest(&map, Span { start: binding.start, end: binding.end }) == None {
+        return false;
+    }
+    let mut group = reader(&map, deltas);
+    let entries = count(&map, &mut group);
+    let delta = field(&map, &mut group);
+    if entries != 1 || !done(&group) {
+        return false;
+    }
+    let mut d = reader(&map, delta);
+    let from = field(&map, &mut d);
+    let to = field(&map, &mut d);
+    let asset = field(&map, &mut d);
+    if account_id::ed25519_key_at(&map, from.start, from.end) == None
+        || account_id::ed25519_key_at(&map, to.start, to.end) == None
+        || transfer_input::asset(&map, asset) == None {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < 5
+        decreases 5 - i
+    {
+        let q = field(&map, &mut d);
+        if transfer_input::amount(&map, q) == None {
+            return false;
+        }
+        i += 1;
+    }
+    // The execution overlay supplies the two already computed SMT witnesses.
+    let sender = field(&map, &mut d);
+    let recipient = field(&map, &mut d);
+    done(&d) && smt_witness(&map, sender) && smt_witness(&map, recipient)
+}
+
+// Store ordered keys and one used bit in the scratch tail immediately after
+// the immutable output vector. The output-cache writer reuses this storage.
+fn consume_key(scratch: &mut [u8], index: usize, keys: usize, key: [u8; 32]) -> bool {
+    let mut low: usize = 0;
+    let mut high = keys;
+    while low < high
+        decreases high - low
+    {
+        let middle = low + (high - low) / 2;
+        let at = index + 33 * middle;
+        let current = match digest(&scratch, Span { start: at + 1, end: at + 33 }) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        if current == key {
+            if scratch[at] != 0 {
+                return false;
+            }
+            scratch[at] = 1;
+            return true;
+        }
+        if increasing(&current, &key) {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    false
+}
+
+fn valid_map(
+    map: &[u8],
+    used: usize,
+    scratch: &mut [u8],
+    rows: Span,
+    verdicts: &[u8],
+    total: usize,
+    applied: usize,
+) -> bool {
+    let mut r = reader(&map, Span { start: 0, end: used });
+    let n = count(&map, &mut r);
+    let index = rows.end;
+    if !r.ok
+        || n != applied
+        || index > scratch.len()
+        || n > (scratch.len() - index) / 33
+        || total > verdicts.len() {
+        return false;
+    }
+    let mut previous = [0u8; 32];
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        let k = field(&map, &mut r);
+        let values = field(&map, &mut r);
+        let key = match digest(&map, k) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        if !r.ok || (i > 0 && !increasing(&previous, &key)) || !transfer_group(&map, values, key) {
+            return false;
+        }
+        let at = index + 33 * i;
+        scratch[at] = 0;
+        copy(&mut scratch, at + 1, &key, 0, 32);
+        previous = key;
+        i += 1;
+    }
+    if !done(&r) {
+        return false;
+    }
+    let mut output = reader(&scratch, rows);
+    let actual = count(&scratch, &mut output);
+    if !output.ok || actual != total {
+        return false;
+    }
+    i = 0;
+    let mut matched: usize = 0;
+    while i < total
+        decreases total - i
+    {
+        let row = field(&scratch, &mut output);
+        if verdicts[i] == 1 {
+            let key = match fee_source(&scratch, row) {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+            let consumed = consume_key(&mut scratch, index, n, key);
+            if !consumed {
+                return false;
+            }
+            matched += 1;
+        }
+        i += 1;
+    }
+    done(&output) && matched == n
+}
+
+fn empty_axt(predecessor: &[u8], used: usize, schema: [u8; 32], root: [u8; 32]) -> bool {
+    let mut claims = [0u8; 192];
+    let directory = b"world.space_directory_manifests";
+    let counters = b"world.axt_handle_counters";
+    let a = world_snapshot::table_count(&mut claims, 0, &directory, 0);
+    let b = world_snapshot::table_count(&mut claims, 1, &counters, 0);
+    a && b && world_snapshot::verify(&predecessor, used, schema, root, &claims, 2)
+}
+
+fn output_cache(w: &mut encoder::Writer, scratch: &mut [u8], rows: Span, total: usize) -> bool {
+    let mut r = reader(&scratch, rows);
+    let n = count(&scratch, &mut r);
+    if n != total || !r.ok {
+        return false;
+    }
+    let cache = encoder::begin_field(&mut w, &mut scratch);
+    let scheme = [1u8];
+    encoder::write_field(&mut w, &mut scratch, &scheme);
+    let leaves = encoder::begin_field(&mut w, &mut scratch);
+    encoder::write_count(&mut w, &mut scratch, n as u64);
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        let row = field(&scratch, &mut r);
+        if !r.ok {
+            return false;
+        }
+        let typed = match iroha_hash::hash_range(&scratch, row.start, row.end - row.start) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        // The serialized Merkle cache retains the domain-separated leaves.
+        let mut singleton = iroha_merkle::empty();
+        let appended = iroha_merkle::append(&mut singleton, &typed);
+        if !appended {
+            return false;
+        }
+        let leaf = match iroha_merkle::root(&singleton) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        encoder::write_field(&mut w, &mut scratch, &leaf);
+        i += 1;
+    }
+    encoder::finish_field(&mut w, &mut scratch, leaves);
+    encoder::finish_field(&mut w, &mut scratch, cache);
+    done(&r)
+}
+
+fn result_fields(
+    proposal: &[u8],
+    entries: Span,
+    network: [u8; 32],
+    height: u64,
+    header_root: [u8; 32],
+    policy: fee_receipt::Schedule,
+    verdicts: &[u8],
+    total: usize,
+    transcripts: &[u8],
+    transcript_size: usize,
+    scratch: &mut [u8],
+) -> Option<usize> {
+    let mut r = reader(&proposal, entries);
+    let n = count(&proposal, &mut r);
+    if !r.ok || n == 0 || n != total || n > verdicts.len() || n - 1 > u32::MAX as usize {
+        return None;
+    }
+    let mut inputs = iroha_merkle::empty();
+    let mut w = encoder::start(Layout::Compact, 8);
+    let group = encoder::begin_field(&mut w, &mut scratch);
+    encoder::write_count(&mut w, &mut scratch, n as u64);
+    let mut applied: usize = 0;
+    let mut i: usize = 0;
+    let mut bare = [0u8; 1024];
+    while i < n
+        decreases n - i
+    {
+        let entry = field(&proposal, &mut r);
+        let mut source = [0u8; 32];
+        let wrote = ordinary_results::write_output(
+            &proposal,
+            entry,
+            network,
+            height,
+            i as u32,
+            policy,
+            verdicts[i],
+            &mut bare,
+            &mut source,
+        );
+        let size = match wrote {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let added = iroha_merkle::append(&mut inputs, &source);
+        if !added {
+            return None;
+        }
+        range_field(&mut w, &mut scratch, &bare, Span { start: 0, end: size });
+        if verdicts[i] == 1 {
+            applied += 1;
+        }
+        i += 1;
+    }
+    if !done(&r) || iroha_merkle::root(&inputs) != Some(header_root) {
+        return None;
+    }
+    encoder::finish_field(&mut w, &mut scratch, group);
+    let start = frame::payload_start(Layout::Compact, 8);
+    let rows = match payload::read_field(&scratch, start, scratch.len(), Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let matched = valid_map(
+        &transcripts,
+        transcript_size,
+        &mut scratch,
+        rows,
+        &verdicts,
+        n,
+        applied,
+    );
+    if !matched {
+        return None;
+    }
+    let cached = output_cache(&mut w, &mut scratch, rows, n);
+    if !cached {
+        return None;
+    }
+    encoder::write_length(&mut w, &mut scratch, 8);
+    encoder::write_word(&mut w, &mut scratch, 8, n as u64);
+    range_field(&mut w, &mut scratch, &transcripts, Span { start: 0, end: transcript_size });
+    let empty = [0u8; 8];
+    encoder::write_field(&mut w, &mut scratch, &empty); // AXT envelopes
+    let snapshot = encoder::begin_field(&mut w, &mut scratch);
+    encoder::write_field(&mut w, &mut scratch, &empty); // empty policy version
+    encoder::write_field(&mut w, &mut scratch, &empty); // policy bindings
+    encoder::finish_field(&mut w, &mut scratch, snapshot);
+    encoder::write_field(&mut w, &mut scratch, &empty); // transitioned dataspaces
+    let name = b"iroha_data_model::block::payload::model::BlockResult";
+    let schema = sha256::schema_hash(&name);
+    let end = encoder::seal(&w, &mut scratch, &schema);
+    end
+}
+
+fn copy(out: &mut [u8], at: usize, source: &[u8], start: usize, end: usize)
+    requires start <= end && end <= source.len()
+    requires at <= out.len() && end - start <= out.len() - at
+{
+    let n = end - start;
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        out[at + i] = source[start + i];
+        i += 1;
+    }
+}
+
+fn assemble(
+    proposal: &[u8],
+    prefix: usize,
+    scratch: &[u8],
+    end: usize,
+    out: &mut [u8],
+) -> Option<usize> {
+    let start = frame::payload_start(Layout::Compact, 8);
+    if prefix < 41 || prefix > proposal.len() || end < start || end > scratch.len() {
+        return None;
+    }
+    let n = end - start;
+    // Both the source proposal and the sealed temporary BlockResult obey the
+    // Norito 64 MiB payload ceiling, which also bounds these sums.
+    if n > 67_108_864 || prefix - 41 > 67_108_864 {
+        return None;
+    }
+    let inner = payload::length_size(Layout::Compact, n as u64);
+    let option = 1 + inner + n;
+    let mut lengths = [0u8; 21];
+    let outer = payload::write_length(&mut lengths, 0, Layout::Compact, option as u64);
+    let tag = match outer {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    lengths[tag] = 1;
+    let middle = payload::write_length(&mut lengths, tag + 1, Layout::Compact, n as u64);
+    let size = match middle {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let total = prefix + size + n + 2;
+    if total > out.len() || total - 41 > 67_108_864 {
+        return None;
+    }
+    let a = match frame::extend_crc_range(0, &proposal, 41, prefix) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let b = match frame::extend_crc_range(a, &lengths, 0, size) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let c = match frame::extend_crc_range(b, &scratch, start, end) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let crc = frame::extend_crc(frame::extend_crc(c, 1), 0);
+    let mut header = [0u8; 41];
+    copy(&mut header, 0, &proposal, 0, 41);
+    let length = payload::write_word(&mut header, 24, 8, (total - 41) as u64);
+    let checksum = payload::write_word(&mut header, 32, 8, crc);
+    if length != Some(32usize) || checksum != Some(40usize) {
+        return None;
+    }
+    copy(&mut out, 0, &header, 0, 41);
+    copy(&mut out, 41, &proposal, 41, prefix);
+    copy(&mut out, prefix, &lengths, 0, size);
+    copy(&mut out, prefix + size, &scratch, start, end);
+    out[total - 2] = 1;
+    out[total - 1] = 0; // no commit certificate before publication
+    Some(total)
+}
+
+pub fn write(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    height: u64,
+    policy: fee_receipt::Schedule,
+    verdicts: &[u8],
+    count: usize,
+    transcripts: &[u8],
+    transcript_size: usize,
+    predecessor: &[u8],
+    predecessor_size: usize,
+    world_schema: [u8; 32],
+    parent_world: [u8; 32],
+    scratch: &mut [u8],
+    out: &mut [u8],
+) -> Option<usize> {
+    if !empty_axt(&predecessor, predecessor_size, world_schema, parent_world) {
+        return None;
+    }
+    let entries = match transfer_input::entries(&proposal, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let signed = match compact_record::signed_block(&proposal, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut r = reader(&proposal, signed);
+    let signatures = field(&proposal, &mut r);
+    let original = field(&proposal, &mut r);
+    let mut p = reader(&proposal, original);
+    let header = field(&proposal, &mut p);
+    if !r.ok || !p.ok || header.end - header.start > 512 {
+        return None;
+    }
+    let mut raw = [0u8; 512];
+    copy(&mut raw, 0, &proposal, header.start, header.end);
+    let identity = match block_header::decode(&raw, header.end - header.start) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if identity.height != height {
+        return None;
+    }
+    let materialized = result_fields(
+        &proposal,
+        entries,
+        network,
+        height,
+        identity.entry_root,
+        policy,
+        &verdicts,
+        count,
+        &transcripts,
+        transcript_size,
+        &mut scratch,
+    );
+    let end = match materialized {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let result_size = assemble(&proposal, original.end, &scratch, end, &mut out);
+    result_size
+}
+
+#[test]
+fn executed_frame_rejects_a_short_destination_before_publication() {
+    let data = [7u8; 41];
+    let mut tiny = [71u8; 1];
+    let size = assemble(&data, 41, &data, 41, &mut tiny);
+    assert size == None && tiny == [71u8; 1];
+}
+
+#[test]
+fn transcript_keys_are_consumed_once_in_execution_order() {
+    let first = [1u8; 32];
+    let second = [3u8; 32];
+    let third = [5u8; 32];
+    let absent = [7u8; 32];
+    let mut index = [0u8; 101];
+    copy(&mut index, 3, &first, 0, 32);
+    copy(&mut index, 36, &second, 0, 32);
+    copy(&mut index, 69, &third, 0, 32);
+    let right = consume_key(&mut index, 2, 3, third);
+    let left = consume_key(&mut index, 2, 3, first);
+    let repeated = consume_key(&mut index, 2, 3, first);
+    let middle = consume_key(&mut index, 2, 3, second);
+    let missing = consume_key(&mut index, 2, 3, absent);
+    assert right && left && !repeated && middle && !missing;
+    assert index[2] == 1 && index[35] == 1 && index[68] == 1;
+}

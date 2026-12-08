@@ -1,0 +1,29 @@
+use payload::Span;
+
+/// Assemble the versioned, result-bearing V1 SignedBlockWire before certificate publication.
+/// The proposal is a checked unsigned resultless Global block. The caller supplies locally
+/// executed verdicts, the governed fee schedule, and the canonical FASTPQ map calculated
+/// from the same execution overlay. Its hash keys and single-transfer grouping must match
+/// the successful input identities. Transcript balances, SMT witnesses and Poseidon digests
+/// are produced by the caller from the authenticated state transition.
+/// Empty predecessor Space Directory manifests and permanent AXT counters authenticate the
+/// empty policy snapshot for this ordinary family. Transfers and fee-paying rolled-back
+/// burns have one committed fragment each, no AXT envelopes, and no authorization transitions.
+/// Scratch holds the intermediate BlockResult. On refusal out keeps its original bytes.
+pub fn write(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    height: u64,
+    policy: fee_receipt::Schedule,
+    verdicts: &[u8],
+    count: usize,
+    transcripts: &[u8],
+    transcript_size: usize,
+    predecessor: &[u8],
+    predecessor_size: usize,
+    world_schema: [u8; 32],
+    parent_world: [u8; 32],
+    scratch: &mut [u8],
+    out: &mut [u8],
+) -> Option<usize>;
