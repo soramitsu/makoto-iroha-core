@@ -1,0 +1,104 @@
+fn number() -> u64
+    uses io
+{
+    let mut number_value = 0u64;
+    let mut i = 0u32;
+    while i < 8
+        decreases 8 - i
+    {
+        let next = read_byte();
+        let byte = match next {
+            Some(v) => v,
+            None => {
+                return u64::MAX;
+            }
+        };
+        number_value = number_value | ((byte as u64) << (8 * i));
+        i += 1;
+    }
+    number_value
+}
+
+fn expected(word: u64) -> Option<u64> {
+    if word == u64::MAX { None } else { Some(word) }
+}
+
+fn check(tag: u8) -> bool
+    uses io
+{
+    let word = number();
+    if tag == 1 {
+        let count = number();
+        let after = number();
+        if mint_budget::consume(word, count) != expected(after) {
+            return false;
+        }
+    }
+    let size = read_byte();
+    let n = match size {
+        Some(v) => v as usize,
+        None => {
+            return false;
+        }
+    };
+    let mut bytes = [0u8; 12];
+    if n > bytes.len() {
+        return false;
+    }
+    let mut i = 0usize;
+    while i < n
+        decreases n - i
+    {
+        let next = read_byte();
+        bytes[i] = match next {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        i += 1;
+    }
+    let decoded = mint_budget::read(&bytes, payload::Span { start: 0, end: n });
+    if tag == 2 {
+        return decoded == expected(word);
+    }
+    let mut encoded = [0u8; 12];
+    let written = mint_budget::write(word, &mut encoded);
+    if n == 0 {
+        return written == None && encoded == bytes;
+    }
+    decoded == Some(word) && written == Some(n) && encoded == bytes
+}
+
+fn main() -> u8
+    uses io
+{
+    let mut count = 0u64;
+    while count < 100000
+        decreases 100000 - count
+    {
+        let next = read_byte();
+        let tag = match next {
+            Some(v) => v,
+            None => {
+                return 1;
+            }
+        };
+        if tag == 0 {
+            print_uint(count);
+            println();
+            return if count > 0 { 0u8 } else { 1u8 };
+        }
+        if tag > 2 {
+            return 1;
+        }
+        let ok = check(tag);
+        if !ok {
+            print_uint(count);
+            println();
+            return 2;
+        }
+        count += 1;
+    }
+    1
+}

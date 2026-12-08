@@ -1,0 +1,359 @@
+-- @goal mint_budget::consume#d.spec_wf.1 sha256:808251b691b22234d38d68c34c55352b0adf4c2645414dba0b239d5bdb651f7a
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#d.spec_wf.2 sha256:f92748e531938fdf48b0d23ec329139d021006cc7600f3d8c23cf2fba536fcc2
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#d.spec_wf.3 sha256:87fd1bdb3a8d491cad875d6e377f68a19fca49593bc805e5bf0a03928f2b59bf
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#d.spec_wf.4 sha256:1bca09d4593bf5e3604ef52c79a4c030dd2d0d2ba2ee033295451e254574e80d
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#d.spec_wf.5 sha256:39bb723764581592a5116f079786f7ee8ffc8eb9d3ab30e3f0d75f7e6060cb1c
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#d.spec_wf.6 sha256:d55e81bc199d606323c4792f9982fe86c3ba47f75fbc63d6bd97ca86b5e9acb1
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#d.spec_wf.7 sha256:fc462606b05e218632b9abc4a983bc4a92b77b11beed25f0ab236fe568a2ad09
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#d.spec_wf.8 sha256:5947b35654d8ee5c708d022a3b7da69c31dedb85c05a1e0ba7c20f27367c6b26
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s3.postcondition.1 sha256:5d20448eabff52142fbcb2ed5a255e23f2342a548abebb1fd1b43804cafb54ac
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s3.postcondition.2 sha256:0fd54d5f6192266222e1c62a095d9b6e1f2cb6b54c6b2cd7b43c24f28eee5a36
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s3.postcondition.3 sha256:6b48ab9aec8d970ed99733de26e7099e4ed67085071d878b8d63e581a423bf6b
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s3.postcondition.4 sha256:b3d332b5aa6582acb3bcd5c50be34760254882dabe76bc499ccfef9d1ba182b9
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s3.postcondition.5 sha256:adf7084142775eed9d9cf7f307368616b928b7875416d46244830cfe592d35a8
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s3.postcondition.6 sha256:8f3d4d97a8cdd0dd554d1d39c71a4631cd5402c4c7580ac4603c172d0e189360
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s3.postcondition.7 sha256:4536fea87aaa1ae7bf86bc96c04a026d4b9f1aea5e00468a07cf3eef3e59bed0
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s3.postcondition.8 sha256:6be70d2ef7e19c6c602a45b78f0dcf7120833492097b5d095251f8ec8725d915
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s3.postcondition.9 sha256:58c7799d7f4ac456d05edbf3b31c2af934f888f2addcfc9899a714876abb612c
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s3.postcondition.10 sha256:24588894e58cdafe3c70e5c5509a3d9f3aba08cf50b7905d7d5b42fd6d7e42ce
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s13.postcondition.1 sha256:43ff0d5f18d80d1160a264e7bed2e61f263f7a220e090b9d4eb912c0d8e64fa2
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s13.postcondition.2 sha256:15c51b3952f695b2937777dc2bf81cde6ca79cbca9b633b589ab2bf25442f23b
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s13.postcondition.3 sha256:251042a4bacb64bbc046f455e5608200e9acc914edd567f742b8f17774f6a12a
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s13.postcondition.4 sha256:55c3760217f9c2903b2aecca7ed49b53eed06d77c07b3ded2aa96b9cb7dd8523
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s13.postcondition.5 sha256:1fc6fd6f5ead32ec83c4b08a27473c529d7847b1c13b1a876e8cb7b01e307599
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s13.postcondition.6 sha256:4a873d1448086685f5ae2850762d55d63dbb555ba27ecd5b49df4e25e23d6145
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s13.postcondition.7 sha256:b10a3554e83d192cead11a82becea70f27c6bf57c5c6f503cd63fc702f4c76a7
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s13.postcondition.8 sha256:924914826907cbfc4fa81d194174c11f09267100875124dbc86fe34c716e0a1e
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s13.postcondition.9 sha256:7bab57c3992bdbced2fb7c22d5dfe6064f5ff97f7b50601c086b89e0fcc3f23d
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s13.postcondition.10 sha256:6e644a124f83c5cefa5dc95d835898fef0d7e0cfa171a29b031ed331f466abe1
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s22.postcondition.1 sha256:694257392c37293fec3f98c9f1bd8aba7b7b0835fcc09b766da91b036583e874
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s22.postcondition.2 sha256:8020e705cc74a360fdc9dbcc782ad45591b24a2997e3c6054a64c7296a87fa34
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s22.postcondition.3 sha256:7ba00894c27611a0385270bcc7edee2bfa7692c096e28e2375ab0bff703305a8
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s22.postcondition.4 sha256:7b77abbd18d6f3fcd1d2d84918eb82a66f6dd4cade903774608c2e5b6c53102b
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s22.postcondition.5 sha256:3b52f9963a89c8de5319e95fc8bce8c497b053e46cb1ad2e5eabc1ec7e6ff6e9
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s22.postcondition.6 sha256:9eff7343406e9ce03f6777d80d64f4c1648ec30ee7fdc8cda32fe4c6a264c17a
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s22.postcondition.7 sha256:f5a4391cb9106a5a2a6dcf6029bd49f475995185d77205a91dfdbb3ecbee95bd
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s22.postcondition.8 sha256:77ce660048259282fba510c377dab7c72ef59e655c5dabb79f4b1614a4e53c89
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s22.postcondition.9 sha256:8f04df9cfa39002b92929c358a3edc8aa3651d9cf7963087dabc8128d303a115
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s22.postcondition.10 sha256:e064a4bff2857b8bfa2b895346ce16611b883e8b239e1fe8587d632a44a0c959
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s30.div_zero.1 sha256:3ff6cc78dbd9954ed78952f77000e2575a005838b46796245b09f1b6f1ff2cff
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s35.postcondition.1 sha256:dcfa275add29b6f1498835bcc4450d04ece668dc3d7ed35cd4b25df6eab14ed3
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s35.postcondition.2 sha256:b38f0ab5a48b9049af38c712aa9a668853428528f43cfd8431cac098b2511ff2
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s35.postcondition.3 sha256:064a0a59a3574a225521ae205dad733136769fb8aeefd3dbcb1f6ba15cd0d605
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s35.postcondition.4 sha256:7802f6f38ccfd3bf721703a8998818761de18838284b5ccf54839606302891b8
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s35.postcondition.5 sha256:8ca82565d7ff9fd6f1a503e68c6828e241b3112b019c37f2569b9e76cc08629c
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s35.postcondition.6 sha256:a2f64f83d7a2161b6eb7cdfe304ee774a518b3d0f8bc007b48f88de2b11f57c5
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s35.postcondition.7 sha256:6687b05f87535670b611b3f8d760562615cc9e8bcf6d28a350ba34e26950a970
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s35.postcondition.8 sha256:1799e3a63c43bc5501d6dd91904ea5e5be80e830160401365f6141ddab512b02
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s35.postcondition.9 sha256:c0c62d9bc62ddd7f496eb66f41d1823bc0ec72915b9b943ca89ef3f7f5d23fa2
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s35.postcondition.10 sha256:995605c9a8a797cebdc7596f04788ee8316252d71d76fccad7257915d0849340
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s36.div_zero.1 sha256:dbc8d0e49bfad01ec2d0c4d944e33a5ce7b44497314800c2e34b69d40f70a089
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s40.postcondition.1 sha256:8ca4d297301a0da1cdffead54ec51c66c409a19285590653ac8db2f082a7a418
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s40.postcondition.2 sha256:744dfa506663bb51ac6df45819e990492535589a1f87f21510c8b5786cc3fd46
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s40.postcondition.3 sha256:f3f18c46a299a7df5ea7c922a05f2b4f548476c880ab3765c02c6eb2b9822caf
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s40.postcondition.4 sha256:b8e971a82317382ad448fb70789f7ab903c68e99ce9e44ee714e319f6867d53b
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s40.postcondition.5 sha256:127f65e0c432a7c5cf1f1f9fffbae0b703b13f97e68760cc922e198d24826dee
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s40.postcondition.6 sha256:9b5157778eda26c80cf985f4be516812e2ae355ca10880cee14d9abc3f947d13
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s40.postcondition.7 sha256:c8bf6033b7846bbe9d2aac309c4658146c89616034430f67b627d16025e4f8dc
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s40.postcondition.8 sha256:1226e435d424e761f3db9e04b1d0d5d59162783e7e3f034ddfbb7c4eb2794268
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s40.postcondition.9 sha256:bb1aaabdc88e52d9856bea73ec85e5db92b7a8e6dde8d4ca0b57819eb7f663e3
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s40.postcondition.10 sha256:3dc8786e9a37e3e711c62c9a827667b5a4d83ea135e1aee3155c0bfdc000af1b
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s44.overflow.1 sha256:f2976fb0f1c001171b5fc97241d30c89fd7e092a20d8fe33228f72158b352648
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s45.overflow.1 sha256:473f1afc7d8fc08c3f873a5ddd4a90e969fe9d6b76920b958f6d9edd29128265
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s47.postcondition.1 sha256:18470b24115fcd1fc6c6d1a7d4ed74e2eb5407d532bdcd795b63ebd9438e5729
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s47.postcondition.2 sha256:3b7d6bcf33c99610f5a1eba1301137e6bf46cf7c90903186f1f9718f800b5a5a
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s47.postcondition.3 sha256:62a45b7fa0430323886b76d77c2b1b25ad1a153ba5c48e927c4890228d374fd9
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s47.postcondition.4 sha256:d9cbc5868ef31f1498342faa6c589fa12be98024728ca7649af6763fc8f9c706
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s47.postcondition.5 sha256:737acefa6e476136cbbd5741407213d65557cdd5e6e4da86ecdb4c83931ef9ac
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s47.postcondition.6 sha256:906ade8def7bc24da15890d32b9898684a2fc952ec33b3f59f49b17fde241b7d
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s47.postcondition.7 sha256:f9ad9b0b8f417029d834c0f39524852c8617c9a362af260c8815dcdf6d56a745
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s47.postcondition.8 sha256:7b6c4ff0fe376950f909ef33c002ee6b78ba30a448212ee6f067c13c5871b83e
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s47.postcondition.9 sha256:e0d98f00ab78724be19919b93fe3dfd682968d809064ce38d1f5793b988c153c
+intros
+subst_vars
+first | omega | grind
+
+-- @goal mint_budget::consume#s47.postcondition.10 sha256:e276fd86a8a39d407a12bb3b06f7e6a2d11a46e7c533cb964dba74894ae3a452
+intros
+subst_vars
+first | omega | grind

@@ -6,8 +6,14 @@ pub struct Table {
     ids: [u8; 2048],
     magnitudes: [u8; 8192],
     scales: [u32; 128],
+    budgets: [u64; 128],
 }
 pub fn empty() -> Table;
 pub fn id_at(table: &Table, i: usize) -> Option<[u8; 16]>;
 pub fn amount(table: &Table, id: [u8; 16]) -> Option<Quantity>;
 pub fn set(table: &mut Table, id: [u8; 16], amount: Quantity) -> bool;
+
+/// Set a definition's authenticated opening supply and issuance budget together.
+pub fn seed(table: &mut Table, id: [u8; 16], amount: Quantity, budget: u64) -> bool;
+/// Advance one accepted mint and report whether the final token was consumed.
+pub fn issued(table: &mut Table, id: [u8; 16]) -> Option<bool>;

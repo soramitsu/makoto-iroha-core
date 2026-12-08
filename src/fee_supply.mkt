@@ -208,6 +208,30 @@ pub fn materialize_total(
             return None;
         }
     };
+    let budget = match mint_budget::read(&definition, fields.mintable) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let written = materialize_issuance(&definition, used, id, total, budget, &mut output);
+    written
+}
+
+pub fn materialize_issuance(
+    definition: &[u8],
+    used: usize,
+    id: [u8; 16],
+    total: Quantity,
+    budget: u64,
+    output: &mut [u8],
+) -> Option<usize> {
+    let fields = match asset_rows::definition_fields(&definition, used, id) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
     if total.scale > fields.scale || original(&definition, fields) == None {
         return None;
     }
@@ -219,9 +243,24 @@ pub fn materialize_total(
             return None;
         }
     };
-    // Each span is bounded by the input. The normalized alias is a compact None.
-    let kept = used - (fields.alias.end - fields.alias.start) - (fields.supply.end - fields.prefix);
-    if kept > output.len() || n + 3 > output.len() - kept {
+    let mut allowance = [0u8; 10];
+    let encoded_result = mint_budget::write(budget, &mut allowance);
+    let m = match encoded_result {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    // Canonical budget variants occupy a single compact length prefix.
+    if mint_budget::read(&definition, fields.mintable) == None || fields.mintable.start == 0 {
+        return None;
+    }
+    let mint_start = fields.mintable.start - 1;
+    let kept = used
+        - (fields.alias.end - fields.alias.start)
+        - (fields.supply.end - fields.prefix)
+        - (fields.mintable.end - mint_start);
+    if kept > output.len() || n + m + 4 > output.len() - kept {
         return None;
     }
     let mut at: usize = 0;
@@ -234,6 +273,18 @@ pub fn materialize_total(
             output[at + 1] = 0;
             at += 2;
             i = fields.alias.end;
+        } else if i == mint_start {
+            output[at] = m as u8;
+            at += 1;
+            let mut j: usize = 0;
+            while j < m
+                decreases m - j
+            {
+                output[at] = allowance[j];
+                at += 1;
+                j += 1;
+            }
+            i = fields.mintable.end;
         } else if i == fields.prefix {
             output[at] = n as u8;
             at += 1;

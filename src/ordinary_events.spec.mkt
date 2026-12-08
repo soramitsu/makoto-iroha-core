@@ -15,7 +15,8 @@
 /// debit. The final event carries the block time interval. If the child clock
 /// regresses, its timestamp anchors a zero-length interval.
 /// An ordinary mint creates a missing holding at zero, changes total supply, and emits
-/// the credit. A burn changes total supply before the debit. Both precede the fee,
+/// the credit. Exhaustion appends MintabilityChangedDetailed with the signed
+/// authority after the credit. A burn changes total supply before the debit. Both precede the fee,
 /// including when the same definition supplies both currencies.
 /// The transaction inputs must be authority-signed and the fee must fit the
 /// signed payer limit. Refusal leaves event_count untouched.

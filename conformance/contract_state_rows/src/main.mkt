@@ -1,0 +1,123 @@
+fn word() -> Option<usize>
+    uses io
+{
+    let mut n = 0usize;
+    let mut i = 0usize;
+    while i < 4
+        decreases 4 - i
+    {
+        let byte = read_byte();
+        let b = match byte {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        n = n | ((b as usize) << ((8 * i) as u32));
+        i += 1;
+    }
+    Some(n)
+}
+fn fill(dest: &mut [u8], size: usize) -> bool
+    uses io
+{
+    if size > dest.len() {
+        return false;
+    }
+    let mut i = 0usize;
+    while i < size
+        decreases size - i
+    {
+        let byte = read_byte();
+        dest[i] = match byte {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        i += 1;
+    }
+    true
+}
+fn word_or_end() -> usize
+    uses io
+{
+    let raw = word();
+    match raw {
+        Some(v) => v,
+        None => 0xfffffffe,
+    }
+}
+fn one(world: &[u8], nw: usize, n: usize) -> bool
+    uses io
+{
+    let m = word_or_end();
+    let verified = word_or_end();
+    let wanted = word_or_end();
+    let mut scope = [0u8; 32];
+    let mut root = [0u8; 32];
+    let mut id = [0u8; 32];
+    let mut hash = [0u8; 32];
+    let mut logical = [0u8; 16384];
+    let mut original = [0u8; 512];
+    let a = fill(&mut scope, 32);
+    let b = fill(&mut root, 32);
+    let c = fill(&mut id, 32);
+    let d = fill(&mut hash, 32);
+    let e = fill(&mut logical, n);
+    let f = fill(&mut original, m);
+    if !a || !b || !c || !d || !e || !f {
+        return false;
+    }
+    let key = contract_state_rows::key(scope, &logical, 0, n);
+    if (id == [0u8; 32] && key != None) || (id != [0u8; 32] && key != Some(id)) {
+        return false;
+    }
+    let row = match contract_state_rows::read(&world, nw, root, scope, &logical, 0, n) {
+        Some(v) => v,
+        None => {
+            return verified == 0 && wanted == 0xffffffff;
+        }
+    };
+    if verified != 1 || contract_state_rows::content(&row) != hash {
+        return false;
+    }
+    match contract_state_rows::open_value(&row, &original, m) {
+        Some(v) => v.start == 8 && v.end == m && wanted == m - 8,
+        None => wanted == 0xffffffff,
+    }
+}
+fn run(world: &mut [u8]) -> u8
+    uses io
+{
+    let nw = word_or_end();
+    let loaded = fill(&mut world, nw);
+    if !loaded {
+        return 1;
+    }
+    let mut count = 0usize;
+    while count < 1000
+        decreases 1000 - count
+    {
+        let n = word_or_end();
+        if n == 0xffffffff {
+            print_uint(count as u64);
+            println();
+            return 0;
+        }
+        let ok = one(&world, nw, n);
+        if !ok {
+            print_uint(count as u64);
+            println();
+            return 2;
+        }
+        count += 1;
+    }
+    1
+}
+
+fn main() -> u8
+    uses io
+{
+    run(&mut scratch_bytes(262144))
+}

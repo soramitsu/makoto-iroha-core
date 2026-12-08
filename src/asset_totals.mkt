@@ -1,5 +1,11 @@
 pub fn empty() -> Table {
-    Table { count: 0, ids: [0u8; 2048], magnitudes: [0u8; 8192], scales: [0u32; 128] }
+    Table {
+        count: 0,
+        ids: [0u8; 2048],
+        magnitudes: [0u8; 8192],
+        scales: [0u32; 128],
+        budgets: [0u64; 128],
+    }
 }
 pub fn id_at(table: &Table, i: usize) -> Option<[u8; 16]> {
     if i >= table.count || i >= 128 {
@@ -70,4 +76,35 @@ pub fn set(table: &mut Table, id: [u8; 16], amount: Quantity) -> bool {
         j += 1;
     }
     true
+}
+
+pub fn seed(table: &mut Table, id: [u8; 16], amount: Quantity, budget: u64) -> bool {
+    if mint_budget::consume(budget, 0) != Some(budget) {
+        return false;
+    }
+    let added = set(&mut table, id, amount);
+    if !added {
+        return false;
+    }
+    let i = index(&table, id);
+    if i >= 128 {
+        return false;
+    }
+    table.budgets[i] = budget;
+    true
+}
+
+pub fn issued(table: &mut Table, id: [u8; 16]) -> Option<bool> {
+    let i = index(&table, id);
+    if i >= table.count || i >= 128 {
+        return None;
+    }
+    let next = match mint_budget::consume(table.budgets[i], 1) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    table.budgets[i] = next;
+    Some(next == 2)
 }

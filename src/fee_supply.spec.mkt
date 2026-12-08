@@ -45,3 +45,14 @@ pub fn settle_verdict(business: u8, admission_funded: bool, overlay_funded: bool
     ensures admission_funded && !overlay_funded && business == 1 ==> result == Some(130u8)
     ensures !overlay_funded && business != 1 ==> result == None
     ensures result == Some(1u8) ==> admission_funded && overlay_funded && business == 1;
+
+/// Persist the Global definition after execution, with its exact remaining issuance
+/// policy and total quantity, preserving the other fields and normalizing the alias.
+pub fn materialize_issuance(
+    definition: &[u8],
+    used: usize,
+    id: [u8; 16],
+    total: Quantity,
+    budget: u64,
+    output: &mut [u8],
+) -> Option<usize>;

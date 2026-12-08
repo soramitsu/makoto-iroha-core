@@ -99,7 +99,7 @@ fn outcome(
             return false;
         }
     } else {
-        if verdict < 131 || verdict > 144 || rejected == 0 || rejected as usize > batch.count {
+        if verdict < 131 || verdict > 146 || rejected == 0 || rejected as usize > batch.count {
             return false;
         }
         let mut cursor = batch;
@@ -142,7 +142,7 @@ fn outcome(
                         return false;
                     }
                 };
-                if verdict >= 143 {
+                if verdict == 143 || verdict == 144 {
                     if leg.kind != Kind::Transfer
                         || (leg.amount == quantity::zero()) != (verdict == 143) {
                         return false;
@@ -158,6 +158,11 @@ fn outcome(
                             }
                         };
                     }
+                }
+                if verdict >= 145
+                    && (leg.kind != Kind::Mint
+                        || (leg.amount == quantity::zero()) != (verdict == 145)) {
+                    return false;
                 }
                 if (verdict == 142
                     && (leg.kind != Kind::Transfer || leg.asset.holder == batch.authority))
@@ -283,6 +288,9 @@ fn outcome(
             }
             encoder::finish_field(&mut w, &mut wire, target);
             encoder::finish_field(&mut w, &mut wire, repeated);
+        } else if verdict == 146 {
+            encoder::write_tag(&mut w, &mut wire, 5); // InstructionExecutionError::Mintability
+            word_field(&mut w, &mut wire, 4, 0); // MintUnmintable
         } else if verdict == 144 {
             encoder::write_tag(&mut w, &mut wire, 3); // InstructionExecutionError::Find
             let detail = encoder::begin_field(&mut w, &mut wire);
@@ -316,7 +324,10 @@ fn outcome(
         } else {
             encoder::write_tag(&mut w, &mut wire, 10); // InvariantViolation
             let detail = encoder::begin_field(&mut w, &mut wire);
-            if verdict == 143 {
+            if verdict == 145 {
+                let message = b"asset mint amount must be non-zero";
+                encoder::write_string(&mut w, &mut wire, &message);
+            } else if verdict == 143 {
                 let message = b"asset transfer amount must be non-zero";
                 encoder::write_string(&mut w, &mut wire, &message);
             } else if verdict == 130 {
@@ -435,7 +446,7 @@ pub fn add_gas(total: u64, cost: u64) -> Option<u64> {
 fn permits_decision(kind: OperationKind, code: u8) -> bool {
     match kind {
         OperationKind::Transfer => code == 0 || code == 130 || (code >= 142 && code <= 144),
-        OperationKind::Mint => code == 137 || code == 130,
+        OperationKind::Mint => code == 137 || code == 130 || code == 145 || code == 146,
         OperationKind::Burn => code == 138 || code == 130,
         OperationKind::Register => code == 131 || code == 132,
         OperationKind::Metadata => code >= 133 && code <= 136,

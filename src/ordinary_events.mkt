@@ -14,6 +14,7 @@ const CREATED: u32 = 0;
 const ADDED: u32 = 2;
 const REMOVED: u32 = 3;
 const TRANSFERRED: u32 = 4;
+const MINTABILITY_CHANGED_DETAILED: u32 = 5;
 const TOTAL_QUANTITY_CHANGED: u32 = 6;
 
 // The typed leaf hashes the bare compact EventBox. The writer owns the alignment
@@ -70,7 +71,8 @@ fn data_event(
     encoder::write_tag(&mut w, &mut wire, kind);
     let body = encoder::begin_field(&mut w, &mut wire);
     encoder::write_field(&mut w, &mut wire, &first);
-    if second.len() != 0 {
+    let closed = group == ASSET_DEFINITION && kind == MINTABILITY_CHANGED_DETAILED;
+    if second.len() != 0 && !closed {
         encoder::write_field(&mut w, &mut wire, &second);
     }
     encoder::write_length(&mut w, &mut wire, size as u64);
@@ -80,6 +82,9 @@ fn data_event(
     {
         encoder::write_word(&mut w, &mut wire, 1, q[i] as u64);
         i += 1;
+    }
+    if closed {
+        encoder::write_field(&mut w, &mut wire, &second);
     }
     encoder::finish_field(&mut w, &mut wire, body);
     encoder::finish_field(&mut w, &mut wire, category);
@@ -480,7 +485,39 @@ pub fn root_with_removed(
             return None;
         }
     };
-    let primary = asset_totals::set(&mut totals, selected, business_supply);
+    let selected_fields = match asset_rows::definition_fields(
+        &definition,
+        definition_size,
+        selected,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let fees_fields = match asset_rows::definition_fields(&fee_definition, fee_size, policy.asset) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let selected_budget = match mint_budget::read(&definition, selected_fields.mintable) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let fees_budget = match mint_budget::read(&fee_definition, fees_fields.mintable) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let fee_entry = asset_totals::seed(&mut totals, policy.asset, supply, fees_budget);
+    if !fee_entry {
+        return None;
+    }
+    let primary = asset_totals::seed(&mut totals, selected, business_supply, selected_budget);
     if !primary {
         return None;
     }
@@ -621,6 +658,40 @@ pub fn root_with_removed(
                             return None;
                         }
                         emitted += 2 + creates as u64;
+                        if mint {
+                            let encoded_result = asset_totals::issued(&mut totals, id);
+                            let closed = match encoded_result {
+                                Some(v) => v,
+                                None => {
+                                    return None;
+                                }
+                            };
+                            if closed {
+                                let mut authority = [0u8; 79];
+                                let who = peer_id::write_ed25519(
+                                    &mut authority,
+                                    4,
+                                    &batch.authority,
+                                );
+                                let mut key = [0u8; 32];
+                                let end = payload::write_array(&mut key, 0, Layout::Compact, &id);
+                                if who != Some(79usize) || end != Some(32usize) {
+                                    return None;
+                                }
+                                let event = data_event(
+                                    &mut tree,
+                                    ASSET_DEFINITION,
+                                    MINTABILITY_CHANGED_DETAILED,
+                                    &key,
+                                    &authority,
+                                    leg.amount,
+                                );
+                                if !event {
+                                    return None;
+                                }
+                                emitted += 1;
+                            }
+                        }
                     }
                 } else if !by_instruction && creates != 0 {
                     return None;

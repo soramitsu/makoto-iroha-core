@@ -67,6 +67,7 @@ pub fn write_receipt(
 /// unauthorized grant or revoke (141) carries the executor's issuer refusal. A foreign
 /// transfer (142), a zero transfer (143) or a missing source holding (144) binds the
 /// signed failing instruction. The missing holding includes its exact physical AssetId.
+/// Zero mints (145) and mints after exhaustion (146) retain the native typed error.
 /// Refusal leaves both destinations untouched.
 pub fn write_output(
     proposal: &[u8],

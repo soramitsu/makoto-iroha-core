@@ -1,0 +1,22 @@
+use payload::Span;
+
+/// Decode the complete canonical Mintable field to its registration word. The low
+/// two bits distinguish unlimited, once, closed, and a positive u32 limited budget.
+pub fn read(data: &[u8], value: Span) -> Option<u64>;
+/// Write the bare Norito Mintable variant. Invalid words and short buffers preserve out.
+pub fn write(word: u64, out: &mut [u8]) -> Option<usize>;
+/// Consume a count of successful Mint instructions independent of the minted quantity.
+/// A full budget closes, a partial limited budget retains its original variant.
+pub fn consume(word: u64, count: u64) -> Option<u64>
+    ensures word == 0 ==> result == Some(0u64)
+    ensures word <= 2 && count == 0 ==> result == Some(word)
+    ensures word == 1 && count == 1 ==> result == Some(2u64)
+    ensures word == 1 && count > 1 ==> result == None
+    ensures word > 2 && (word < 7 || word % 4 != 3) ==> result == None
+    ensures word == 2 && count > 0 ==> result == None
+    ensures word > 17179869183 ==> result == None
+    ensures word >= 7 && word <= 17179869183 && word % 4 == 3 && count > word / 4 ==> result == None
+    ensures word >= 7 && word <= 17179869183 && word % 4 == 3 && count == word / 4
+        ==> result == Some(2u64)
+    ensures word >= 7 && word <= 17179869183 && word % 4 == 3 && count < word / 4
+        ==> result == Some((word - count * 4) as u64);
