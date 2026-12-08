@@ -1,0 +1,62 @@
+fn byte() -> u8
+    uses io
+{
+    match read_byte() {
+        Some(n) => n,
+        None => { assert false; return 0; }
+    }
+}
+
+fn word() -> u64
+    uses io
+{
+    let mut value = 0u64;
+    let mut i: usize = 0;
+    while i < 8
+        decreases 8 - i
+    {
+        let x = byte();
+        value |= (x as u64) << ((i * 8) as u32);
+        i += 1;
+    }
+    value
+}
+
+fn read(data: &mut [u8], n: usize)
+    uses io
+{
+    assert n <= data.len();
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        data[i] = byte();
+        i += 1;
+    }
+}
+
+fn main() -> u8
+    uses io
+{
+    let mut network = [0u8; 32];
+    read(&mut network, 32);
+    let height = word();
+    let mut original = [0u8; 32768];
+    let n = word() as usize;
+    read(&mut original, n);
+    let mut parameters = [0u8; 8192];
+    let size = word() as usize;
+    read(&mut parameters, size);
+    let mut next = [0u8; 32768];
+    let ok = retained_schedule::advance(&original, n, height, network, &parameters, size, &mut next);
+    if !ok { return 1; }
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        let expected = byte();
+        if next[i] != expected { return 2; }
+        i += 1;
+    }
+    0
+}

@@ -122,3 +122,9 @@ workspace with `--rlib "$IROHA_CORE_RLIB" --kamotsu "$KAMOTSU"`.
 ## Registered proof evidence
 
 The [generic VerifyProof comparison](conformance/proof_registry/README.md) verifies the complete predecessor key registry and a retained successor proof receipt in the certified World. The verifier independently consumes the original envelope and the selected registry key.
+
+### Retained consensus schedule
+
+`retained_schedule::advance` advances an authenticated three-ready-slot World schedule by one height within the same authorized epoch. The already scheduled records govern the first two successor slots. The live Sumeragi parameters govern the last slot, two heights after the executing block. Authority credentials, epoch context and every surrounding compact extent remain byte-identical for this transition. The function checks the computed height and network, the authorization interval, retry interval and payload limits. Boundary windows require the separate native election step.
+
+The conformance driver compares both certified ordinary heights with stock Rust and exercises a validated schedule with three distinct payload limits. From the node checkout, pass the output directory of `makoto_certified_world_execution` to `python3 libraries/iroha_core/conformance/retained_schedule/check.py --kamotsu .toolchain/target-observer/release/kamotsu --fixtures DIR`.

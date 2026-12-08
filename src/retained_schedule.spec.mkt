@@ -1,0 +1,16 @@
+/// Advance the three ready slots of an authenticated ordinary epoch window from
+/// h-1 through h+1 to h through h+2. The caller authenticates the complete original
+/// schedule and Parameters at the parent World root. All three epoch contexts must
+/// be identical and authorize the new window. At h and h+1 the scheduled parameter
+/// records survive byte for byte. At h+2 use the six live Sumeragi parameters.
+/// This operation applies to instructions that leave Parameters unchanged.
+/// On success the first used bytes of next hold the compact successor bare value.
+pub fn advance(
+    schedule: &[u8],
+    used: usize,
+    height: u64,
+    network: [u8; 32],
+    parameters: &[u8],
+    params_size: usize,
+    next: &mut [u8],
+) -> bool;

@@ -1,0 +1,245 @@
+use payload::Span;
+use compact_record::Reader;
+
+fn equal(data: &[u8], a: Span, other: &[u8], b: Span) -> bool {
+    if a.end - a.start != b.end - b.start {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < a.end - a.start
+        decreases a.end - a.start - i
+    {
+        if data[a.start + i] != other[b.start + i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn number(data: &[u8], r: &mut Reader, width: usize) -> Option<u64> {
+    let s = compact_record::field(&data, &mut r);
+    if !r.ok {
+        return None;
+    }
+    compact_record::word(&data, s, width)
+}
+
+// The authenticated retained World owns the canonical committee, PoPs and epoch.
+// A continuation copies those exact bytes and has no authority to cross the end.
+fn payload_limit(data: &[u8], context: Span, network: [u8; 32], height: u64) -> Option<u64> {
+    let mut r = compact_record::reader(&data, context);
+    let layout = compact_record::field(&data, &mut r);
+    let version = number(&data, &mut r, 2);
+    let net = compact_record::field(&data, &mut r);
+    let mode = number(&data, &mut r, 4);
+    let auth = compact_record::field(&data, &mut r);
+    let roster = compact_record::field(&data, &mut r);
+    let seed = compact_record::field(&data, &mut r);
+    if !compact_record::done(&r)
+        || version != Some(1u64)
+        || (mode != Some(0u64) && mode != Some(1u64))
+        || !equal(&data, net, &network, Span { start: 0, end: 32 })
+        || roster.start == roster.end
+        || seed.end - seed.start != 32 {
+        return None;
+    }
+    let mut ar = compact_record::reader(&data, auth);
+    let av = number(&data, &mut ar, 2);
+    let an = compact_record::field(&data, &mut ar);
+    let epoch = number(&data, &mut ar, 8);
+    let first = number(&data, &mut ar, 8);
+    let last = number(&data, &mut ar, 8);
+    if av != Some(1u64) || epoch == None || !equal(&data, an, &data, net) {
+        return None;
+    }
+    match first {
+        Some(f) => {
+            if f == 0 || height - 1 < f {
+                return None;
+            }
+        }
+        None => {
+            return None;
+        }
+    }
+    match last {
+        Some(l) => {
+            if height + 2 > l {
+                return None;
+            }
+        }
+        None => {
+            return None;
+        }
+    }
+    // DataAvailabilityLayout: encoding, chunk size, data and parity shards, max bytes, max chunks.
+    let mut dr = compact_record::reader(&data, layout);
+    let encoding = compact_record::field(&data, &mut dr);
+    let chunk = number(&data, &mut dr, 4);
+    let shards = number(&data, &mut dr, 2);
+    let parity = number(&data, &mut dr, 2);
+    let maximum = number(&data, &mut dr, 8);
+    let count = number(&data, &mut dr, 4);
+    if !compact_record::done(&dr)
+        || encoding.start == encoding.end
+        || chunk == None
+        || shards == None
+        || parity == None
+        || count == None {
+        return None;
+    }
+    maximum
+}
+
+// Parameters and ChainParamsRecord have different field orders. Read all six
+// values from the current SumeragiParameters, including the narrower payload bound.
+fn record(parameters: &[u8], size: usize, max_payload: u64, out: &mut [u8; 50]) -> bool {
+    let mut all = compact_record::reader(&parameters, Span { start: 0, end: size });
+    let sumeragi = compact_record::field(&parameters, &mut all);
+    let mut r = compact_record::reader(&parameters, sumeragi);
+    let mut i: usize = 0;
+    let mut at: usize = 0;
+    let mut cadence = 0u64;
+    while i < 13
+        decreases 13 - i
+    {
+        let s = compact_record::field(&parameters, &mut r);
+        if !r.ok {
+            return false;
+        }
+        if i == 0 || (i >= 7 && i <= 11) {
+            let width: usize = if i == 10 { 4 } else { 8 };
+            let value = match compact_record::word(&parameters, s, width) {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+            if value == 0 {
+                return false;
+            }
+            if i == 0 {
+                cadence = value;
+            }
+            if (i == 7 && value < cadence)
+                || (i == 10 && (value > 16777216u64 || value > max_payload)) {
+                return false;
+            }
+            out[at] = width as u8;
+            let written = payload::write_word(&mut out, at + 1, width, value);
+            if written != Some(at + 1 + width) {
+                return false;
+            }
+            at += 1 + width;
+        }
+        i += 1;
+    }
+    compact_record::done(&r) && at == out.len()
+}
+
+pub fn advance(
+    schedule: &[u8],
+    used: usize,
+    height: u64,
+    network: [u8; 32],
+    parameters: &[u8],
+    params_size: usize,
+    next: &mut [u8],
+) -> bool {
+    if height < 2
+        || height > u64::MAX - 2
+        || used > next.len()
+        || used > schedule.len()
+        || params_size > parameters.len() {
+        return false;
+    }
+    let mut root = compact_record::reader(&schedule, Span { start: 0, end: used });
+    let entries = compact_record::field(&schedule, &mut root);
+    if !compact_record::done(&root) {
+        return false;
+    }
+    let mut r = compact_record::reader(&schedule, entries);
+    let count = compact_record::count(&schedule, &mut r);
+    if count != 3 {
+        return false;
+    }
+    let mut epoch = Span { start: 0, end: 0 };
+    let mut heights = [0usize; 3];
+    let mut records = [0usize; 3];
+    let mut i: usize = 0;
+    while i < 3
+        decreases 3 - i
+    {
+        let item = compact_record::field(&schedule, &mut r);
+        let config = match compact_record::variant(&schedule, item, 0) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let mut c = compact_record::reader(&schedule, config);
+        let h = compact_record::field(&schedule, &mut c);
+        let context = compact_record::field(&schedule, &mut c);
+        let params = compact_record::field(&schedule, &mut c);
+        if !compact_record::done(&c)
+            || compact_record::word(&schedule, h, 8) != Some((height - 1) + (i as u64))
+            || params.end - params.start != 50 {
+            return false;
+        }
+        if i == 0 {
+            epoch = context;
+        } else if !equal(&schedule, epoch, &schedule, context) {
+            return false;
+        }
+        heights[i] = h.start;
+        records[i] = params.start;
+        i += 1;
+    }
+    if !compact_record::done(&r) {
+        return false;
+    }
+    let max = match payload_limit(&schedule, epoch, network, height) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut params = [0u8; 50];
+    let live = record(&parameters, params_size, max, &mut params);
+    if !live {
+        return false;
+    }
+    // All retained contexts are identical. Rewriting fixed-size heights and parameter
+    // records preserves every enclosing canonical length, including all vector extents.
+    i = 0;
+    while i < used
+        decreases used - i
+    {
+        next[i] = schedule[i];
+        i += 1;
+    }
+    i = 0;
+    while i < 3
+        decreases 3 - i
+    {
+        let written = payload::write_word(&mut next, heights[i], 8, height + (i as u64));
+        if written != Some(heights[i] + 8) {
+            return false;
+        }
+        let offset = records[i];
+        let mut j: usize = 0;
+        while j < params.len()
+            decreases params.len() - j
+        {
+            if i == 2 {
+                next[offset + j] = params[j];
+            } else {
+                next[offset + j] = schedule[records[i + 1] + j];
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    true
+}
