@@ -1,3 +1,4 @@
+use asset_amount_isi::Kind;
 use payload::Layout;
 use encoder::Writer;
 use blake2::Stream;
@@ -132,7 +133,10 @@ pub fn begin(source: Entry) -> Journal {
     let empty = b"fastpq:execution-effects:v1:empty|";
     Journal { source: source, count: 0, chain: iroha_hash::hash_bytes(&empty) }
 }
-fn append_frame(journal: &mut Journal, frame_data: &[u8], size: usize) -> bool {
+fn append_frame(journal: &mut Journal, frame_data: &[u8], size: usize) -> bool
+    ensures !result ==> journal == old(journal)
+    ensures result ==> journal.count as int == old(journal).count as int + 1
+{
     if !valid(journal.source) || journal.count == u32::MAX || size > frame_data.len() {
         return false;
     }
@@ -461,14 +465,25 @@ fn transfer_context(
     let g = part(&mut state, &w, &mut out, &bindings);
     if a && b && c && e && f_len && f_body && aq && g { Some(hash(&state)) } else { None }
 }
-fn fee_context(acc: [u8; 79], id: [u8; 118], q: quantity::Quantity) -> Option<[u8; 32]> {
+fn supply_context(
+    acc: [u8; 79],
+    id: [u8; 118],
+    q: quantity::Quantity,
+    mint: bool,
+) -> Option<[u8; 32]> {
     let mut out = [0u8; 512];
     let mut w = encoder::start(Layout::Compact, 8);
     let domain = b"iroha:fastpq:supply-authorization:v1";
-    let burn = b"ordinary-burn";
     string_field(&mut w, &mut out, &domain);
-    word(&mut w, &mut out, 1, 0);
-    string_field(&mut w, &mut out, &burn);
+    if mint {
+        word(&mut w, &mut out, 1, 1);
+        let tag = b"ordinary-mint";
+        string_field(&mut w, &mut out, &tag);
+    } else {
+        word(&mut w, &mut out, 1, 0);
+        let tag = b"ordinary-burn";
+        string_field(&mut w, &mut out, &tag);
+    }
     word(&mut w, &mut out, 8, 0);
     encoder::write_field(&mut w, &mut out, &acc);
     encoder::write_field(&mut w, &mut out, &id);
@@ -501,24 +516,28 @@ fn apply_effect(
     journal: &mut Journal,
     asset: [u8; 16],
     inc: [u8; 32],
-    payer: [u8; 32],
+    signer: [u8; 32],
+    holder: [u8; 32],
     dest: [u8; 32],
     q: quantity::Quantity,
-    f: Facts,
-    burn: bool,
+    balance_before: quantity::Quantity,
+    balance_after: quantity::Quantity,
+    other_before: quantity::Quantity,
+    other_after: quantity::Quantity,
+    kind: asset_amount_isi::Kind,
 ) -> bool {
     if (inc[31] & 1) == 0 || !quantity::valid(q) || q == quantity::zero() {
         return false;
     }
-    let acc = account(payer);
-    let id = match asset_rows::global_asset_id(asset, payer) {
+    let acc = account(signer);
+    let id = match asset_rows::global_asset_id(asset, holder) {
         Some(v) => v,
         None => {
             return false;
         }
     };
-    let purpose = if burn {
-        fee_context(acc, id, q)
+    let purpose = if kind != Kind::Transfer {
+        supply_context(acc, id, q, kind == Kind::Mint)
     } else {
         let destination = match asset_rows::global_asset_id(asset, dest) {
             Some(v) => v,
@@ -537,38 +556,31 @@ fn apply_effect(
     let mut w = encoder::start(Layout::Compact, 8);
     let mut raw = [0u8; 1024];
     word(&mut w, &mut raw, 4, journal.count as u64);
-    let signer = authority(acc);
-    encoder::write_field(&mut w, &mut raw, &signer);
+    let signer_hash = authority(acc);
+    encoder::write_field(&mut w, &mut raw, &signer_hash);
     encoder::write_field(&mut w, &mut raw, &binding);
-    let kind = encoder::begin_field(&mut w, &mut raw);
-    let tag = if burn { 2u32 } else { 0u32 };
+    let variant = encoder::begin_field(&mut w, &mut raw);
+    let tag = match kind {
+        Kind::Transfer => 0u32,
+        Kind::Mint => 1u32,
+        Kind::Burn => 2u32,
+    };
     encoder::write_tag(&mut w, &mut raw, tag);
     let body = encoder::begin_field(&mut w, &mut raw);
-    balance(&mut w, &mut raw, asset, inc, acc);
-    if !burn {
+    balance(&mut w, &mut raw, asset, inc, account(holder));
+    if kind == Kind::Transfer {
         balance(&mut w, &mut raw, asset, inc, account(dest));
     }
     let a = amount(&mut w, &mut raw, q);
-    let mut b = false;
-    let mut c = false;
-    let mut d = false;
-    let mut e = false;
-    if burn {
-        b = amount(&mut w, &mut raw, f.fee_before);
-        c = amount(&mut w, &mut raw, f.fee_after);
-        d = amount(&mut w, &mut raw, f.supply_before);
-        e = amount(&mut w, &mut raw, f.supply_after);
-    } else {
-        b = amount(&mut w, &mut raw, f.source_before);
-        c = amount(&mut w, &mut raw, f.source_after);
-        d = amount(&mut w, &mut raw, f.destination_before);
-        e = amount(&mut w, &mut raw, f.destination_after);
-    }
+    let b = amount(&mut w, &mut raw, balance_before);
+    let c = amount(&mut w, &mut raw, balance_after);
+    let d = amount(&mut w, &mut raw, other_before);
+    let e = amount(&mut w, &mut raw, other_after);
     if !a || !b || !c || !d || !e {
         return false;
     }
     encoder::finish_field(&mut w, &mut raw, body);
-    encoder::finish_field(&mut w, &mut raw, kind);
+    encoder::finish_field(&mut w, &mut raw, variant);
     let name = b"iroha_data_model::fastpq::FastpqExecutionEffectV1";
     let made = finish(&w, &mut raw, &name);
     let n = match made {
@@ -599,10 +611,14 @@ pub fn transfer(
         asset,
         incarnation,
         payer,
+        payer,
         destination,
         amount,
-        facts,
-        false,
+        facts.source_before,
+        facts.source_after,
+        facts.destination_before,
+        facts.destination_after,
+        Kind::Transfer,
     );
     ok
 }
@@ -614,11 +630,53 @@ pub fn fee(
     amount: quantity::Quantity,
     facts: Facts,
 ) -> bool {
-    if quantity::checked_sub(facts.fee_before, amount) != Some(facts.fee_after)
-        || quantity::checked_sub(facts.supply_before, amount) != Some(facts.supply_after) {
+    let change = SupplyFacts {
+        balance_before: facts.fee_before,
+        balance_after: facts.fee_after,
+        supply_before: facts.supply_before,
+        supply_after: facts.supply_after,
+    };
+    let ok = supply(&mut journal, asset, incarnation, payer, payer, amount, change, false);
+    ok
+}
+pub fn supply(
+    journal: &mut Journal,
+    asset: [u8; 16],
+    incarnation: [u8; 32],
+    signer: [u8; 32],
+    holder: [u8; 32],
+    amount: quantity::Quantity,
+    facts: SupplyFacts,
+    mint: bool,
+) -> bool {
+    let balance = if mint {
+        quantity::checked_add(facts.balance_before, amount)
+    } else {
+        quantity::checked_sub(facts.balance_before, amount)
+    };
+    let total = if mint {
+        quantity::checked_add(facts.supply_before, amount)
+    } else {
+        quantity::checked_sub(facts.supply_before, amount)
+    };
+    if balance != Some(facts.balance_after) || total != Some(facts.supply_after) {
         return false;
     }
-    let ok = apply_effect(&mut journal, asset, incarnation, payer, payer, amount, facts, true);
+    let kind = if mint { Kind::Mint } else { Kind::Burn };
+    let ok = apply_effect(
+        &mut journal,
+        asset,
+        incarnation,
+        signer,
+        holder,
+        holder,
+        amount,
+        facts.balance_before,
+        facts.balance_after,
+        facts.supply_before,
+        facts.supply_after,
+        kind,
+    );
     ok
 }
 fn incarnation(claims: &mut [u8], i: usize, uid: [u8; 16], inc: [u8; 32]) -> bool {

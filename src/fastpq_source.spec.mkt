@@ -100,6 +100,26 @@ pub fn fee(
     facts: Facts,
 ) -> bool;
 
+/// Physical custody and total supply on either side of one original mint or burn.
+#[derive(Copy)]
+pub struct SupplyFacts {
+    pub balance_before: quantity::Quantity,
+    pub balance_after: quantity::Quantity,
+    pub supply_before: quantity::Quantity,
+    pub supply_after: quantity::Quantity,
+}
+/// The authorizing signer and affected holding may belong to different accounts.
+pub fn supply(
+    journal: &mut Journal,
+    asset: [u8; 16],
+    incarnation: [u8; 32],
+    signer: [u8; 32],
+    holder: [u8; 32],
+    amount: quantity::Quantity,
+    facts: SupplyFacts,
+    mint: bool,
+) -> bool;
+
 /// Authenticate the original asset incarnation(s) and the empty role-derived permission tree
 /// against the complete predecessor. The lane incarnation comes from the chain's validated lineage.
 pub fn verify_assets(

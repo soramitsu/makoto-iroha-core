@@ -382,12 +382,9 @@ pub fn operation(
     let leg = asset_amount_isi::decode(&proposal, item);
     match leg {
         Some(v) => {
-            if v.kind != Kind::Transfer && v.kind != Kind::Burn {
-                return None;
-            }
             match decision {
                 Some(code) => {
-                    if code != 130 && (v.kind != Kind::Transfer || (code != 1 && code != 0)) {
+                    if code != 1 && code != 130 && (v.kind != Kind::Transfer || code != 0) {
                         return None;
                     }
                 }
