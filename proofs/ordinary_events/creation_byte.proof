@@ -1,14 +1,14 @@
--- @goal ordinary_events::creation_byte#d.spec_wf.1 sha256:30097694d482776639439766a9ff99f98693c0ca14b305bf54a7b5e1c2134091
+-- @goal ordinary_events::creation_byte#d.spec_wf.1 sha256:50a36f1cc01b5279ba68c1fe54008b7726913da7bdedf78b06a9ba31f02d8dd0
 intros
 subst_vars
 first | rfl | contradiction | simp_all <;> omega
 
--- @goal ordinary_events::creation_byte#s0.div_zero.1 sha256:abd8b88795d93085160f543f88e1aa981052ed3dc27dd9c7f1dfb61d9c35e16d
+-- @goal ordinary_events::creation_byte#s0.div_zero.1 sha256:97f9133ff9a568a9e85cea3575a6b1bbc8e84f190aa607e4436ac53a51e01dff
 intros
 subst_vars
 first | rfl | contradiction | simp_all <;> omega
 
--- @goal ordinary_events::creation_byte#s1.postcondition.1 sha256:ff8660602078431fd9d0a9c2e56a1a813605a7bd0cdde9a0f4abad8683205a90
+-- @goal ordinary_events::creation_byte#s1.postcondition.1 sha256:ca83a239b51a04c22cbd7cfd99fb0335f0c08e8d99fc5fb10015ff9a92d891e1
 intros
 subst_vars
 omega

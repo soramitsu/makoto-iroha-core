@@ -1,4 +1,4 @@
-fn array_hash(value: [u8; 32]) -> Option<[u8; 32]> {
+pub fn array_hash(value: [u8; 32]) -> Option<[u8; 32]> {
     let mut packed = [0u8; 64];
     let mut i: usize = 0;
     while i < 32
@@ -11,7 +11,7 @@ fn array_hash(value: [u8; 32]) -> Option<[u8; 32]> {
     world_snapshot::value_hash(&packed, 0, 64)
 }
 
-fn next_cursor(link: &beacon_pulse::Link, height: u64) -> Option<[u8; 32]> {
+pub fn next_cursor(link: &beacon_pulse::Link, height: u64) -> Option<[u8; 32]> {
     let mut wire = [0u8; 84];
     wire[0] = 32;
     wire[33] = 32;

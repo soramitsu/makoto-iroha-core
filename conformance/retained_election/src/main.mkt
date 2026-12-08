@@ -1,0 +1,261 @@
+use payload::Layout;
+fn byte() -> u8
+    uses io
+{
+    match read_byte() {
+        Some(n) => n,
+        None => {
+            assert false;
+            return 0;
+        }
+    }
+}
+
+fn word() -> u64
+    uses io
+{
+    let mut value = 0u64;
+    let mut i: usize = 0;
+    while i < 8
+        decreases 8 - i
+    {
+        let x = byte();
+        value |= (x as u64) << ((i * 8) as u32);
+        i += 1;
+    }
+    value
+}
+
+fn read(data: &mut [u8], n: usize)
+    uses io
+{
+    assert n <= data.len();
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        data[i] = byte();
+        i += 1;
+    }
+}
+
+fn digest() -> [u8; 32]
+    uses io
+{
+    let mut out = [0u8; 32];
+    read(&mut out, 32);
+    out
+}
+
+fn sized(dst: &mut [u8]) -> usize
+    uses io
+{
+    let n = word() as usize;
+    read(&mut dst, n);
+    n
+}
+
+fn run(world: &mut [u8]) -> u8
+    uses io
+{
+    let root = digest();
+    let net = digest();
+    let instance = digest();
+    let context = digest();
+    let height = word();
+    let mut epoch = [0u8; 8192];
+    let n = sized(&mut epoch);
+    let current = match epoch_boundary::admitted_epoch(
+        &epoch,
+        payload::Span { start: 0, end: n },
+        instance,
+        net,
+        height,
+    ) {
+        Some(v) => v,
+        None => {
+            return 1;
+        }
+    };
+    if current.context.epoch_context != context {
+        return 1;
+    }
+    let core = digest();
+    let parent_result = digest();
+    let iroha = digest();
+    let parent = beacon_pulse::Parent { core: core, result_hash: parent_result, iroha: iroha };
+    let active = digest();
+    let mut retained = [0u8; 65535];
+    let session_len = sized(&mut retained);
+    let mut pulses = [0u8; 8192];
+    let psize = sized(&mut pulses);
+    let mut currency = [0u8; 8192];
+    let csize = sized(&mut currency);
+    let mut keys = [0u8; 16384];
+    let ksize = sized(&mut keys);
+    let mut params = [0u8; 8192];
+    let asize = sized(&mut params);
+    let world_len = sized(&mut world);
+    let selection_anchor = digest();
+    let mut schedule = [0u8; 32768];
+    let ss = sized(&mut schedule);
+    let e = match retained_election::empty_pool(
+        &world,
+        world_len,
+        root,
+        &params,
+        asize,
+        &currency,
+        csize,
+        &keys,
+        ksize,
+    ) {
+        Some(v) => v,
+        None => {
+            return 1;
+        }
+    };
+    let link = match retained_election::entropy(
+        &world,
+        world_len,
+        root,
+        &current,
+        net,
+        &parent,
+        active,
+        &retained,
+        session_len,
+        &pulses,
+        psize,
+    ) {
+        Some(v) => v,
+        None => {
+            return 2;
+        }
+    };
+    let expected = digest();
+    if link.successor_seed != expected || e.epoch_length_blocks != word() {
+        return 3;
+    }
+    let frozen = match retained_election::freeze(
+        &world,
+        world_len,
+        root,
+        current.context,
+        net,
+        selection_anchor,
+        &parent,
+        &schedule,
+        ss,
+        &params,
+        asize,
+        &currency,
+        csize,
+        &keys,
+        ksize,
+        active,
+        &retained,
+        session_len,
+        &pulses,
+        psize,
+    ) {
+        Some(v) => v,
+        None => {
+            return 1;
+        }
+    };
+    let mut rolled = [0u8; 32768];
+    let made = retained_election::schedule(&frozen, &schedule, ss, &mut rolled);
+    let n = match made {
+        Some(v) => v,
+        None => {
+            return 1;
+        }
+    };
+    if n != word() as usize {
+        return 3;
+    }
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        if rolled[i] != byte() {
+            return 3;
+        }
+        i += 1;
+    }
+    let sn = b"world.consensus_schedule";
+    let b = match world_snapshot::value_hash(&schedule, 0, ss) {
+        Some(v) => v,
+        None => {
+            return 3;
+        }
+    };
+    let a = match world_snapshot::value_hash(&rolled, 0, n) {
+        Some(v) => v,
+        None => {
+            return 3;
+        }
+    };
+    let mut before = [0u8; 96];
+    let mut after = [0u8; 96];
+    let bvalid = world_snapshot::cell(&mut before, 0, &sn, b);
+    let avalid = world_snapshot::cell(&mut after, 0, &sn, a);
+    let target = digest();
+    if !bvalid
+        || !avalid
+        || world_snapshot::updated_root(
+            &world,
+            world_len,
+            asset_rows::baseline_schema(),
+            root,
+            &before,
+            &after,
+            1,
+        )
+            != Some(target) {
+        return 3;
+    }
+    let mut output = [0u8; 32768];
+    let mut w = encoder::start(Layout::Compact, 8);
+    let stored = retained_election::write_outcome(
+        &frozen,
+        net,
+        height,
+        root,
+        &rolled,
+        n,
+        &mut w,
+        &mut output,
+    );
+    let name = b"retention comparison";
+    let schema = sha256::schema_hash(&name);
+    let size = encoder::seal(&w, &mut output, &schema);
+    let size = match size {
+        Some(v) => v,
+        None => {
+            return 3;
+        }
+    };
+    let mut input = compact_record::reader(&output, payload::Span { start: 40, end: size });
+    let field = compact_record::field(&output, &mut input);
+    if !stored || !compact_record::done(&input) || field.end - field.start != word() as usize {
+        return 3;
+    }
+    i = field.start;
+    while i < field.end
+        decreases field.end - i
+    {
+        if output[i] != byte() {
+            return 3;
+        }
+        i += 1;
+    }
+    0
+}
+fn main() -> u8
+    uses io
+{
+    let status = run(&mut scratch_bytes(33554432));
+    status
+}

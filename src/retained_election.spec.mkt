@@ -1,0 +1,94 @@
+/// The empty primary-lane election can retain the incumbent when there is no
+/// prepared transition. The caller authenticates the incumbent, signed B−1
+/// header and threshold entropy separately. The checked cut includes the original
+/// policy, global nine-decimal XOR definition, empty staking and transition tables
+/// and the complete canonical consensus-key index. Fee registry custody and
+/// occupied stake are outside this branch. Keys are bare Vec<(ConsensusKeyId,
+/// ConsensusKeyRecord)> sorted by their compact encoded identifier.
+pub fn empty_pool(
+    world: &[u8],
+    world_len: usize,
+    root: [u8; 32],
+    parameters: &[u8],
+    params_len: usize,
+    currency: &[u8],
+    currency_len: usize,
+    keys: &[u8],
+    keys_len: usize,
+) -> Option<genesis_consensus::Election>;
+
+/// Verify the complete retained pulse table in strictly increasing height order,
+/// the singleton cursor, active key and its original session through B+1. The
+/// caller supplies the exact B−2 parent identities from committed history and
+/// an incumbent previously admitted from the authenticated B−1 schedule.
+pub fn entropy(
+    world: &[u8],
+    world_len: usize,
+    root: [u8; 32],
+    current: &epoch_boundary::InitialEpoch,
+    network: [u8; 32],
+    anchor: &beacon_pulse::Parent,
+    active: [u8; 32],
+    session: &[u8],
+    session_len: usize,
+    pulses: &[u8],
+    pulses_len: usize,
+) -> Option<beacon_pulse::Link>;
+
+/// Original empty election frozen before application execution, bound to the exact
+/// incumbent, committed B−1 World and Iroha identity. Its next context, B+1 lagged
+/// parameters and B+2 live parameters can only be created by freeze.
+#[derive(Copy)]
+pub struct Frozen {
+    current: sumeragi::Context,
+    network: [u8; 32],
+    root: [u8; 32],
+    anchor: [u8; 32],
+    before: [u8; 32],
+    after: [u8; 32],
+    next: [u8; 8192],
+    used: usize,
+    lag_one: [u8; 50],
+    lag_two: [u8; 50],
+}
+/// Ordinary heights carry an explicit empty election. Only freeze creates a present one.
+pub fn absent() -> Frozen;
+pub fn present(frozen: &Frozen) -> bool;
+pub fn freeze(
+    world: &[u8],
+    world_len: usize,
+    root: [u8; 32],
+    current: sumeragi::Context,
+    network: [u8; 32],
+    parent: [u8; 32],
+    anchor: &beacon_pulse::Parent,
+    schedule: &[u8],
+    schedule_len: usize,
+    parameters: &[u8],
+    params_len: usize,
+    currency: &[u8],
+    currency_len: usize,
+    keys: &[u8],
+    keys_len: usize,
+    active: [u8; 32],
+    session: &[u8],
+    session_len: usize,
+    pulses: &[u8],
+    pulses_len: usize,
+) -> Option<Frozen>;
+
+/// Emit the consensus schedule singleton from its exact authenticated B−1 original.
+pub fn schedule(frozen: &Frozen, original: &[u8], used: usize, out: &mut [u8]) -> Option<usize>;
+
+/// Emit the whole compact ScheduleOutcome field using the original checked predecessor
+/// decision and its derived post-schedule. The caller checks failure before publication.
+pub fn write_outcome(
+    frozen: &Frozen,
+    net: [u8; 32],
+    height: u64,
+    root: [u8; 32],
+    after: &[u8],
+    after_len: usize,
+    w: &mut encoder::Writer,
+    out: &mut [u8],
+) -> bool;

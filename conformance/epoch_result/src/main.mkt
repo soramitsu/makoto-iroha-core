@@ -63,7 +63,8 @@ fn run(world: &mut [u8], out: &mut [u8], scratch: &mut [u8]) -> u8
     let closing = digest();
     let mut ctl = epoch_pulse_world::absent();
     let mode = byte();
-    if mode != 0 {
+    let mut frozen = retained_election::absent();
+    if mode == 1 {
         let context = sumeragi::Context {
             instance: digest(),
             epoch: word(),
@@ -108,6 +109,62 @@ fn run(world: &mut [u8], out: &mut [u8], scratch: &mut [u8]) -> u8
             }
         };
     }
+    if mode == 2 {
+        let context = sumeragi::Context {
+            instance: digest(),
+            epoch: word(),
+            epoch_context: digest(),
+            height: h,
+        };
+        let parent = beacon_pulse::Parent {
+            core: digest(),
+            result_hash: digest(),
+            iroha: digest(),
+        };
+        let selected = digest();
+        let active = digest();
+        let mut schedule = [0u8; 32768];
+        let mut retained = [0u8; 65535];
+        let mut currency = [0u8; 8192];
+        let mut keys = [0u8; 16384];
+        let mut pulses = [0u8; 8192];
+        let mut params = [0u8; 8192];
+        let w = sized(&mut world);
+        let s = sized(&mut schedule);
+        let r = sized(&mut retained);
+        let d = sized(&mut currency);
+        let k = sized(&mut keys);
+        let p = sized(&mut pulses);
+        let a = sized(&mut params);
+        let cut = retained_election::freeze(
+            &world,
+            w,
+            root,
+            context,
+            network,
+            selected,
+            &parent,
+            &schedule,
+            s,
+            &params,
+            a,
+            &currency,
+            d,
+            &keys,
+            k,
+            active,
+            &retained,
+            r,
+            &pulses,
+            p,
+        );
+        frozen = match cut {
+            Some(v) => v,
+            None => {
+                return 1;
+            }
+        };
+    }
     let mut proposal = [0u8; 8192];
     let ps = sized(&mut proposal);
     let mut executed = [0u8; 8192];
@@ -131,6 +188,7 @@ fn run(world: &mut [u8], out: &mut [u8], scratch: &mut [u8]) -> u8
     let mut got = [0u8; 32];
     let wrote = ordinary_result_commitment::write_control(
         &ctl,
+        &frozen,
         &proposal,
         ps,
         network,
