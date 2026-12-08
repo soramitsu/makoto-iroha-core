@@ -461,7 +461,10 @@ pub fn operation(
     decision: Option<u8>,
 ) -> Option<Operation> {
     if batch.count == 0 {
-        return None;
+        if batch.remaining != 0 || (decision != None && decision != Some(1u8)) {
+            return None;
+        }
+        return Some(Operation { gas: batch.contract_gas, transfers: 0 });
     }
     let mut cursor = batch;
     let mut gas = 0u64;
@@ -520,6 +523,7 @@ fn encode(
     out: &mut [u8],
     input_hash: &mut [u8; 32],
     transfers: &mut u32,
+    measured: Option<transfer_input::MeasuredCall>,
 ) -> Option<usize> {
     if height < 2 {
         return None;
@@ -530,7 +534,7 @@ fn encode(
             return None;
         }
     };
-    let mut batch = match transfer_input::open(&proposal, signed, network) {
+    let mut batch = match transfer_input::open_measured(&proposal, signed, network, measured) {
         Some(v) => v,
         None => {
             return None;
@@ -648,6 +652,7 @@ pub fn write_receipt(
         &mut out,
         &mut digest,
         &mut applied,
+        None,
     );
     size
 }
@@ -664,8 +669,36 @@ pub fn write_output(
     out: &mut [u8],
     input_hash: &mut [u8; 32],
 ) -> Option<usize> {
+    let value = write_output_measured(
+        &proposal,
+        entry,
+        network,
+        height,
+        index,
+        policy,
+        verdict,
+        rejected,
+        &mut out,
+        &mut input_hash,
+        None,
+    );
+    value
+}
+pub fn write_output_measured(
+    proposal: &[u8],
+    entry: Span,
+    network: [u8; 32],
+    height: u64,
+    index: u32,
+    policy: fee_receipt::Schedule,
+    verdict: u8,
+    rejected: u32,
+    out: &mut [u8],
+    input_hash: &mut [u8; 32],
+    measured: Option<transfer_input::MeasuredCall>,
+) -> Option<usize> {
     let mut applied = 0u32;
-    let size = write_output_with_transfers(
+    let size = write_output_with_transfers_measured(
         &proposal,
         entry,
         network,
@@ -677,6 +710,7 @@ pub fn write_output(
         &mut out,
         &mut input_hash,
         &mut applied,
+        measured,
     );
     size
 }
@@ -694,6 +728,36 @@ pub fn write_output_with_transfers(
     input_hash: &mut [u8; 32],
     transfers: &mut u32,
 ) -> Option<usize> {
+    let value = write_output_with_transfers_measured(
+        &proposal,
+        entry,
+        network,
+        height,
+        index,
+        policy,
+        verdict,
+        rejected,
+        &mut out,
+        &mut input_hash,
+        &mut transfers,
+        None,
+    );
+    value
+}
+pub fn write_output_with_transfers_measured(
+    proposal: &[u8],
+    entry: Span,
+    network: [u8; 32],
+    height: u64,
+    index: u32,
+    policy: fee_receipt::Schedule,
+    verdict: u8,
+    rejected: u32,
+    out: &mut [u8],
+    input_hash: &mut [u8; 32],
+    transfers: &mut u32,
+    measured: Option<transfer_input::MeasuredCall>,
+) -> Option<usize> {
     let size = encode(
         &proposal,
         entry,
@@ -706,6 +770,7 @@ pub fn write_output_with_transfers(
         &mut out,
         &mut input_hash,
         &mut transfers,
+        measured,
     );
     size
 }
@@ -739,6 +804,34 @@ pub fn roots(
     input_root: &mut [u8; 32],
     output_root: &mut [u8; 32],
 ) -> bool {
+    let value = roots_measured(
+        &proposal,
+        used,
+        network,
+        height,
+        policy,
+        &verdicts,
+        &rejected,
+        count,
+        &mut input_root,
+        &mut output_root,
+        None,
+    );
+    value
+}
+pub fn roots_measured(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    height: u64,
+    policy: fee_receipt::Schedule,
+    verdicts: &[u8],
+    rejected: &[u32],
+    count: usize,
+    input_root: &mut [u8; 32],
+    output_root: &mut [u8; 32],
+    measured: Option<transfer_input::MeasuredCall>,
+) -> bool {
     if count == 0
         || count > verdicts.len()
         || count > rejected.len()
@@ -766,7 +859,7 @@ pub fn roots(
     {
         let entry = compact_record::field(&proposal, &mut r);
         let mut source = [0u8; 32];
-        let wrote = write_output(
+        let wrote = write_output_measured(
             &proposal,
             entry,
             network,
@@ -777,6 +870,7 @@ pub fn roots(
             rejected[i],
             &mut bare,
             &mut source,
+            measured,
         );
         let size = match wrote {
             Some(v) => v,

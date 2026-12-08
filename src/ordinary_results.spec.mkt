@@ -114,3 +114,49 @@ pub fn roots(
     input_root: &mut [u8; 32],
     output_root: &mut [u8; 32],
 ) -> bool;
+
+/// Carry the exact locally measured read-only call through the ordinary result path.
+pub fn write_output_with_transfers_measured(
+    proposal: &[u8],
+    entry: Span,
+    network: [u8; 32],
+    height: u64,
+    index: u32,
+    policy: fee_receipt::Schedule,
+    verdict: u8,
+    rejected: u32,
+    out: &mut [u8],
+    input_hash: &mut [u8; 32],
+    transfers: &mut u32,
+    measured: Option<transfer_input::MeasuredCall>,
+) -> Option<usize>;
+
+/// Carry the exact locally measured read-only call through the ordinary result path.
+pub fn write_output_measured(
+    proposal: &[u8],
+    entry: Span,
+    network: [u8; 32],
+    height: u64,
+    index: u32,
+    policy: fee_receipt::Schedule,
+    verdict: u8,
+    rejected: u32,
+    out: &mut [u8],
+    input_hash: &mut [u8; 32],
+    measured: Option<transfer_input::MeasuredCall>,
+) -> Option<usize>;
+
+/// Carry the exact locally measured read-only call through the ordinary result path.
+pub fn roots_measured(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    height: u64,
+    policy: fee_receipt::Schedule,
+    verdicts: &[u8],
+    rejected: &[u32],
+    count: usize,
+    input_root: &mut [u8; 32],
+    output_root: &mut [u8; 32],
+    measured: Option<transfer_input::MeasuredCall>,
+) -> bool;

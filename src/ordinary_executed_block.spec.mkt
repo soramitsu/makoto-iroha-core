@@ -31,3 +31,24 @@ pub fn write(
     scratch: &mut [u8],
     out: &mut [u8],
 ) -> Option<usize>;
+
+/// Carry the exact locally measured read-only call through the ordinary result path.
+pub fn write_measured(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    height: u64,
+    policy: fee_receipt::Schedule,
+    verdicts: &[u8],
+    rejected: &[u32],
+    count: usize,
+    transcripts: &[u8],
+    transcript_size: usize,
+    predecessor: &[u8],
+    predecessor_size: usize,
+    world_schema: [u8; 32],
+    parent_world: [u8; 32],
+    scratch: &mut [u8],
+    out: &mut [u8],
+    measured: Option<transfer_input::MeasuredCall>,
+) -> Option<usize>;

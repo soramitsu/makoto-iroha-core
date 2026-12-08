@@ -57,7 +57,7 @@ fn map(data: &[u8], original: Span) -> Option<Span> {
         let value = field(&data, &mut pair);
         let name = text(&data, key);
         if !done(&pair)
-            || !account_metadata::ordinary_entry(&data, key, value)
+            || !account_metadata::retained_entry(&data, key, value)
             || (i > 0 && order(&data, prev, &data, name) >= 0) {
             return None;
         }
