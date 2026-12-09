@@ -107,7 +107,10 @@ pub fn membership_verdict(held: bool, assigned: bool, revoke: bool) -> u8
     ensures held && assigned && !revoke ==> result == 147
     ensures held && !assigned && revoke ==> result == 148;
 
-/// Encode a newly registered Role with every permission stamped at the registration height. The incoming epoch map must be empty.
+/// Initial reconstructs a new Role from its normalized permissions, ignoring
+/// supplied epoch hints. Sort and collapse identical normalized permissions,
+/// then stamp every survivor at the registration height. The same operation
+/// reconstructs accepted registrations from history and executes live ones.
 pub fn stamped(
     data: &[u8],
     role: Span,
@@ -154,3 +157,59 @@ pub fn rewrite_role(
     out: &mut [u8],
     set_bytes: &mut [u8],
 ) -> Option<usize>;
+
+/// Initial Register<Role> and Unregister<Role> use variant five in their
+/// respective boxes. Only creation has an original Role and initial grantee.
+#[derive(Copy)]
+pub struct Lifecycle {
+    pub remove: bool,
+    pub id: Span,
+    pub role: Span,
+    pub seeds: Span,
+    pub owner: Span,
+    pub reserved: bool,
+}
+pub fn lifecycle(data: &[u8], wrapped: Span) -> Option<Lifecycle>;
+pub fn registration(data: &[u8], boxed: Span) -> Option<Lifecycle>;
+pub fn lifecycle_gas(remove: bool) -> u64;
+
+/// Initial reserves the multisig namespace before checking each proposed
+/// permission in input order. A successful seed check is 1. Management
+/// authority precedes the duplicate check and the automatic first assignment.
+pub fn registration_verdict(
+    reserved: bool,
+    seed: u8,
+    manager: bool,
+    present: bool,
+    owner: bool,
+) -> u8
+    ensures reserved ==> result == 155
+    ensures !reserved && seed != 1 ==> result == seed
+    ensures !reserved && seed == 1 && !manager ==> result == 153
+    ensures !reserved && seed == 1 && manager && present ==> result == 152
+    ensures !reserved && seed == 1 && manager && !present && !owner ==> result == 157
+    ensures (result == 1) == (!reserved && seed == 1 && manager && !present && owner);
+
+/// Removal checks CanManageRoles before existence. Assignment to the role
+/// being removed is neither necessary nor sufficient.
+pub fn deletion_verdict(manager: bool, present: bool) -> u8
+    ensures !manager ==> result == 154
+    ensures manager && !present ==> result == 148
+    ensures (result == 1) == (manager && present);
+
+/// Initial accepts the unit CanManageRoles token directly or through a role.
+/// Only genesis may delegate the token, even when the caller already holds it.
+pub fn manager(data: &[u8], token: Span) -> bool;
+pub fn has_manager(data: &[u8], set: Span) -> bool;
+
+/// Resolve the rejection name from a supported seed. Unknown permission
+/// families stop execution until their payload and delegation rules exist.
+pub fn seed_denial(data: &[u8], token: Span) -> Option<u8>;
+pub fn seed_name(data: &[u8], op: Lifecycle, verdict: u8) -> Option<Span>;
+
+/// Project the typed CanTransferAsset payload to its single asset member.
+/// Supported extras are canonical flat strings without escapes, integers,
+/// booleans and null. Refuse other JSON shapes.
+/// The caller validates the resulting Global holding and network discriminator.
+/// Other supported Initial permissions retain their full original bytes.
+pub fn normalize_permission(data: &[u8], token: Span, out: &mut [u8]) -> Option<Span>;

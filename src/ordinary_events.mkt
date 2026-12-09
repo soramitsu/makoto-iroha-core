@@ -193,6 +193,111 @@ fn next_removed(removed: &Removed, at: &mut usize) -> Option<Span> {
     at = start + n;
     Some(Span { start: start, end: at })
 }
+// A lifecycle entry holds the compact Role field and the ordered raw member
+// keys at that instruction. Reconstruct the flat EventBox sequence even when
+// a later instruction changes or deletes the very same role.
+fn role_event(
+    tree: &mut Frontier,
+    data: &[u8],
+    value: Span,
+    role: bool,
+    remove: bool,
+    member: [u8; 32],
+) -> bool {
+    let mut wire = [0u8; 33792];
+    let mut w = encoder::start(Layout::Compact, 8);
+    encoder::write_tag(&mut w, &mut wire, DATA);
+    let event = encoder::begin_field(&mut w, &mut wire);
+    let shared = encoder::begin_field(&mut w, &mut wire);
+    let payload = encoder::begin_field(&mut w, &mut wire);
+    encoder::write_tag(&mut w, &mut wire, if role { 6u32 } else { 2u32 });
+    let category = encoder::begin_field(&mut w, &mut wire);
+    encoder::write_tag(
+        &mut w,
+        &mut wire,
+        if role { if remove { 1u32 } else { 0u32 } } else { if remove { 6u32 } else { 5u32 } },
+    );
+    let body = encoder::begin_field(&mut w, &mut wire);
+    if !role {
+        let mut account = [0u8; 79];
+        let end = peer_id::write_ed25519(&mut account, 4, &member);
+        if end != Some(79usize) {
+            return false;
+        }
+        encoder::write_field(&mut w, &mut wire, &account);
+        encoder::write_length(&mut w, &mut wire, (value.end - value.start) as u64);
+    }
+    let mut i = value.start;
+    while i < value.end
+        decreases value.end - i
+    {
+        encoder::write_word(&mut w, &mut wire, 1, data[i] as u64);
+        i += 1;
+    }
+    encoder::finish_field(&mut w, &mut wire, body);
+    encoder::finish_field(&mut w, &mut wire, category);
+    encoder::finish_field(&mut w, &mut wire, payload);
+    encoder::finish_field(&mut w, &mut wire, shared);
+    encoder::finish_field(&mut w, &mut wire, event);
+    append(&mut tree, &w, &mut wire)
+}
+fn lifecycle_events(
+    tree: &mut Frontier,
+    removed: &Removed,
+    at: &mut usize,
+    remove: bool,
+) -> Option<u64> {
+    let next = next_removed(&removed, &mut at);
+    let original = match next {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut row = compact_record::reader(&removed.wire, original);
+    let role = compact_record::field(&removed.wire, &mut row);
+    let mut fields = compact_record::reader(&removed.wire, role);
+    let id = compact_record::field(&removed.wire, &mut fields);
+    if !row.ok
+        || !fields.ok
+        || (row.end - row.at) % 32 != 0
+        || (!remove && row.end - row.at != 32) {
+        return None;
+    }
+    let mut key = [0u8; 32];
+    if !remove {
+        let ok = role_event(&mut tree, &removed.wire, role, true, false, key);
+        if !ok {
+            return None;
+        }
+    }
+    let mut n = 1u64;
+    let mut pos = row.at;
+    while pos < row.end
+        decreases row.end - pos
+    {
+        let mut i: usize = 0;
+        while i < 32
+            decreases 32 - i
+        {
+            key[i] = removed.wire[pos + i];
+            i += 1;
+        }
+        let ok = role_event(&mut tree, &removed.wire, id, false, remove, key);
+        if !ok {
+            return None;
+        }
+        pos += 32;
+        n += 1;
+    }
+    if remove {
+        let ok = role_event(&mut tree, &removed.wire, id, true, true, key);
+        if !ok {
+            return None;
+        }
+    }
+    Some(n)
+}
 fn registry_event(
     tree: &mut Frontier,
     proposal: &[u8],
@@ -788,7 +893,22 @@ pub fn root_with_removed_measured(
                     }
                     emitted += 1;
                 }
-                if item.kind != OperationKind::Log
+                if (item.kind == OperationKind::RegisterRole
+                    || item.kind == OperationKind::UnregisterRole)
+                    && verdicts[i] == 1 {
+                    let added = lifecycle_events(
+                        &mut tree,
+                        &removed,
+                        &mut at,
+                        item.kind == OperationKind::UnregisterRole,
+                    );
+                    emitted += match added {
+                        Some(n) => n,
+                        None => {
+                            return None;
+                        }
+                    };
+                } else if item.kind != OperationKind::Log
                     && item.kind != OperationKind::BeaconInstallation
                     && verdicts[i] == 1 {
                     let added = registry_event(

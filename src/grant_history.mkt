@@ -230,6 +230,38 @@ fn item(
     found.bytes = end;
     true
 }
+// Initial rebuilds the supplied Role. Both wire collections must be ordered,
+// but the caller's epoch map has no bearing on which tokens are granted.
+fn proposed_tokens(data: &[u8], collection: Span, epochs: bool) -> bool {
+    let mut r = reader(&data, collection);
+    let n = count(&data, &mut r);
+    if !r.ok || n > 511 {
+        return false;
+    }
+    let mut previous = Span { start: 0, end: 0 };
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        let token = field(&data, &mut r);
+        if !r.ok
+            || permission_json(&data, token) == None
+            || permission_name(&data, token) == None
+            || (i > 0 && order(&data, previous, false, &data, token) != Some(0u8)) {
+            return false;
+        }
+        if epochs {
+            let stamp = field(&data, &mut r);
+            if !r.ok || compact_record::word(&data, stamp, 8) == None {
+                return false;
+            }
+        }
+        previous = token;
+        i += 1;
+    }
+    done(&r)
+}
+
 pub fn stamped(
     data: &[u8],
     role: Span,
@@ -241,7 +273,10 @@ pub fn stamped(
     let id = field(&data, &mut r);
     let permissions = field(&data, &mut r);
     let epochs = field(&data, &mut r);
-    if !done(&r) || compact_record::word(&data, epochs, 8) != Some(0u64) {
+    if !done(&r)
+        || height == 0
+        || !proposed_tokens(&data, permissions, false)
+        || !proposed_tokens(&data, epochs, true) {
         return None;
     }
     let mut p = reader(&data, permissions);
@@ -249,17 +284,46 @@ pub fn stamped(
     if !p.ok || n > 511 {
         return None;
     }
-    let mut end = 8usize;
+    let mut unique = empty();
+    let mut token = [0u8; 16384];
     let mut i: usize = 0;
-    let header = payload::write_word(&mut epoch, 0, 8, n as u64);
-    if header != Some(8usize) {
-        return None;
-    }
     while i < n
         decreases n - i
     {
-        let perm = field(&data, &mut p);
-        let wrote = put(&data, perm, &mut epoch, end);
+        let source = field(&data, &mut p);
+        let normalized = normalize_permission(&data, source, &mut token);
+        let value = match normalized {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let added = item(&mut unique, &mut out, &token, value, false, false);
+        if !added {
+            return None;
+        }
+        i += 1;
+    }
+    let written = finish(&unique, &out, &mut token);
+    let size = match written {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let normalized_set = Span { start: 0, end: size };
+    let total = unique.count;
+    let mut end = 8usize;
+    i = 0;
+    let header = payload::write_word(&mut epoch, 0, 8, total as u64);
+    if header != Some(8usize) {
+        return None;
+    }
+    while i < total
+        decreases total - i
+    {
+        let perm = Span { start: unique.starts[i], end: unique.ends[i] };
+        let wrote = put(&out, perm, &mut epoch, end);
         end = match wrote {
             Some(v) => v,
             None => {
@@ -279,9 +343,6 @@ pub fn stamped(
         };
         i += 1;
     }
-    if !done(&p) {
-        return None;
-    }
     let wrote = put(&data, id, &mut out, 0);
     let a = match wrote {
         Some(v) => v,
@@ -289,7 +350,7 @@ pub fn stamped(
             return None;
         }
     };
-    let wrote = put(&data, permissions, &mut out, a);
+    let wrote = put(&token, normalized_set, &mut out, a);
     let b = match wrote {
         Some(v) => v,
         None => {
@@ -1103,6 +1164,28 @@ pub fn finish(found: &Candidates, arena: &[u8], out: &mut [u8]) -> Option<usize>
     Some(at)
 }
 #[test]
+fn proposed_epochs_are_hints_but_retained_epochs_are_authoritative() {
+    // One permission A and a stale epoch hint for B. Only A may enter State.
+    let proposed = b"\x03\x02\x01R\x13\x01\0\0\0\0\0\0\0\x0a\x02\x01A\x06\x05\x04null\x1c\x01\0\0\0\0\0\0\0\x0a\x02\x01B\x06\x05\x04null\x08\0\0\0\0\0\0\0\0";
+    let span = Span { start: 0, end: proposed.len() };
+    let stale = role_shape(&proposed, span);
+    assert !stale;
+    let mut out = [0u8; 128];
+    let mut scratch = [0u8; 128];
+    let size = stamped(&proposed, span, 257, &mut out, &mut scratch);
+    assert size == Some(span.end);
+    let valid = role_shape(&out, span);
+    assert valid;
+    let mut entries = [0u8; 72];
+    let end = role_entries(&out, span, &mut entries, 0);
+    assert end == Some(72usize);
+    let epoch = compact_record::word(&entries, Span { start: 64, end: 72 }, 8);
+    assert epoch == Some(257u64);
+    let truncated = Span { start: 0, end: proposed.len() - 1 };
+    let refused = stamped(&proposed, truncated, 257, &mut out, &mut scratch);
+    assert refused == None;
+}
+#[test]
 fn empty_or_incomplete_grant_history() {
     let mut s = empty();
     let mut out = [0u8; 8];
@@ -1516,4 +1599,433 @@ pub fn amendment_verdict(held: bool, allowed: bool, present: bool, remove: bool)
 }
 pub fn retained_epoch(previous: u64, added: bool, height: u64) -> u64 {
     if added { height } else { previous }
+}
+
+fn string_value(data: &[u8], encoded: Span) -> Option<Span> {
+    match payload::read_string(&data, encoded.start, encoded.end, Layout::Compact) {
+        Some(s) => if s.end == encoded.end { Some(s) } else { None },
+        None => None,
+    }
+}
+fn role_name(data: &[u8], id: Span) -> Option<Span> {
+    let mut r = reader(&data, id);
+    let name = field(&data, &mut r);
+    if !done(&r) {
+        return None;
+    }
+    let text = match string_value(&data, name) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if text.end - text.start > 255 || !state_path::valid(&data, text.start, text.end) {
+        return None;
+    }
+    Some(text)
+}
+pub fn registration(data: &[u8], boxed: Span) -> Option<Lifecycle> {
+    let body = match variant(&data, boxed, 5) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut outer = reader(&data, body);
+    let inner = field(&data, &mut outer);
+    let mut new_role = reader(&data, inner);
+    let role = field(&data, &mut new_role);
+    let owner = field(&data, &mut new_role);
+    if !done(&outer)
+        || !done(&new_role)
+        || account_id::ed25519_key_at(&data, owner.start, owner.end) == None {
+        return None;
+    }
+    let mut r = reader(&data, role);
+    let id = field(&data, &mut r);
+    let permissions = field(&data, &mut r);
+    let epochs = field(&data, &mut r);
+    if !done(&r)
+        || !proposed_tokens(&data, permissions, false)
+        || !proposed_tokens(&data, epochs, true) {
+        return None;
+    }
+    let name = match role_name(&data, id) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let namespace = b"MULTISIG_SIGNATORY";
+    let end = name.start + namespace.len();
+    let reserved = end <= name.end
+        && (end == name.end || data[end] == 47)
+        && same(&data, Span { start: name.start, end: end }, &namespace);
+    Some(Lifecycle {
+        remove: false,
+        id: id,
+        role: role,
+        seeds: permissions,
+        owner: owner,
+        reserved: reserved,
+    })
+}
+pub fn lifecycle(data: &[u8], wrapped: Span) -> Option<Lifecycle> {
+    let register = b"\x0eiroha.register";
+    let reg_schema = b"iroha_data_model::isi::register::RegisterBox";
+    match transfer_input::typed_box(&data, wrapped, &register, &reg_schema) {
+        Some(boxed) => {
+            return registration(&data, boxed);
+        }
+        None => {}
+    }
+    let unregister = b"\x10iroha.unregister";
+    let unreg_schema = b"iroha_data_model::isi::register::UnregisterBox";
+    let boxed = match transfer_input::typed_box(&data, wrapped, &unregister, &unreg_schema) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let body = match variant(&data, boxed, 5) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut r = reader(&data, body);
+    let id = field(&data, &mut r);
+    if !done(&r) || role_name(&data, id) == None {
+        return None;
+    }
+    let empty_span = Span { start: 0, end: 0 };
+    Some(Lifecycle {
+        remove: true,
+        id: id,
+        role: empty_span,
+        seeds: empty_span,
+        owner: empty_span,
+        reserved: false,
+    })
+}
+pub fn lifecycle_gas(remove: bool) -> u64 {
+    if remove { 150 } else { 200 }
+}
+pub fn registration_verdict(
+    reserved: bool,
+    seed: u8,
+    manager: bool,
+    present: bool,
+    owner: bool,
+) -> u8 {
+    if reserved {
+        return 155;
+    }
+    if seed != 1 {
+        return seed;
+    }
+    if !manager {
+        return 153;
+    }
+    if present {
+        return 152;
+    }
+    if !owner {
+        return 157;
+    }
+    1
+}
+pub fn deletion_verdict(manager: bool, present: bool) -> u8 {
+    if !manager {
+        return 154;
+    }
+    if present { 1u8 } else { 148 }
+}
+fn permission_name(data: &[u8], token: Span) -> Option<Span> {
+    let mut r = reader(&data, token);
+    let name = field(&data, &mut r);
+    let json = field(&data, &mut r);
+    if !done(&r) {
+        return None;
+    }
+    string_value(&data, name)
+}
+fn permission_json(data: &[u8], token: Span) -> Option<Span> {
+    let mut r = reader(&data, token);
+    let name = field(&data, &mut r);
+    let payload = field(&data, &mut r);
+    let mut j = reader(&data, payload);
+    let text = field(&data, &mut j);
+    if !done(&r) || !done(&j) {
+        return None;
+    }
+    string_value(&data, text)
+}
+pub fn manager(data: &[u8], token: Span) -> bool {
+    let name = match permission_name(&data, token) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let expected = b"CanManageRoles";
+    if !same(&data, name, &expected) {
+        return false;
+    }
+    let unit = b"null";
+    match permission_json(&data, token) {
+        Some(v) => same(&data, v, &unit),
+        None => false,
+    }
+}
+pub fn has_manager(data: &[u8], set: Span) -> bool {
+    let mut r = reader(&data, set);
+    let n = count(&data, &mut r);
+    if !r.ok || n > 511 {
+        return false;
+    }
+    let mut held = false;
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        let token = field(&data, &mut r);
+        if !r.ok {
+            return false;
+        }
+        held = held || manager(&data, token);
+        i += 1;
+    }
+    done(&r) && held
+}
+pub fn seed_denial(data: &[u8], token: Span) -> Option<u8> {
+    let name = match permission_name(&data, token) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let metadata = b"CanModifyAccountMetadata";
+    let manage = b"CanManageRoles";
+    let transfer = b"CanTransferAsset";
+    let transfers = b"CanTransferAssetWithDefinition";
+    let mint = b"CanMintAssetToAccount";
+    let mints = b"CanMintAssetWithDefinition";
+    let burn = b"CanBurnAsset";
+    let burns = b"CanBurnAssetWithDefinition";
+    if same(&data, name, &metadata) {
+        return Some(156u8);
+    }
+    if same(&data, name, &manage) {
+        return Some(158u8);
+    }
+    if same(&data, name, &transfer) {
+        return Some(159u8);
+    }
+    if same(&data, name, &transfers) {
+        return Some(160u8);
+    }
+    if same(&data, name, &mint) {
+        return Some(161u8);
+    }
+    if same(&data, name, &mints) {
+        return Some(162u8);
+    }
+    if same(&data, name, &burn) {
+        return Some(163u8);
+    }
+    if same(&data, name, &burns) {
+        return Some(164u8);
+    }
+    None
+}
+pub fn seed_name(data: &[u8], op: Lifecycle, verdict: u8) -> Option<Span> {
+    let mut r = reader(&data, op.seeds);
+    let n = count(&data, &mut r);
+    if !r.ok || n > 511 {
+        return None;
+    }
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        let token = field(&data, &mut r);
+        if !r.ok {
+            return None;
+        }
+        if seed_denial(&data, token) == Some(verdict) {
+            return permission_name(&data, token);
+        }
+        i += 1;
+    }
+    None
+}
+
+// The wire Json is canonical. Read a complete flat object and retain only
+// the asset field, regardless of position. Stop on unsupported JSON shapes
+// instead of accepting an ambiguous token or silently changing its authority.
+fn quoted_end(data: &[u8], start: usize, end: usize) -> usize {
+    if start >= end || end > data.len() || data[start] != 34 {
+        return start;
+    }
+    let mut i = start + 1;
+    while i < end
+        decreases end - i
+    {
+        if data[i] == 34 {
+            return i + 1;
+        }
+        if data[i] < 32 || data[i] == 92 {
+            return start;
+        }
+        i += 1;
+    }
+    start
+}
+fn scalar_end(data: &[u8], start: usize, end: usize) -> usize {
+    if start >= end {
+        return start;
+    }
+    if data[start] == 34 {
+        return quoted_end(&data, start, end);
+    }
+    let mut i = start;
+    while i < end && data[i] != 44
+        decreases end - i
+    {
+        i += 1;
+    }
+    let value = Span { start: start, end: i };
+    let yes = b"true";
+    let no = b"false";
+    let null = b"null";
+    if same(&data, value, &yes) || same(&data, value, &no) || same(&data, value, &null) {
+        return i;
+    }
+    let digits = if data[start] == 45 { start + 1 } else { start };
+    if digits >= i || (data[digits] == 48 && (i - digits != 1 || digits != start)) {
+        return start;
+    }
+    let mut j = digits;
+    while j < i
+        decreases i - j
+    {
+        if data[j] < 48 || data[j] > 57 {
+            return start;
+        }
+        j += 1;
+    }
+    i
+}
+fn asset_member(data: &[u8], json: Span) -> Option<Span> {
+    if json.end <= json.start || data[json.start] != 123 || data[json.end - 1] != 125 {
+        return None;
+    }
+    let key = b"\"asset\"";
+    let mut selected: Option<Span> = None;
+    let mut previous = Span { start: 0, end: 0 };
+    let end = json.end - 1;
+    let mut at = json.start + 1;
+    while at < end
+        decreases end - at
+    {
+        let stop = quoted_end(&data, at, end);
+        if stop <= at || stop >= end || data[stop] != 58 {
+            return None;
+        }
+        let name = Span { start: at, end: stop };
+        let bare = Span { start: at + 1, end: stop - 1 };
+        if at != json.start + 1 && compare(&data, previous, &data, bare) != 0 {
+            return None;
+        }
+        previous = bare;
+        let next = scalar_end(&data, stop + 1, end);
+        if next <= stop + 1 {
+            return None;
+        }
+        if same(&data, name, &key) {
+            if data[stop + 1] != 34 {
+                return None;
+            }
+            selected = Some(Span { start: at, end: next });
+        }
+        at = next;
+        if at < end {
+            if data[at] != 44 || at + 1 == end {
+                return None;
+            }
+            at += 1;
+        }
+    }
+    selected
+}
+pub fn normalize_permission(data: &[u8], token: Span, out: &mut [u8]) -> Option<Span> {
+    let name = match permission_name(&data, token) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let transfer = b"CanTransferAsset";
+    if !same(&data, name, &transfer) {
+        let n = copy(&data, token, &mut out, 0);
+        return match n {
+            Some(v) => Some(Span { start: 0, end: v }),
+            None => None,
+        };
+    }
+    let json = match permission_json(&data, token) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let member = match asset_member(&data, json) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut r = reader(&data, token);
+    let ident = field(&data, &mut r);
+    let prefix = copy(&data, Span { start: token.start, end: ident.end }, &mut out, 0);
+    let mut at = match prefix {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let bytes = (member.end - member.start + 2) as u64;
+    let text = bytes + payload::length_size(Layout::Compact, bytes) as u64;
+    let nested = text + payload::length_size(Layout::Compact, text) as u64;
+    let sizes = [nested, text, bytes];
+    let mut i: usize = 0;
+    while i < 3
+        decreases 3 - i
+    {
+        let pos = payload::write_length(&mut out, at, Layout::Compact, sizes[i]);
+        at = match pos {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        i += 1;
+    }
+    if at >= out.len() {
+        return None;
+    }
+    out[at] = 123;
+    let wrote = copy(&data, member, &mut out, at + 1);
+    at = match wrote {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if at >= out.len() {
+        return None;
+    }
+    out[at] = 125;
+    Some(Span { start: 0, end: at + 1 })
 }

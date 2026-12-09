@@ -1,34 +1,34 @@
--- @goal ordinary_result_commitment::right_branch#s0.overflow.1 sha256:61f728023d68dd90d387078d2ecc8e3e1b1cf7f8c0207e1a6d639a261f5b3497
+-- @goal ordinary_result_commitment::right_branch#s0.overflow.1 sha256:cd140eb5471ce8dd8515b096e4c454db97c887c1dca66299ce77341d669b883f
 intros
 subst_vars
 simp_all <;> omega
 
--- @goal ordinary_result_commitment::right_branch#s1.div_zero.1 sha256:0f8cc6d447ba93cc1b6d0a51f80eed11218bd30775eeb52ae71317666406948f
+-- @goal ordinary_result_commitment::right_branch#s1.div_zero.1 sha256:f7b8d60063e9db97f2e77347b905afda9fb16adb6060eb0e97829ef8e0c9002f
 intros
 subst_vars
 simp_all <;> omega
 
--- @goal ordinary_result_commitment::right_branch#s2.bounds.1 sha256:63eb851ad349b04e3feb1eb86a57f82e2d343f589ae28b3efe5837fa87c41183
+-- @goal ordinary_result_commitment::right_branch#s2.bounds.1 sha256:b80fb40a833b16596efc3a58e6ee7697995bd8e0a58d7a1b8acba1baf542e533
 intros
 subst_vars
 simp_all <;> omega
 
--- @goal ordinary_result_commitment::right_branch#s4.div_zero.1 sha256:a6aab4d7f4ea6b266f1269cca6e32a53f563f9a3e4d429904696c8bdad6791e4
+-- @goal ordinary_result_commitment::right_branch#s4.div_zero.1 sha256:bc1f1cc92ce76ef76c57ee5853fa31b23327201c4d8b454e578c3ab1b1e4472f
 intros
 subst_vars
 simp_all <;> omega
 
--- @goal ordinary_result_commitment::right_branch#s5.overflow.1 sha256:c53550c3a87d79d6c58e193ee71f0df7bcb807079a87a316c8be20f4b61717cd
+-- @goal ordinary_result_commitment::right_branch#s5.overflow.1 sha256:197c6ee055a389dc9ff1e03603fcdc63ef655a2689b7ff4436c96513b12fd25c
 intros
 subst_vars
 simp_all <;> omega
 
--- @goal ordinary_result_commitment::right_branch#s6.shift.1 sha256:78583192a6cf496c54b711a2a300b3547af9e00bca1d1d49ff30fe8c7afc4f0e
+-- @goal ordinary_result_commitment::right_branch#s6.shift.1 sha256:9a21ceb1fa97c3f74be49771adec2990309dd86a70a8ea0473a25171be588e61
 intros
 subst_vars
 simp_all <;> omega
 
--- @goal ordinary_result_commitment::right_branch#s6.overflow.1 sha256:41c42ce24a319dda9dc2891566a89c4826f7caa39d82b3f493528155f2ef054c
+-- @goal ordinary_result_commitment::right_branch#s6.overflow.1 sha256:0b51bf41f6dda07a026f75ed1ca234a0a0d2c7611cd98934b4ba45084deaa603
 intro path level bit a b c d shift h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 h16
 have cases8 : shift = 0 ∨ shift = 1 ∨ shift = 2 ∨ shift = 3 ∨ shift = 4 ∨ shift = 5 ∨ shift = 6 ∨ shift = 7 := by omega
 rcases cases8 with h | h | h | h | h | h | h | h <;> rw [h] <;> decide
