@@ -395,6 +395,19 @@ fn role_index(data: &[u8], id: Span, found: &Candidates, arena: &[u8]) -> Option
     None
 }
 
+pub fn amended_size(total: usize, remove: bool) -> Option<usize> {
+    if remove {
+        if total == 0 {
+            return None;
+        }
+        return Some(total - 1);
+    }
+    if total == usize::MAX {
+        return None;
+    }
+    Some(total + 1)
+}
+
 pub fn rewrite_role(
     data: &[u8],
     token: Span,
@@ -412,37 +425,74 @@ pub fn rewrite_role(
     if !done(&r) {
         return None;
     }
-    let mut current = empty();
     let mut p = reader(&arena, perms);
     let n = count(&arena, &mut p);
-    if !p.ok || n > 511 {
+    if !p.ok || n > p.end - p.at || order(&data, token, false, &data, token) != Some(1u8) {
         return None;
     }
-    let mut i: usize = 0;
-    while i < n
-        decreases n - i
-    {
-        let entry = field(&arena, &mut p);
-        let add = item(&mut current, &mut out, &arena, entry, false, false);
-        if !p.ok || !add {
-            return None;
-        }
-        i += 1;
-    }
-    if !done(&p) || current.count != n {
-        return None;
-    }
-    let changed = item(&mut current, &mut out, &data, token, false, remove);
-    if !changed || current.count == n {
-        return None;
-    }
-    let source = finish(&current, &out, &mut set_bytes);
-    let length = match source {
+    let next = match amended_size(n, remove) {
         Some(v) => v,
         None => {
             return None;
         }
     };
+    let header = payload::write_word(&mut set_bytes, 0, 8, next as u64);
+    if header != Some(8usize) {
+        return None;
+    }
+    // Merge one key into the ordered original. Keep its exact wire payload,
+    // even when the authority check projected a different typed token.
+    let mut length: usize = 8;
+    let mut changed = false;
+    let mut previous = Span { start: 0, end: 0 };
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        let entry = field(&arena, &mut p);
+        if !p.ok || (i > 0 && order(&arena, previous, false, &arena, entry) != Some(0u8)) {
+            return None;
+        }
+        previous = entry;
+        let cmp = order(&data, token, false, &arena, entry);
+        if cmp == None || (cmp == Some(1u8) && !remove) {
+            return None;
+        }
+        if !remove && !changed && cmp == Some(0u8) {
+            let added = put(&data, token, &mut set_bytes, length);
+            length = match added {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            changed = true;
+        }
+        if cmp == Some(1u8) {
+            changed = true;
+        } else {
+            let kept = put(&arena, entry, &mut set_bytes, length);
+            length = match kept {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+        }
+        i += 1;
+    }
+    if !done(&p) || (remove && !changed) {
+        return None;
+    }
+    if !changed {
+        let added = put(&data, token, &mut set_bytes, length);
+        length = match added {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+    }
     let one = put(&arena, id, &mut out, 0);
     let a = match one {
         Some(v) => v,
@@ -773,7 +823,7 @@ fn walk_role(data: &[u8], row: Span, project: bool, out: &mut [u8], at: usize) -
     let n = count(&data, &mut perms);
     let mut epochs = reader(&data, map);
     let m = count(&data, &mut epochs);
-    if !perms.ok || !epochs.ok || n > 511 || m > n {
+    if !perms.ok || !epochs.ok || n > perms.end - perms.at || m > n {
         return None;
     }
     let mut key_hash = [0u8; 32];
@@ -1409,7 +1459,7 @@ pub fn size_after(total: usize, member: bool, revoke: bool) -> Option<usize> {
 pub fn has_permission(current: &[u8], original: Span, data: &[u8], token: Span) -> Option<bool> {
     let mut set = reader(&current, original);
     let n = count(&current, &mut set);
-    if !set.ok || n > 511 {
+    if !set.ok || n > set.end - set.at {
         return None;
     }
     let mut present = false;
@@ -1781,7 +1831,7 @@ pub fn manager(data: &[u8], token: Span) -> bool {
 pub fn has_manager(data: &[u8], set: Span) -> bool {
     let mut r = reader(&data, set);
     let n = count(&data, &mut r);
-    if !r.ok || n > 511 {
+    if !r.ok || n > r.end - r.at {
         return false;
     }
     let mut held = false;
@@ -1917,11 +1967,10 @@ fn scalar_end(data: &[u8], start: usize, end: usize) -> usize {
     }
     i
 }
-fn asset_member(data: &[u8], json: Span) -> Option<Span> {
+fn string_member(data: &[u8], json: Span, key: &[u8]) -> Option<Span> {
     if json.end <= json.start || data[json.start] != 123 || data[json.end - 1] != 125 {
         return None;
     }
-    let key = b"\"asset\"";
     let mut selected: Option<Span> = None;
     let mut previous = Span { start: 0, end: 0 };
     let end = json.end - 1;
@@ -1980,7 +2029,8 @@ pub fn normalize_permission(data: &[u8], token: Span, out: &mut [u8]) -> Option<
             return None;
         }
     };
-    let member = match asset_member(&data, json) {
+    let key = b"\"asset\"";
+    let member = match string_member(&data, json, &key) {
         Some(v) => v,
         None => {
             return None;
@@ -2028,4 +2078,351 @@ pub fn normalize_permission(data: &[u8], token: Span, out: &mut [u8]) -> Option<
     }
     out[at] = 125;
     Some(Span { start: 0, end: at + 1 })
+}
+
+// Match whole identifiers. An unknown name may depend on the active executor
+// model. Never infer Initial's possession error just from its spelling.
+fn listed(data: &[u8], name: Span, names: &[u8]) -> bool {
+    let mut start: usize = 0;
+    let mut at: usize = 0;
+    while at < names.len()
+        decreases names.len() - at
+    {
+        if names[at] == 32 {
+            if compare(&data, name, &names, Span { start: start, end: at }) == 1 {
+                return true;
+            }
+            start = at + 1;
+        }
+        at += 1;
+    }
+    compare(&data, name, &names, Span { start: start, end: at }) == 1
+}
+fn unchanged_payload(data: &[u8], name: Span) -> bool {
+    let names0 = b"CanBurnAsset CanBurnAssetWithDefinition CanDelegateAccountAliasResolution";
+    let names1 = b"CanEnactGovernance CanEnrollFeeSponsorProgram CanExecuteSettlement CanExecuteTrigger";
+    let names2 = b"CanIngestSoranetPrivacy CanPrepareAmx CanIssueSoranetVpnQuote";
+    let names3 = b"CanManageAccountAlias CanManageAssetDefinitionAlias";
+    let names4 = b"CanManageAssetDefinitionConfidentialPolicy CanManageFeeSponsorProgram";
+    let names5 = b"CanManageKagemushaWallet CanManageParliament CanManageSoranetVpnQuoteIssuers";
+    let names6 = b"CanManageTwitterBindings CanManageVerifyingKeys CanMintAssetToAccount";
+    let names7 = b"CanMintAssetWithDefinition CanModifyAccountMetadata CanModifyAssetDefinitionMetadata";
+    let names8 = b"CanModifyAssetMetadata CanModifyAssetMetadataWithDefinition CanModifyDomainMetadata";
+    let names9 = b"CanModifyNftMetadata CanModifyTrigger CanModifyTriggerMetadata";
+    let names10 = b"CanProposeContractDeployment CanProposeOracleChange CanPublishSpaceDirectoryManifest";
+    let names11 = b"CanPublishSpaceDirectoryManifestForAccountDomain";
+    let names12 = b"CanPublishSpaceDirectoryManifestForUaid CanReadAccountData CanRegisterAccount";
+    let names13 = b"CanRegisterNft CanRegisterOracleFeed CanRegisterTrigger CanReplaceAccountController";
+    let names14 = b"CanResolveAccountAlias CanResolveEscrowDispute CanResolveOracleDispute";
+    let names15 = b"CanRollbackOracleChange CanSetAssetHoldingLimit CanSetAssetTransferAvailability";
+    let names16 = b"CanSetAssetTransferDailyLimit CanSetFxCorridorPolicy CanSetHijiriParameters";
+    let names17 = b"CanSetParameters CanTransferAssetWithDefinition CanTransferNft CanUnregisterAccount";
+    let names18 = b"CanUnregisterAssetDefinition CanUnregisterDomain CanUnregisterNft CanUnregisterTrigger";
+    let names19 = b"CanVoteOracleChangeStage";
+    listed(&data, name, &names0)
+        || listed(&data, name, &names1)
+        || listed(&data, name, &names2)
+        || listed(&data, name, &names3)
+        || listed(&data, name, &names4)
+        || listed(&data, name, &names5)
+        || listed(&data, name, &names6)
+        || listed(&data, name, &names7)
+        || listed(&data, name, &names8)
+        || listed(&data, name, &names9)
+        || listed(&data, name, &names10)
+        || listed(&data, name, &names11)
+        || listed(&data, name, &names12)
+        || listed(&data, name, &names13)
+        || listed(&data, name, &names14)
+        || listed(&data, name, &names15)
+        || listed(&data, name, &names16)
+        || listed(&data, name, &names17)
+        || listed(&data, name, &names18)
+        || listed(&data, name, &names19)
+}
+fn unit_payload(data: &[u8], name: Span) -> bool {
+    let names0 = b"CanBindSorafsAlias CanDeclareSorafsCapacity CanFileSorafsCapacityDispute";
+    let names1 = b"CanGrantSmartContractCodeManagement CanIssueSorafsReplicationOrder";
+    let names2 = b"CanManageConfidentialParams CanManageConsensusKeys CanManageSmartContractCode";
+    let names3 = b"CanManageSoracloud CanManageSorafsModeration CanManageSorafsPopRegistry";
+    let names4 = b"CanManageSorafsProofOutcomePolicy CanManageSorafsReputationJournalPolicy";
+    let names5 = b"CanManageSorafsStreamTokenGateway CanOperateSorafsPopIssuer CanProposeRuntimeChangeSet";
+    let names6 = b"CanReadCertifiedOriginals CanRecordSorafsReputationJournal";
+    let names7 = b"CanResolveSorafsCapacityDispute CanSetSorafsPricing CanSetSorafsReservePolicy";
+    let names8 = b"CanSubmitSorafsTelemetry CanUpsertSorafsProviderCredit";
+    listed(&data, name, &names0)
+        || listed(&data, name, &names1)
+        || listed(&data, name, &names2)
+        || listed(&data, name, &names3)
+        || listed(&data, name, &names4)
+        || listed(&data, name, &names5)
+        || listed(&data, name, &names6)
+        || listed(&data, name, &names7)
+        || listed(&data, name, &names8)
+}
+fn genesis_only(data: &[u8], name: Span) -> bool {
+    let names0 = b"CanManageFxCorridors CanManagePeers CanManageRoles CanProposeSccpRouteGovernance";
+    let names1 = b"CanReadAllLedgerData CanReadRestrictedDataspace CanRegisterDomain CanUpgradeExecutor";
+    listed(&data, name, &names0) || listed(&data, name, &names1)
+}
+
+// Exact scopes must round-trip through the Rust type. Accept only literal
+// spellings we can check without Unicode normalization or JSON unescaping.
+fn enclosed(data: &[u8], value: Span, left: &[u8], right: &[u8]) -> Option<Span> {
+    if value.end - value.start < left.len() + right.len() {
+        return None;
+    }
+    let start = value.start + left.len();
+    let end = value.end - right.len();
+    if !same(&data, Span { start: value.start, end: start }, &left)
+        || !same(&data, Span { start: end, end: value.end }, &right) {
+        return None;
+    }
+    Some(Span { start: start, end: end })
+}
+
+fn digest_scope(data: &[u8], json: Span, provider: bool, require_nonzero: bool) -> bool {
+    let p = b"{\"provider_id\":[\"";
+    let pe = b"\"]}";
+    let g = b"{\"gateway_id\":\"";
+    let ge = b"\"}";
+    let value = if provider {
+        enclosed(&data, json, &p, &pe)
+    } else {
+        enclosed(&data, json, &g, &ge)
+    };
+    let digits = match value {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if digits.end - digits.start != 64 {
+        return false;
+    }
+    let mut nonzero = false;
+    let mut i = digits.start;
+    while i < digits.end
+        decreases digits.end - i
+    {
+        let c = data[i];
+        if !(c >= 48 && c <= 57) && !(c >= 65 && c <= 70) {
+            return false;
+        }
+        nonzero = nonzero || c != 48;
+        i += 1;
+    }
+    nonzero || !require_nonzero
+}
+
+fn selector(data: &[u8], value: Span) -> bool {
+    if value.start == value.end || value.end - value.start > 128 {
+        return false;
+    }
+    let mut i = value.start;
+    while i < value.end
+        decreases value.end - i
+    {
+        let c = data[i];
+        if !(c >= 48 && c <= 57)
+            && !(c >= 65 && c <= 90)
+            && !(c >= 97 && c <= 122)
+            && c != 45
+            && c != 95
+            && c != 126
+            && !(i > value.start && c == 46) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn domain_label(data: &[u8], label: Span) -> bool {
+    let n = label.end - label.start;
+    if n == 0
+        || n > 63
+        || data[label.start] == 45
+        || data[label.end - 1] == 45
+        || (n >= 4 && data[label.start + 2] == 45 && data[label.start + 3] == 45) {
+        return false;
+    }
+    let mut i = label.start;
+    while i < label.end
+        decreases label.end - i
+    {
+        let c = data[i];
+        if !(c >= 48 && c <= 57) && !(c >= 97 && c <= 122) && c != 45 {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn constrained_payload(data: &[u8], name: Span, json: Span) -> bool {
+    let governance = b"CanSubmitGovernanceBallot CanSlashGovernanceLock CanRestituteGovernanceLock";
+    if listed(&data, name, &governance) {
+        let key = b"\"referendum_id\"";
+        let member = match string_member(&data, json, &key) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        return selector(&data, Span { start: member.start + key.len() + 2, end: member.end - 1 });
+    }
+    let gateway = b"CanOperateSorafsStreamTokenGateway CanCheckSorafsStreamTokenGateway";
+    if listed(&data, name, &gateway) {
+        return digest_scope(&data, json, false, true);
+    }
+    let provider = b"CanManageSorafsStreamTokenCustody CanOperateSorafsRepair CanRecordSorafsProofOutcome";
+    if listed(&data, name, &provider) {
+        return digest_scope(&data, json, true, false);
+    }
+    let complete = b"CanCompleteSorafsReplicationOrder";
+    if same(&data, name, &complete) {
+        return digest_scope(&data, json, true, true);
+    }
+    let deployments = b"CanManageSorafsFinalPromotionCustody CanOperateSorafsFinalPromotion CanCheckSorafsFinalPromotion";
+    let accounts = b"CanManageSorafsFinalPromotionAccountCustody CanCheckSorafsFinalPromotionAccountCustody";
+    let end = b"\"}";
+    if listed(&data, name, &deployments) || listed(&data, name, &accounts) {
+        let prefix = b"{\"deployment_id\":\"";
+        return match enclosed(&data, json, &prefix, &end) {
+            Some(v) => quoted_end(&data, v.start - 1, v.end + 1) == v.end + 1,
+            None => false,
+        };
+    }
+    let dpn = b"CanGrantDpnUserForAccountDomain";
+    if same(&data, name, &dpn) {
+        let prefix = b"{\"domain\":\"";
+        let domain = match enclosed(&data, json, &prefix, &end) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let mut dot = domain.start;
+        while dot < domain.end && data[dot] != 46
+            decreases domain.end - dot
+        {
+            dot += 1;
+        }
+        return dot < domain.end
+            && domain_label(&data, Span { start: domain.start, end: dot })
+            && domain_label(&data, Span { start: dot + 1, end: domain.end });
+    }
+    let fhe = b"CanGovernSoracloudFhe";
+    if same(&data, name, &fhe) {
+        let prefix = b"{\"policy_name\":\"";
+        let middle = b"\",\"schema_version\":1,\"service_name\":\"";
+        let body = match enclosed(&data, json, &prefix, &end) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let stop = quoted_end(&data, body.start - 1, body.end);
+        if stop <= body.start || body.end - (stop - 1) < middle.len() {
+            return false;
+        }
+        let next = stop - 1 + middle.len();
+        return same(&data, Span { start: stop - 1, end: next }, &middle)
+            && selector(&data, Span { start: body.start, end: stop - 1 })
+            && selector(&data, Span { start: next, end: body.end });
+    }
+    false
+}
+
+pub fn amendment_token(
+    data: &[u8],
+    token: Span,
+    revoke: bool,
+    chain: u32,
+    out: &mut [u8],
+) -> Option<Span> {
+    let name = match permission_name(&data, token) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let json = match permission_json(&data, token) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let restricted = b"CanReadRestrictedDataspace";
+    if revoke && same(&data, name, &restricted) {
+        // A selected SNS owner can revoke without holding the destination role.
+        return None;
+    }
+    let transfer = b"CanTransferAsset";
+    let typed = same(&data, name, &transfer);
+    let unit = b"null";
+    if !typed
+        && !unchanged_payload(&data, name)
+        && !genesis_only(&data, name)
+        && !constrained_payload(&data, name, json)
+        && !(unit_payload(&data, name) && same(&data, json, &unit)) {
+        return None;
+    }
+    let normalized = normalize_permission(&data, token, &mut out);
+    let value = match normalized {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if typed && supply_permission::scope(&out, value, chain) == None {
+        return None;
+    }
+    Some(value)
+}
+pub fn amendment_genesis_only(data: &[u8], token: Span) -> bool {
+    let name = match permission_name(&data, token) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    genesis_only(&data, name)
+}
+
+// These Initial checks precede possession even when the destination is absent.
+// 166 is conditional on a separate, exact management capability.
+pub fn amendment_policy(data: &[u8], token: Span) -> u8 {
+    let name = match permission_name(&data, token) {
+        Some(v) => v,
+        None => {
+            return 0;
+        }
+    };
+    let grant = b"CanGrantSmartContractCodeManagement";
+    let manage = b"CanManageSmartContractCode";
+    let prepare = b"CanPrepareAmx";
+    if same(&data, name, &grant) {
+        return 165;
+    }
+    if same(&data, name, &manage) {
+        return 166;
+    }
+    if same(&data, name, &prepare) {
+        return 167;
+    }
+    1
+}
+pub fn amendment_gate(verified: bool, policy: u8, manager: bool, held: bool) -> Option<u8> {
+    if !verified {
+        return None;
+    }
+    if policy == 165 || policy == 167 || (policy == 166 && !manager) {
+        return Some(policy);
+    }
+    if policy != 1 && policy != 166 {
+        return None;
+    }
+    if held { Some(1u8) } else { Some(150u8) }
 }
