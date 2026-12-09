@@ -1,9 +1,9 @@
--- @goal epoch_window::pulse_due#s5.overflow.1 sha256:ef3c9f349009a7133d4f8fd9afbc2ef5caa90710d925fbc46aa5fbcf01763eae
+-- @goal epoch_window::pulse_due#s5.overflow.1 sha256:7126ce241db41823b7af56bd3465c03944bb3dc24279d8d5f01854d24eca8fd6
 intro mode height boundary
 intros
 cases mode <;> simp_all <;> omega
 
--- @goal epoch_window::pulse_due#s9.postcondition.1 sha256:1c26ebe8a8c36189b6dff4983dbb3e2aac1bb9b78002fd2dc486aab03c9dd941
+-- @goal epoch_window::pulse_due#s9.postcondition.1 sha256:2adf65346d06788fd87d7edbce14e0a3ce612241f152737d7370a8dec82e6587
 intro mode height boundary
 intros
 cases mode <;> by_cases low : height < 18446744073709551615 <;> simp_all <;> omega
