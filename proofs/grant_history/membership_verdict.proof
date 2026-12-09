@@ -1,47 +1,47 @@
--- @goal grant_history::membership_verdict#s2.postcondition.1 sha256:b7db56a93b13d156499cd4fb40b7ea72dfaa1bfaa465d33e70754f867457869a
+-- @goal grant_history::membership_verdict#s2.postcondition.1 sha256:e50b6d31cb00b13e70f244b20392de149a2d928f17687be5de1928ccd3517201
 intro held assigned revoke
 cases held <;> cases assigned <;> cases revoke <;> simp_all
 
--- @goal grant_history::membership_verdict#s2.postcondition.2 sha256:c08a2f6d3893b43143a65f7c6287077783a066b9036ddb6ea2479354845b4075
+-- @goal grant_history::membership_verdict#s2.postcondition.2 sha256:410081f71153df3283fa273ace4de766da233aadd9b9029cdaf2e8558589e512
 intro held assigned revoke
 cases held <;> cases assigned <;> cases revoke <;> simp_all
 
--- @goal grant_history::membership_verdict#s2.postcondition.3 sha256:d8db28ec03eea45d0971540bd68bc7cdb4ac12bda98a76a98922197eb8e557e7
+-- @goal grant_history::membership_verdict#s2.postcondition.3 sha256:b72efef7557a202e4487140cf757e23a2b460e6a1b261acfbad7e3d69e16c47d
 intro held assigned revoke
 cases held <;> cases assigned <;> cases revoke <;> simp_all
 
--- @goal grant_history::membership_verdict#s2.postcondition.4 sha256:f6370edd87e9681df32f6b420ccfa373063a2e01e34229476724d1d9591d63a8
+-- @goal grant_history::membership_verdict#s2.postcondition.4 sha256:288e782d901befa4950d710bd1919048b1bce954845ad56b147a6d5e8d0f3ada
 intro held assigned revoke
 cases held <;> cases assigned <;> cases revoke <;> simp_all
 
--- @goal grant_history::membership_verdict#s5.postcondition.1 sha256:3eb0d85735a30fa88984f32716cc8c7e599579656c5f080a23eb41687c6779e0
+-- @goal grant_history::membership_verdict#s5.postcondition.1 sha256:7f48935686556ea7c07b8411de97f23f0ac6a050b39a4052e8cf1db760108f87
 intro held assigned revoke
 cases held <;> cases assigned <;> cases revoke <;> simp_all
 
--- @goal grant_history::membership_verdict#s5.postcondition.2 sha256:cc5995bf21545bd56d4766a15215db2cc44e9d1fd142d1a88929407601608816
+-- @goal grant_history::membership_verdict#s5.postcondition.2 sha256:1ff6ce6ec0f499ee57448986550bc5fb1814d6781f09068bc85facb54762e9e2
 intro held assigned revoke
 cases held <;> cases assigned <;> cases revoke <;> simp_all
 
--- @goal grant_history::membership_verdict#s5.postcondition.3 sha256:d7c650772dfe6b56d47371b14d3a07832bc087e39dfc6ec8f95395ceb8f73fc5
+-- @goal grant_history::membership_verdict#s5.postcondition.3 sha256:e08a36685a2d1108a6c33098c6bce7f25e25a331c61ab4f306f0df98a7c70839
 intro held assigned revoke
 cases held <;> cases assigned <;> cases revoke <;> simp_all
 
--- @goal grant_history::membership_verdict#s5.postcondition.4 sha256:9a9d9fe63bc6fe9d4e37434af472daad12f08e79c0129a1f06c0678fe203bf7b
+-- @goal grant_history::membership_verdict#s5.postcondition.4 sha256:bcfba580ff947d28a283fe201b9ea2bf3956cfa19148f0a2cb4b5a9c7c20607b
 intro held assigned revoke
 cases held <;> cases assigned <;> cases revoke <;> simp_all
 
--- @goal grant_history::membership_verdict#s9.postcondition.1 sha256:22e003d6ec32349c0fb6bde1466af40ad81b7732f4cdb98ba1d8ae90a8ad8714
+-- @goal grant_history::membership_verdict#s9.postcondition.1 sha256:6149092f04571036a1a546964603318f2f5d85202d39609d8ba4c67cb17f23da
 intro held assigned revoke
 cases held <;> cases assigned <;> cases revoke <;> simp_all
 
--- @goal grant_history::membership_verdict#s9.postcondition.2 sha256:8feded39f77fc99c152bc79541b7232b3b6ac05ece10dd9a229e960b58598257
+-- @goal grant_history::membership_verdict#s9.postcondition.2 sha256:61df92f37af42b664df1982bcfb5a83e77be3aa6f32a62cb9b8cef236e0bfa2f
 intro held assigned revoke
 cases held <;> cases assigned <;> cases revoke <;> simp_all
 
--- @goal grant_history::membership_verdict#s9.postcondition.3 sha256:6db6103075a369a9a9db8b306c512aed22aa23a78464aa58915a422732fff917
+-- @goal grant_history::membership_verdict#s9.postcondition.3 sha256:ef2d1d806177c96af7b525e91ef13b69a263c54ad4ba7f6934274b72390440f6
 intro held assigned revoke
 cases held <;> cases assigned <;> cases revoke <;> simp_all
 
--- @goal grant_history::membership_verdict#s9.postcondition.4 sha256:eb07f1ca672aae717a1d6e0ca29f5510652b2168badcba3e45bb5a4fc21e08e6
+-- @goal grant_history::membership_verdict#s9.postcondition.4 sha256:a0e8bdf5369dfe62240c54d47ac9e50ff24803ea6d972585d1a4b9ae3fe578ed
 intro held assigned revoke
 cases held <;> cases assigned <;> cases revoke <;> simp_all

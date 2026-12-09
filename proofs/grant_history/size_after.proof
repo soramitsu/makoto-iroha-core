@@ -1,103 +1,103 @@
--- @goal grant_history::size_after#s3.postcondition.1 sha256:807dde5ffa6a71210d84b596de86077301134f173f26b42518f1292db47e9dde
+-- @goal grant_history::size_after#s3.postcondition.1 sha256:d5834ef05a86ae015f59773a1a980132cfff294909af1d1d5534cf17c7462d56
 intro total member revoke
 cases member <;> cases revoke <;> intros <;> subst_vars <;> first | assumption | rfl | contradiction | (simp at * <;> omega)
 
--- @goal grant_history::size_after#s3.postcondition.2 sha256:a772573ef8399114eaf08bb1070bb8a628703aea62ef130acb0b11d696c7ff5a
+-- @goal grant_history::size_after#s3.postcondition.2 sha256:0d5976106bb267f14ec42b34041ed7a8d64cbc14d388bf333151013a89fbf8a8
 intro total member revoke
 cases member <;> cases revoke <;> intros <;> subst_vars <;> first | assumption | rfl | contradiction | (simp at * <;> omega)
 
--- @goal grant_history::size_after#s3.postcondition.3 sha256:6e77a01443d895f3c24d2c99aee801ef25957930d686d0e2fb4380d65abf4141
+-- @goal grant_history::size_after#s3.postcondition.3 sha256:badba03275974c574062b426542c1cfa54374a8b708600c87562f335a185f0aa
 intro total member revoke
 cases member <;> cases revoke <;> intros <;> subst_vars <;> first | assumption | rfl | contradiction | (simp at * <;> omega)
 
--- @goal grant_history::size_after#s3.postcondition.4 sha256:6b7d202b74076d127cde622503140f7f516b2626759548397707fce131ed0e13
+-- @goal grant_history::size_after#s3.postcondition.4 sha256:27e4b1dd331baa3c3819637645364cd48100d874b49e87c102aee6f6ec4ceb90
 intro total member revoke
 cases member <;> cases revoke <;> intros <;> subst_vars <;> first | assumption | rfl | contradiction | (simp at * <;> omega)
 
--- @goal grant_history::size_after#s7.postcondition.1 sha256:b4786b4a390a9456e38dbd143a1941118861da2cc5cd3d57147653d2430e4ab4
+-- @goal grant_history::size_after#s7.postcondition.1 sha256:16ef2e6df89b80f1c2b6faf6e9a9753cd26befb8e6d6d78ec900c63fe92d43bc
 intro total member revoke
 cases member <;> cases revoke <;> intros <;> subst_vars <;> first | assumption | rfl | contradiction | (simp at * <;> omega)
 
--- @goal grant_history::size_after#s7.postcondition.2 sha256:fe11d2b1d3cc1f9dd3d69ec9b490a4c0f7991739e31ad0d4af2ebdce7863704c
+-- @goal grant_history::size_after#s7.postcondition.2 sha256:6c7435b9934eb35d2a1c9e9974875e1742bb8a9a0760c87d891723802826aba1
 intro total member revoke
 cases member <;> cases revoke <;> intros <;> subst_vars <;> first | assumption | rfl | contradiction | (simp at * <;> omega)
 
--- @goal grant_history::size_after#s7.postcondition.3 sha256:ff51c785318c4aed71630915400306b46df71f5f5968f502aa0dbf00a132fdd8
+-- @goal grant_history::size_after#s7.postcondition.3 sha256:3bd1f9686638769a87a9acf81f29419e19322c4f6ac25a14b1c15605c3761b57
 intro total member revoke
 cases member <;> cases revoke <;> intros <;> subst_vars <;> first | assumption | rfl | contradiction | (simp at * <;> omega)
 
--- @goal grant_history::size_after#s7.postcondition.4 sha256:6a591976625876515123a5f1a7eb97106e2b138962f136f335aa3de5a3da67f7
+-- @goal grant_history::size_after#s7.postcondition.4 sha256:3be53b8625e10219690150c6baff0996fcbc5d322577213fc9dc21489654d43f
 intro total member revoke
 cases member <;> cases revoke <;> intros <;> subst_vars <;> first | assumption | rfl | contradiction | (simp at * <;> omega)
 
--- @goal grant_history::size_after#s12.postcondition.1 sha256:129e88fd1db075b2050a1c856b3ac671f0acbba7eac15d5a0bcae5aa33ac7ca8
+-- @goal grant_history::size_after#s12.postcondition.1 sha256:074a72dda5be16da3fd530b9abc5dbfdaddb17499dc143020e6984f39c76bcfa
 intro total member revoke
 cases member <;> cases revoke <;> intros <;> subst_vars <;> first | assumption | rfl | contradiction | (simp at * <;> omega)
 
--- @goal grant_history::size_after#s12.postcondition.2 sha256:e9e9403be4256f04aee9cb0e79294dea31631e9505c3ce39a541e0692554f039
+-- @goal grant_history::size_after#s12.postcondition.2 sha256:97caea4d8b7ea236f55d66744fa5e31e7790be10c6a25d6957c59aa0465b39af
 intro total member revoke
 cases member <;> cases revoke <;> intros <;> subst_vars <;> first | assumption | rfl | contradiction | (simp at * <;> omega)
 
--- @goal grant_history::size_after#s12.postcondition.3 sha256:2e7cddaf88226691e0eddfd358331861036f487fc7b0aeceb78be7297ee64022
+-- @goal grant_history::size_after#s12.postcondition.3 sha256:c53a26f3ccc7436697b247aaa44754dc4c1a4287f398fd7825011b3f26f6aa40
 intro total member revoke
 cases member <;> cases revoke <;> intros <;> subst_vars <;> first | assumption | rfl | contradiction | (simp at * <;> omega)
 
--- @goal grant_history::size_after#s12.postcondition.4 sha256:9a16a6da9a470dc2c39e17c58469746d9dea814df3d2a83c8e54c1dea7663e31
+-- @goal grant_history::size_after#s12.postcondition.4 sha256:ae33250fb8352594122e5464e29fc0b9553ab602e3ad39b29c21f178cb4ffcf9
 intro total member revoke
 cases member <;> cases revoke <;> intros <;> subst_vars <;> first | assumption | rfl | contradiction | (simp at * <;> omega)
 
--- @goal grant_history::size_after#s13.overflow.1 sha256:68f1320163e600c583fce7d89bf9d53ade1392fa78886a8613a04c1ed7c94546
+-- @goal grant_history::size_after#s13.overflow.1 sha256:fbea7a1ea8594bf56b40ca5c14203c8cc5668bfd4b379dda3f7b2b90d3a1236f
 intro total member revoke
 cases member <;> cases revoke <;> intros <;> subst_vars <;> first | assumption | rfl | contradiction | (simp at * <;> omega)
 
--- @goal grant_history::size_after#s15.postcondition.1 sha256:9ee19eaa6065e9e8b9c47c9ab51282c8b9c7057de6c0e46b425737b73f0c1f6e
+-- @goal grant_history::size_after#s15.postcondition.1 sha256:b0fa079d75a0e5dfe8cab006c2e6c74075e84d287f97ca1f258cc45d874caf46
 intro total member revoke
 cases member <;> cases revoke <;> intros <;> subst_vars <;> first | assumption | rfl | contradiction | (simp at * <;> omega)
 
--- @goal grant_history::size_after#s15.postcondition.2 sha256:c696a070aa20956e9acd5a55ea5ea79568e28e7064944b97b33d5defb3a193d4
+-- @goal grant_history::size_after#s15.postcondition.2 sha256:ae57e942a6e8199ca8a62d1685ab25ddbf9ed130f7026288eb5fc22ed180bbcd
 intro total member revoke
 cases member <;> cases revoke <;> intros <;> subst_vars <;> first | assumption | rfl | contradiction | (simp at * <;> omega)
 
--- @goal grant_history::size_after#s15.postcondition.3 sha256:ff7491d94a809632efbd37a334c83021d5062b6523f0017c693329e65d76b3cd
+-- @goal grant_history::size_after#s15.postcondition.3 sha256:332c5a27f2fe2da60e82de058014451574b0d0565fe1003693140cc5d37f9adb
 intro total member revoke
 cases member <;> cases revoke <;> intros <;> subst_vars <;> first | assumption | rfl | contradiction | (simp at * <;> omega)
 
--- @goal grant_history::size_after#s15.postcondition.4 sha256:c9b05191bddaf6e5c53526efdf1b94ef4224cd877c81c9439fccb076c9d793c3
+-- @goal grant_history::size_after#s15.postcondition.4 sha256:3b7d00c1a401cd94b858905c23db4eeab580a80efc166e50986d9dfafb1cab98
 intro total member revoke
 cases member <;> cases revoke <;> intros <;> subst_vars <;> first | assumption | rfl | contradiction | (simp at * <;> omega)
 
--- @goal grant_history::size_after#s19.postcondition.1 sha256:42194cd831b973a47a176406553abc14af051ab293cb225a19fe84832ac7c27c
+-- @goal grant_history::size_after#s19.postcondition.1 sha256:49478631a8e69c668d105ece49e38e26a7a4ce1866c25aea66e2f5acfe3c2c0b
 intro total member revoke
 cases member <;> cases revoke <;> intros <;> subst_vars <;> first | assumption | rfl | contradiction | (simp at * <;> omega)
 
--- @goal grant_history::size_after#s19.postcondition.2 sha256:77d0122cc6feb8e67ad1c6e5935047d227d4dfb6ce9dd39329cf60a1c44d6392
+-- @goal grant_history::size_after#s19.postcondition.2 sha256:8f48107fe1126862f211d776c660f18be48d5c01f92134a01f861fdf4fab612a
 intro total member revoke
 cases member <;> cases revoke <;> intros <;> subst_vars <;> first | assumption | rfl | contradiction | (simp at * <;> omega)
 
--- @goal grant_history::size_after#s19.postcondition.3 sha256:b012801c24ec8546128c2b11285df037ac7c9529b44ac430de601f81ea334374
+-- @goal grant_history::size_after#s19.postcondition.3 sha256:23bf874253749beac54519df87435d3a0f3acf9287b1d441cf4f62b59314dfe5
 intro total member revoke
 cases member <;> cases revoke <;> intros <;> subst_vars <;> first | assumption | rfl | contradiction | (simp at * <;> omega)
 
--- @goal grant_history::size_after#s19.postcondition.4 sha256:22a1afbda4aee403c63b280f70e89ac1aaed15b252f2d289a1c98cf40d7b33cd
+-- @goal grant_history::size_after#s19.postcondition.4 sha256:d1cc0a62fda43c0b4fa335296a1d646b1434e76c5cfbc9a844f29e4e009a8f67
 intro total member revoke
 cases member <;> cases revoke <;> intros <;> subst_vars <;> first | assumption | rfl | contradiction | (simp at * <;> omega)
 
--- @goal grant_history::size_after#s20.overflow.1 sha256:b574adc87491590aeb2bb8217a3c87f5021282936c21a6c114d55d9fbacfc30f
+-- @goal grant_history::size_after#s20.overflow.1 sha256:f096cfc4a25daf04ef57cff2008db627a90874b9334c6998c6c3164580beecac
 intro total member revoke
 cases member <;> cases revoke <;> intros <;> subst_vars <;> first | assumption | rfl | contradiction | (simp at * <;> omega)
 
--- @goal grant_history::size_after#s22.postcondition.1 sha256:428bfbbac1dc5c35c2f03c72d6839db9b8b5e4aa4ff29da2e7be177f25571b6f
+-- @goal grant_history::size_after#s22.postcondition.1 sha256:7d70aa58f11f446affd94e6995a432bc0d2f49f518220e0338426247545910c8
 intro total member revoke
 cases member <;> cases revoke <;> intros <;> subst_vars <;> first | assumption | rfl | contradiction | (simp at * <;> omega)
 
--- @goal grant_history::size_after#s22.postcondition.2 sha256:74a34b963542af9481267f660a27c7e93df42b556e4e0da59bca54404b1c60da
+-- @goal grant_history::size_after#s22.postcondition.2 sha256:ba7753499d9e6ee6b0d7d7eeb9698c64482737e7d99464f4ad1c241ec347b261
 intro total member revoke
 cases member <;> cases revoke <;> intros <;> subst_vars <;> first | assumption | rfl | contradiction | (simp at * <;> omega)
 
--- @goal grant_history::size_after#s22.postcondition.3 sha256:69656aeefdf3e342ac2f1d4b2d5bbcaaf817c8380fd58bfb9c8f11e7d8bd407a
+-- @goal grant_history::size_after#s22.postcondition.3 sha256:2d671032aa1e8cd55405393d0c433dc99d173f007b5e92f95ab323a5e4d13b90
 intro total member revoke
 cases member <;> cases revoke <;> intros <;> subst_vars <;> first | assumption | rfl | contradiction | (simp at * <;> omega)
 
--- @goal grant_history::size_after#s22.postcondition.4 sha256:6ee428b224c6389d8712f67c4db3d8d40ec316b0ef531970db67818b5e1dcc0a
+-- @goal grant_history::size_after#s22.postcondition.4 sha256:bdf6b0cddcc2baba63c4f37fd50212837d10803ccf83e91038f71a790046a76e
 intro total member revoke
 cases member <;> cases revoke <;> intros <;> subst_vars <;> first | assumption | rfl | contradiction | (simp at * <;> omega)

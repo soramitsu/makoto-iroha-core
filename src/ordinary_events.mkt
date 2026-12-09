@@ -499,6 +499,50 @@ pub fn root_with_removed(
     other_supplies: &asset_totals::Table,
     event_count: &mut u64,
 ) -> Option<[u8; 32]> {
+    let value = root_with_removed_measured(
+        &proposal,
+        used,
+        network,
+        selected,
+        &definition,
+        definition_size,
+        &fee_definition,
+        fee_size,
+        policy,
+        &verdicts,
+        &destination_created,
+        by_instruction,
+        transactions,
+        parent_ms,
+        block_ms,
+        &removed,
+        &other_supplies,
+        &mut event_count,
+        None,
+    );
+    value
+}
+pub fn root_with_removed_measured(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    selected: [u8; 16],
+    definition: &[u8],
+    definition_size: usize,
+    fee_definition: &[u8],
+    fee_size: usize,
+    policy: fee_receipt::Schedule,
+    verdicts: &[u8],
+    destination_created: &[u8],
+    by_instruction: bool,
+    transactions: usize,
+    parent_ms: u64,
+    block_ms: u64,
+    removed: &Removed,
+    other_supplies: &asset_totals::Table,
+    event_count: &mut u64,
+    measured: Option<transfer_input::MeasuredCall>,
+) -> Option<[u8; 32]> {
     if transactions == 0
         || transactions > verdicts.len()
         || (!by_instruction && transactions > destination_created.len())
@@ -583,7 +627,7 @@ pub fn root_with_removed(
                 return None;
             }
         };
-        let mut batch = match transfer_input::open(&proposal, signed, network) {
+        let mut batch = match transfer_input::open_measured(&proposal, signed, network, measured) {
             Some(b) => b,
             None => {
                 return None;

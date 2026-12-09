@@ -380,6 +380,7 @@ fn result_fields(
     transcripts: &[u8],
     transcript_size: usize,
     scratch: &mut [u8],
+    measured: Option<transfer_input::MeasuredCall>,
 ) -> Option<usize> {
     let mut r = reader(&proposal, entries);
     let n = count(&proposal, &mut r);
@@ -409,7 +410,7 @@ fn result_fields(
         let entry = field(&proposal, &mut r);
         let mut source = [0u8; 32];
         let mut transferred = 0u32;
-        let wrote = ordinary_results::write_output_with_transfers(
+        let wrote = ordinary_results::write_output_with_transfers_measured(
             &proposal,
             entry,
             network,
@@ -421,6 +422,7 @@ fn result_fields(
             &mut bare,
             &mut source,
             &mut transferred,
+            measured,
         );
         let size = match wrote {
             Some(v) => v,
@@ -590,6 +592,46 @@ pub fn write(
     scratch: &mut [u8],
     out: &mut [u8],
 ) -> Option<usize> {
+    let value = write_measured(
+        &proposal,
+        used,
+        network,
+        height,
+        policy,
+        &verdicts,
+        &rejected,
+        count,
+        &transcripts,
+        transcript_size,
+        &predecessor,
+        predecessor_size,
+        world_schema,
+        parent_world,
+        &mut scratch,
+        &mut out,
+        None,
+    );
+    value
+}
+pub fn write_measured(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    height: u64,
+    policy: fee_receipt::Schedule,
+    verdicts: &[u8],
+    rejected: &[u32],
+    count: usize,
+    transcripts: &[u8],
+    transcript_size: usize,
+    predecessor: &[u8],
+    predecessor_size: usize,
+    world_schema: [u8; 32],
+    parent_world: [u8; 32],
+    scratch: &mut [u8],
+    out: &mut [u8],
+    measured: Option<transfer_input::MeasuredCall>,
+) -> Option<usize> {
     if !empty_axt(&predecessor, predecessor_size, world_schema, parent_world) {
         return None;
     }
@@ -637,6 +679,7 @@ pub fn write(
         &transcripts,
         transcript_size,
         &mut scratch,
+        measured,
     );
     let end = match materialized {
         Some(v) => v,

@@ -79,3 +79,26 @@ pub fn root_with_removed(
     other_supplies: &asset_totals::Table,
     event_count: &mut u64,
 ) -> Option<[u8; 32]>;
+
+/// Carry the exact locally measured read-only call through the ordinary result path.
+pub fn root_with_removed_measured(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    selected: [u8; 16],
+    definition: &[u8],
+    definition_size: usize,
+    fee_definition: &[u8],
+    fee_size: usize,
+    policy: fee_receipt::Schedule,
+    verdicts: &[u8],
+    destination_created: &[u8],
+    by_instruction: bool,
+    transactions: usize,
+    parent_ms: u64,
+    block_ms: u64,
+    removed: &Removed,
+    other_supplies: &asset_totals::Table,
+    event_count: &mut u64,
+    measured: Option<transfer_input::MeasuredCall>,
+) -> Option<[u8; 32]>;
