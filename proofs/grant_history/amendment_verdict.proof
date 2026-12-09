@@ -1,79 +1,79 @@
--- @goal grant_history::amendment_verdict#s2.postcondition.1 sha256:9b6b0caa3db57654064bd848938f95f3aa282751c19c23a136221c029119e693
+-- @goal grant_history::amendment_verdict#s2.postcondition.1 sha256:5c7e2dad7bcdfc4a1aa4f990ba9fcc469e27661165ca3548d20515c28c54ecab
 intro held allowed present remove
 cases held <;> cases allowed <;> cases present <;> cases remove <;> simp_all
 
--- @goal grant_history::amendment_verdict#s2.postcondition.2 sha256:e58ad0d738f854d1b5c890d4d604d66855e31f7e9907a8ebd5d980e8a5cb67b1
+-- @goal grant_history::amendment_verdict#s2.postcondition.2 sha256:3ef8f43a211af0a42c12b5f70dfdc54af770f6b713d3b84fa206a41b54393874
 intro held allowed present remove
 cases held <;> cases allowed <;> cases present <;> cases remove <;> simp_all
 
--- @goal grant_history::amendment_verdict#s2.postcondition.3 sha256:135fd713ce74fe69b543de3d07757436027eb8d99e6207ee125e17c657700c56
+-- @goal grant_history::amendment_verdict#s2.postcondition.3 sha256:526a9c172e88401af833a5e236d94cca1de300321d81e8c07812685024cce4ba
 intro held allowed present remove
 cases held <;> cases allowed <;> cases present <;> cases remove <;> simp_all
 
--- @goal grant_history::amendment_verdict#s2.postcondition.4 sha256:e25f254e2affb7a1d22e21b2e4a09e2eb71bfd4c4a6f9d03c205c8c87cde31d3
+-- @goal grant_history::amendment_verdict#s2.postcondition.4 sha256:0988ed3bedbd2ff2f4548666d4597d46c71afc2ba5418734551fee7f2944574a
 intro held allowed present remove
 cases held <;> cases allowed <;> cases present <;> cases remove <;> simp_all
 
--- @goal grant_history::amendment_verdict#s2.postcondition.5 sha256:3c7a5dcdfe6a34e3dc7b3af96bcf91a447ef2f9001bd27ae69b7ed1eeb01d76f
+-- @goal grant_history::amendment_verdict#s2.postcondition.5 sha256:50cd6b1f936f72e57addce1e94ac17a7709bc36115d9b8edf47a72b96b31c7c8
 intro held allowed present remove
 cases held <;> cases allowed <;> cases present <;> cases remove <;> simp_all
 
--- @goal grant_history::amendment_verdict#s5.postcondition.1 sha256:5f993933bed67b39cfb841a544c15aa7a00cdffb8cb1650271bf9eecc92e76c9
+-- @goal grant_history::amendment_verdict#s5.postcondition.1 sha256:73eb8388bfb4262dcb2687f75f0ea13b6b29c8ef936f1820b69afacfb00cb776
 intro held allowed present remove
 cases held <;> cases allowed <;> cases present <;> cases remove <;> simp_all
 
--- @goal grant_history::amendment_verdict#s5.postcondition.2 sha256:d989b998dc1da35794ec70432c517b8aa94a4438469c56812116538de7f8dad9
+-- @goal grant_history::amendment_verdict#s5.postcondition.2 sha256:ebd5b4f27300a0cac2afcbc46ec5c4cebf74a37aada342400e0d22d3d313e78e
 intro held allowed present remove
 cases held <;> cases allowed <;> cases present <;> cases remove <;> simp_all
 
--- @goal grant_history::amendment_verdict#s5.postcondition.3 sha256:e5ae72f21806ad4e3ee89462cd3014f3f6e58d410c0f14d84e41ba467cd25ba4
+-- @goal grant_history::amendment_verdict#s5.postcondition.3 sha256:1955f376725a48786e6976124d8f0d3276cd6e5cf0be0348176c98d8978c6bf6
 intro held allowed present remove
 cases held <;> cases allowed <;> cases present <;> cases remove <;> simp_all
 
--- @goal grant_history::amendment_verdict#s5.postcondition.4 sha256:8a7a06f37e91ffba292e30faf88704f6ad20ec0183ca79aa4c34fa14060cfa19
+-- @goal grant_history::amendment_verdict#s5.postcondition.4 sha256:479f507f786556e992ba283ecd663454235f3065f577d1cbda315af2ea5550c6
 intro held allowed present remove
 cases held <;> cases allowed <;> cases present <;> cases remove <;> simp_all
 
--- @goal grant_history::amendment_verdict#s5.postcondition.5 sha256:0a2213cddd2b15a979ad002c52fb49f8d503c4cff6fd3b0cf5d17d304b88fac6
+-- @goal grant_history::amendment_verdict#s5.postcondition.5 sha256:5b234a852492d9fb8d019855fd5e123b95e08b7d764e85499e13c211c58d12b0
 intro held allowed present remove
 cases held <;> cases allowed <;> cases present <;> cases remove <;> simp_all
 
--- @goal grant_history::amendment_verdict#s8.postcondition.1 sha256:c36acb13b77cacd8256d454f4735578da0d1b2f930babdfac9896495845a9172
+-- @goal grant_history::amendment_verdict#s8.postcondition.1 sha256:be3630afc77136c7dfe8fa17f2f709bb1e715810996fca5f8de711e6ea1af784
 intro held allowed present remove
 cases held <;> cases allowed <;> cases present <;> cases remove <;> simp_all
 
--- @goal grant_history::amendment_verdict#s8.postcondition.2 sha256:f58e6a2bf2584c398d32843d77a7abc699cb9fe9e277daa113284375cd77c315
+-- @goal grant_history::amendment_verdict#s8.postcondition.2 sha256:4ac262c175a3ac1dfd070f34eb484e993dc2e9015788e2e121aec0f3d896c8ca
 intro held allowed present remove
 cases held <;> cases allowed <;> cases present <;> cases remove <;> simp_all
 
--- @goal grant_history::amendment_verdict#s8.postcondition.3 sha256:77c26724d847efbc324355e7f4fd6847d50e4a978d52d4376c3215391c937687
+-- @goal grant_history::amendment_verdict#s8.postcondition.3 sha256:167045371a0b2de781ca6f0113711e16916c609c535247f63ce217c832607dbb
 intro held allowed present remove
 cases held <;> cases allowed <;> cases present <;> cases remove <;> simp_all
 
--- @goal grant_history::amendment_verdict#s8.postcondition.4 sha256:ef5a6b7563b198ca388464b3a07fcccc7409168eb19a810c1f3e251973caed04
+-- @goal grant_history::amendment_verdict#s8.postcondition.4 sha256:3b956f042c5bed98d4d033aceff6819afd61a3a964b8fb18e828fd1733dcc46b
 intro held allowed present remove
 cases held <;> cases allowed <;> cases present <;> cases remove <;> simp_all
 
--- @goal grant_history::amendment_verdict#s8.postcondition.5 sha256:17a1f0275700f223a7ca8e5ae26f359ab419d169c24d0e6da81f3bfb4b639488
+-- @goal grant_history::amendment_verdict#s8.postcondition.5 sha256:8a29aeaa8ff465b4776533dce5211deabb615a2256bb87c44d0cce4d131d88ca
 intro held allowed present remove
 cases held <;> cases allowed <;> cases present <;> cases remove <;> simp_all
 
--- @goal grant_history::amendment_verdict#s12.postcondition.1 sha256:821a0bac55b92136f51380f93ac5bc28d784e2ed175b3f06900e10449fd5bea7
+-- @goal grant_history::amendment_verdict#s12.postcondition.1 sha256:d62359b8c296124f9d872fd001ca060db8a9c6d19e0c86f0e205652ec40cc344
 intro held allowed present remove
 cases held <;> cases allowed <;> cases present <;> cases remove <;> simp_all
 
--- @goal grant_history::amendment_verdict#s12.postcondition.2 sha256:8f62b03e9d3ebaadb82eac22e6371bd1592685d0587a71431eda7ad36962e650
+-- @goal grant_history::amendment_verdict#s12.postcondition.2 sha256:409c6f17a6f26327f0d82eb92685ef4afaa68826779748b624f5cd5beb5aaaa1
 intro held allowed present remove
 cases held <;> cases allowed <;> cases present <;> cases remove <;> simp_all
 
--- @goal grant_history::amendment_verdict#s12.postcondition.3 sha256:8c826970a16aea045db64d25d114e08c5f47a72f5051abe8abd8b08cb1a9d19c
+-- @goal grant_history::amendment_verdict#s12.postcondition.3 sha256:d465902e2e3d5e0094153e8d3f904858641eaa05e4486b8665682ade24d45af9
 intro held allowed present remove
 cases held <;> cases allowed <;> cases present <;> cases remove <;> simp_all
 
--- @goal grant_history::amendment_verdict#s12.postcondition.4 sha256:9fd84c171e84e4e6ce74b44d79fc4fe0b379ba936c1cdcf3a09e046c710dc4d7
+-- @goal grant_history::amendment_verdict#s12.postcondition.4 sha256:670d52256724da87a0fd43b4e67c4a9b22d50c90988d29dd1d56eaf5338daab4
 intro held allowed present remove
 cases held <;> cases allowed <;> cases present <;> cases remove <;> simp_all
 
--- @goal grant_history::amendment_verdict#s12.postcondition.5 sha256:1fd7212d9265c369d736cc85d2b4bf5f621cc6f88e1aa6e7a682c99987152f03
+-- @goal grant_history::amendment_verdict#s12.postcondition.5 sha256:bcebdb8769d96ec8b1d9e085d75d399e3b7c3131f4e95ee79ce9d75923e9b9b6
 intro held allowed present remove
 cases held <;> cases allowed <;> cases present <;> cases remove <;> simp_all
