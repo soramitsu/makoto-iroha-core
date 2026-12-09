@@ -140,6 +140,8 @@ fn invocation_failure(w: &mut Writer, wire: &mut [u8], fault: transfer_input::Ca
         Trap::Pointer => 11u64,
         Trap::CycleLimit => 13u64,
         Trap::Assertion => 12u64,
+        Trap::HostOutputItemsExceeded => 25u64,
+        Trap::HostOutputBytesExceeded => 26u64,
     };
     encoder::write_word(&mut w, &mut wire, 1, 1);
     let error = encoder::begin_field(&mut w, &mut wire);
