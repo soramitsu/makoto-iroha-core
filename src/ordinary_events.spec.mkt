@@ -80,7 +80,10 @@ pub fn root_with_removed(
     event_count: &mut u64,
 ) -> Option<[u8; 32]>;
 
-/// Carry the exact locally measured read-only call through the ordinary result path.
+/// A successful deployment emits code registration, subject creation, activation
+/// and the deployer nonce update in that order, before fee and time events. A
+/// rejected deployment discards all four leaves. The caller supplies only locally
+/// computed leaves bound to the exact signed source by open_measured.
 pub fn root_with_removed_measured(
     proposal: &[u8],
     used: usize,

@@ -1,0 +1,51 @@
+-- @goal ordinary_results::alias_denial#s12.overflow.1 sha256:e55a85b2ee98fd81bb139c6d52a0ddc84feb49e19c5ec3da9716e0c9ca68751b
+intros
+first | omega | (subst_vars; simp_all <;> omega)
+
+-- @goal ordinary_results::alias_denial#s18.overflow.1 sha256:e27c19996bde587c4dce3a59a7edb7c0c5a4aaab9356779385a71d98f7153519
+intros
+first | omega | (subst_vars; simp_all <;> omega)
+
+-- @goal ordinary_results::alias_denial#s21.overflow.1 sha256:f1cf2ccdf1fea76b744f24d82146be302f9fdb02716f72ebeffa4e928ff8de1f
+intros
+first | omega | (subst_vars; simp_all <;> omega)
+
+-- @goal ordinary_results::alias_denial#s22.overflow.1 sha256:e5ff071529d2d387b0e0ba5358c1af61cee381039b8f3b342fc9dba63254e4dd
+intros
+first | omega | (subst_vars; simp_all <;> omega)
+
+-- @goal ordinary_results::alias_denial#s23.overflow.1 sha256:571c8ccdef680f5441d100c1fd6ed2ea97764a8638f94f2357047ee2d9f33bd9
+intros
+first | omega | (subst_vars; simp_all <;> omega)
+
+-- @goal ordinary_results::alias_denial#s26.termination.1 sha256:804f94d7c257e58f75b0f98ef769591b683b7d5e84e34f33da4a50cd0b194c5e
+intros
+first | omega | (subst_vars; simp_all <;> omega)
+
+-- @goal ordinary_results::alias_denial#s29.bounds.1 sha256:a1b1206cd50ede29138220430212ea9320112461fcbafb1d39a75f2d2d8d0b13
+intros
+first | omega | (subst_vars; simp_all <;> omega)
+
+-- @goal ordinary_results::alias_denial#s31.overflow.1 sha256:7180b86d6cb52d33647c61e1264880c28455daa9f011bb4e280737acd846deb5
+intros
+first | omega | (subst_vars; simp_all <;> omega)
+
+-- @goal ordinary_results::alias_denial#s34.overflow.1 sha256:3152211a7daa549d80af6c8a615982fa280443f9f9f7e402e50536777e0b6db6
+intros
+first | omega | (subst_vars; simp_all <;> omega)
+
+-- @goal ordinary_results::alias_denial#s38.termination.1 sha256:f1dec1736302ab67228d8272dc9cb9d8a13f2fe6d9ba736bea684e94465d61c5
+intros
+first | omega | (subst_vars; simp_all <;> omega)
+
+-- @goal ordinary_results::alias_denial#s41.bounds.1 sha256:263a64828f6e1c48e9bfa135b2937a50fed470a9c967f0934f8cb04853ded50d
+intros
+first | omega | (subst_vars; simp_all <;> omega)
+
+-- @goal ordinary_results::alias_denial#s43.overflow.1 sha256:10c4883ffa24831309e2ac940150a6385df864cf878f27e9c9d25d2b153a9f5a
+intros
+first | omega | (subst_vars; simp_all <;> omega)
+
+-- @goal ordinary_results::alias_denial#s46.overflow.1 sha256:dc2637ef79c761bff9dce1c7155f8c89ea7f824eae14c9b3cca57edbe351d691
+intros
+first | omega | (subst_vars; simp_all <;> omega)
