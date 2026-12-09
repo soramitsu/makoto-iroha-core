@@ -1,39 +1,39 @@
--- @goal resource_lifecycle::removal#s6.postcondition.1 sha256:86cb8f49b4d2e6f3703b9b8d4e7ebac9b73f5c104939c437e298c14288c21953
+-- @goal resource_lifecycle::removal#s6.postcondition.1 sha256:045ddab4c0b5cb395155fbedec40d655aaad71db000db76c25d448e6b4c72b18
 intros
 grind
 
--- @goal resource_lifecycle::removal#s6.postcondition.2 sha256:f255805b2699a232bf9556b0c0b4e14afebf7d679f45b4473a26e92e5f004fd8
+-- @goal resource_lifecycle::removal#s6.postcondition.2 sha256:9bf01024be5855b5f5d5528bec32aad72f0909cfa3b302db4221486566be7971
 intros
 grind
 
--- @goal resource_lifecycle::removal#s6.postcondition.3 sha256:8918afd6e88ba9708944a04e5c735d6cebf3d792f809c41f0ae0d01a7b98076c
+-- @goal resource_lifecycle::removal#s6.postcondition.3 sha256:9575bf6be246941bb28cf44f5b4d3eb538b1596dc81361895e1c8ce3fa37bb59
 intros
 grind
 
--- @goal resource_lifecycle::removal#s6.postcondition.4 sha256:9175b8b837594ec384b862e0f5e01b2c567f2e50ce0d42696536527733985fb9
+-- @goal resource_lifecycle::removal#s6.postcondition.4 sha256:62917ee155392a1411cdab50ed2a7342c019c984a4f8b51f633ddad83c27e6f9
 intros
 grind
 
--- @goal resource_lifecycle::removal#s6.postcondition.5 sha256:0c1052c21eb8ec7c531ad76d947e7f9ceb012a8ff5fdfcd5b4211557c353eb08
+-- @goal resource_lifecycle::removal#s6.postcondition.5 sha256:14cadfd379a9dec0efa1cd68a66cf1ab57fcb3c037b213ea8ab50e89dc871c56
 intros
 grind
 
--- @goal resource_lifecycle::removal#s18.postcondition.1 sha256:3c900406c72dd691c4ba6e2b667ccd0b9e629cd7eebd79efd813f5c7eb37c98b
+-- @goal resource_lifecycle::removal#s18.postcondition.1 sha256:402f14eeab55206fb2c5a5087a86089ed219eba7ad697a9120701245a6d9ba0d
 intros
 grind
 
--- @goal resource_lifecycle::removal#s18.postcondition.2 sha256:2e063b7febf35259c01f8b456c30b1c2d2444283d11604df86ae59ce69f65079
+-- @goal resource_lifecycle::removal#s18.postcondition.2 sha256:cff912fcbb18ae1b431919a4b197848b5cc103cde2de8573eec5de18ae99349e
 intros
 grind
 
--- @goal resource_lifecycle::removal#s18.postcondition.3 sha256:2106b41194c93684ecd35ede2260571fb8816c04b4b6af15a31015bb0157ae0c
+-- @goal resource_lifecycle::removal#s18.postcondition.3 sha256:bf496aec688e99ff9a3193e4ff1ab4d941166b59a844717d1022bfcb12cbd70a
 intros
 grind
 
--- @goal resource_lifecycle::removal#s18.postcondition.4 sha256:c4dea094e21c59ee45d7da14552e5c46dc4f1273665adfe61d95a341c2352c82
+-- @goal resource_lifecycle::removal#s18.postcondition.4 sha256:95192a5fdd7f6097ef394deae902e3e5dedd82d42c56e9e0a27229bbda5b093e
 intros
 grind
 
--- @goal resource_lifecycle::removal#s18.postcondition.5 sha256:1fc0cf74f669028907c908b67587af08937b3690e9e8423f54796246eec99b06
+-- @goal resource_lifecycle::removal#s18.postcondition.5 sha256:edb704664b997c41ae9db5abe38618ade0191ea8749e6979977f5ff453a39022
 intro domain present allowed
 cases allowed <;> simp_all <;> grind

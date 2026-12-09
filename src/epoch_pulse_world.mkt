@@ -61,51 +61,40 @@ fn advancing(previous: &[u8], size: usize, height: u64) -> bool {
     }
 }
 
-pub fn writes(
+pub fn authentic_source(
     world: &[u8],
     world_len: usize,
     root: [u8; 32],
-    network: [u8; 32],
     current: &epoch_boundary::InitialEpoch,
-    parent: &beacon_pulse::Parent,
     active: [u8; 32],
     retained: &[u8],
     retained_len: usize,
     previous: &[u8],
     previous_len: usize,
-    pulse: &[u8],
-    pulse_len: usize,
-    before: &mut [u8],
-    after: &mut [u8],
-    at: usize,
-) -> Option<beacon_pulse::Link> {
+) -> bool {
     let h = current.context.height;
     if h < 2
         || !epoch_window::pulse_due(current.npos, h, current.last_height)
-        || before.len() / 96 < 2
-        || after.len() / 96 < 2
-        || at > before.len() / 96 - 2
-        || at > after.len() / 96 - 2
         || !advancing(&previous, previous_len, h) {
-        return None;
+        return false;
     }
     let retained_value = match world_snapshot::value_hash(&retained, 0, retained_len) {
         Some(v) => v,
         None => {
-            return None;
+            return false;
         }
     };
     let active_value = match array_hash(active) {
         Some(v) => v,
         None => {
-            return None;
+            return false;
         }
     };
     let key = [0u8; 8];
     let singleton = match world_snapshot::value_hash(&key, 0, 8) {
         Some(v) => v,
         None => {
-            return None;
+            return false;
         }
     };
     let previous_value = if previous_len == 0 {
@@ -132,7 +121,7 @@ pub fn writes(
     if previous_len == 0 {
         let empty = world_snapshot::table_count(&mut claims, 4, &pulses_name, 0);
         if !empty {
-            return None;
+            return false;
         }
         count = 5;
     }
@@ -148,8 +137,61 @@ pub fn writes(
             &claims,
             count,
         ) {
+        return false;
+    }
+    true
+}
+
+pub fn writes(
+    world: &[u8],
+    world_len: usize,
+    root: [u8; 32],
+    network: [u8; 32],
+    current: &epoch_boundary::InitialEpoch,
+    parent: &beacon_pulse::Parent,
+    active: [u8; 32],
+    retained: &[u8],
+    retained_len: usize,
+    previous: &[u8],
+    previous_len: usize,
+    pulse: &[u8],
+    pulse_len: usize,
+    before: &mut [u8],
+    after: &mut [u8],
+    at: usize,
+) -> Option<beacon_pulse::Link> {
+    if before.len() / 96 < 2
+        || after.len() / 96 < 2
+        || at > before.len() / 96 - 2
+        || at > after.len() / 96 - 2
+        || !authentic_source(
+            &world,
+            world_len,
+            root,
+            &current,
+            active,
+            &retained,
+            retained_len,
+            &previous,
+            previous_len,
+        ) {
         return None;
     }
+    let h = current.context.height;
+    let key = [0u8; 8];
+    let singleton = match world_snapshot::value_hash(&key, 0, 8) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let previous_value = if previous_len == 0 {
+        None
+    } else {
+        world_snapshot::value_hash(&previous, 0, previous_len)
+    };
+    let latest_name = b"world.global_beacon_latest_pulse";
+    let pulses_name = b"world.global_beacon_pulses";
     let session = match beacon_pulse::retained_session(
         &retained,
         retained_len,
