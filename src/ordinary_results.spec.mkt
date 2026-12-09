@@ -82,6 +82,10 @@ pub fn write_receipt(
 /// Duplicate role assignment (147) carries the RoleId in a Grant repetition. A missing
 /// assignment (148) carries the unboxed RoleId in Find. A nonmember (149) is denied first.
 /// Role creation can repeat (152), fail management (153), use a reserved name (155), lack seed authority (156 or 158–164), or lack an initial account (157). Removal checks management (154) before existence (148).
+/// Invocation faults 180 (OutOfGas) and 182 (PermissionDenied) encode the
+/// registered code hash, entrypoint zero and the local executable byte offset.
+/// Both carry the measured fee and no rejected instruction. Alias failure 181
+/// remains the third deployment instruction and carries its signed alias text.
 /// Initial rejects post-genesis code management delegation (165), missing code
 /// management authority (166) and direct-only AMX approvals (167) before role
 /// possession (150), token delegation (151) and duplication or absence (139/140).

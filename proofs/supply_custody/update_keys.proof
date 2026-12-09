@@ -1,0 +1,40 @@
+-- @goal supply_custody::update_keys#s58.overflow.1 sha256:fdf2b011f4b6a8fed7d1c6307d49ffee65ecb1eb1e16e865ce73eddc5dfde9e2
+intros
+expose_names
+have a : t21_2 = false := by
+  rcases h69 with e | e
+  · exact Bool.noConfusion (h83.symm.trans ((h81 e).trans (h70 e)))
+  · exact e
+have b : t20_0 = false := by
+  rcases h56 with e | e
+  · exact Bool.noConfusion (a.symm.trans ((h67 e).trans (h57 e)))
+  · exact e
+rw [h55] at b
+simp at b
+omega
+
+-- @goal supply_custody::update_keys#s60.overflow.1 sha256:a51f3c55d6b18029e03d64ed7e18907772dfb62ec22bef695e2fcba504f00461
+intros
+expose_names
+have a : t21_2 = false := by
+  rcases h69 with e | e
+  · exact Bool.noConfusion (h83.symm.trans ((h81 e).trans (h70 e)))
+  · exact e
+have b : t20_0 = false := by
+  rcases h56 with e | e
+  · exact Bool.noConfusion (a.symm.trans ((h67 e).trans (h57 e)))
+  · exact e
+rw [h55] at b
+simp at b
+have d : t26_0 = true := by simp [h71 a, h84]
+have nonzero := (((((h82 a).trans (h80 a)).trans (h78 a d)).trans (h76 a d)).trans (h75 a d)).symm.trans h83
+simp [h73 a d] at nonzero
+omega
+
+-- @goal supply_custody::update_keys#s67.termination.1 sha256:2171fd0066d301fd1a40eceb7469b9594ad2c2186d769eacb6d0cfd315c37648
+intros
+first | omega | (subst_vars; simp_all <;> omega)
+
+-- @goal supply_custody::update_keys#s134.overflow.1 sha256:0cf0daa971c43554f4ea5b0267d5e86cfe6fecbe8903b257a23bc0e196ea99c8
+intros
+first | omega | (subst_vars; simp_all <;> omega)

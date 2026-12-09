@@ -32,3 +32,16 @@ pub fn open_value(position: &Position, original: &[u8], used: usize) -> Option<S
             && used as int - 8 <= 524288,
         None => true,
     };
+
+/// Write the exact bare physical path whose hash identifies the World position.
+pub fn path(
+    scope: [u8; 32],
+    logical: &[u8],
+    start: usize,
+    end: usize,
+    bare: &mut [u8; 16387],
+) -> Option<usize>;
+
+/// Open the same authenticated position when the caller already derived the
+/// physical key and retained its canonical path for the successor key vector.
+pub fn read_key(world: &[u8], used: usize, root: [u8; 32], id: [u8; 32]) -> Option<Position>;

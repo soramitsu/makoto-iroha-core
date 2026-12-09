@@ -127,3 +127,7 @@ pub fn construct(
     root_out: &mut [u8; 32],
 ) -> Option<usize>
     ensures result == None ==> output == old(output) && root_out == old(root_out);
+
+/// Append an exact original range to an independently framed snapshot or key vector.
+pub fn append_span(out: &mut [u8], at: usize, data: &[u8], span: Span) -> Option<usize>
+    ensures result == None ==> out == old(out);
