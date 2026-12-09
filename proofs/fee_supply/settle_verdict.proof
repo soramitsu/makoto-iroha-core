@@ -1,74 +1,74 @@
--- @goal fee_supply::settle_verdict#s3.postcondition.1 sha256:7b8edf2f80d29440818c9636d7eb070dceb340ead343a2e3a72c09ece5f4f719
+-- @goal fee_supply::settle_verdict#s3.postcondition.1 sha256:8429e23592ba05c9f9fffbc8f5a57d994d2467c914b3b4b7e2f070dd5b6302b2
 intros
 subst_vars
 first | rfl | simp_all <;> omega
 
--- @goal fee_supply::settle_verdict#s3.postcondition.2 sha256:2d0d412006ba25df7c8401fa24905abda434ca3106b4a3df3457113689400afd
+-- @goal fee_supply::settle_verdict#s3.postcondition.2 sha256:e55f4d4fec0e9af36908da2bce0ab6ce4e3933a9c97fe3316703921670f071b2
 intros
 subst_vars
 first | rfl | simp_all <;> omega
 
--- @goal fee_supply::settle_verdict#s3.postcondition.3 sha256:619e273868d179c8d3c259c39c71d308b2c1008ddc2fbb0add85739ae8612c46
+-- @goal fee_supply::settle_verdict#s3.postcondition.3 sha256:279636b51efa12a30e3ce2c4b23735880732513462d73a72bc6e793ad5a228f5
 intros
 subst_vars
 first | rfl | simp_all <;> omega
 
--- @goal fee_supply::settle_verdict#s3.postcondition.4 sha256:7cee38ef0795b5ba75415cf7d4a0ad284f4798f94263f7ae97c851b6fba44a16
+-- @goal fee_supply::settle_verdict#s3.postcondition.4 sha256:a38000d2a55cbf3b99a52ac6ebb2392ca1c0376c5b37a849ea3c9c2a27c9c598
 intros
 subst_vars
 first | rfl | simp_all <;> omega
 
--- @goal fee_supply::settle_verdict#s3.postcondition.5 sha256:907c044e4ea292f45f0f772ce3d6c76488bcfe5af95f752807ae7014beefdd8f
+-- @goal fee_supply::settle_verdict#s3.postcondition.5 sha256:9c5a667871624a108fed0a13ad01466bcfbbb46ec9259c6db8aaf43c87dab7d5
 intros
 subst_vars
 first | rfl | simp_all <;> omega
 
--- @goal fee_supply::settle_verdict#s6.postcondition.1 sha256:92227a9c497c1552c4ff2d315a57b1876ed6c4925c8438425ed53b076e39efdf
+-- @goal fee_supply::settle_verdict#s6.postcondition.1 sha256:a4534b516f93b183f4089a74bf40ccbdc4f3eb330b945eb42678b44ad37a8528
 intros
 subst_vars
 first | rfl | simp_all <;> omega
 
--- @goal fee_supply::settle_verdict#s6.postcondition.2 sha256:3d5db187912ce36eb66fc975e53112a056899122f150bbbe238ff4a25628a853
+-- @goal fee_supply::settle_verdict#s6.postcondition.2 sha256:64a0e22997c8989a48b238ffa4c8d98be9aec94503ea100356b59a521c429f08
 intros
 subst_vars
 first | rfl | simp_all <;> omega
 
--- @goal fee_supply::settle_verdict#s6.postcondition.3 sha256:83e84c2effdca8df0d202e53a85055d86f38bb6abc429777ecca9b6c02515a92
+-- @goal fee_supply::settle_verdict#s6.postcondition.3 sha256:31e398b2ca05c2f86bd90d9101d611e4e3cad1c280fe0e6acd9fe9dcab0e00c6
 intros
 subst_vars
 first | rfl | simp_all <;> omega
 
--- @goal fee_supply::settle_verdict#s6.postcondition.4 sha256:36b17eed49b7a9caa26dcb93f2f62a47c023f5ff557bc50d53c88fad0cdcfe5b
+-- @goal fee_supply::settle_verdict#s6.postcondition.4 sha256:054aa95a5c684392931311284128711b8b1a2c2b0593eb248a651da7e212630d
 intros
 subst_vars
 first | rfl | simp_all <;> omega
 
--- @goal fee_supply::settle_verdict#s6.postcondition.5 sha256:d34ce7007d53adcc5b12c971d888b7e42d9182cef3ee88ba7acc070a3e626c69
+-- @goal fee_supply::settle_verdict#s6.postcondition.5 sha256:c48f92ef64e6d80d363dfed430fbb8af311d9db55a0ba6ba8d6ab285513ac116
 intros
 subst_vars
 first | rfl | simp_all <;> omega
 
--- @goal fee_supply::settle_verdict#s11.postcondition.1 sha256:26c8b8213b00fcc02d2a0d12a62f4358b9282d06f0c72c988f96020729bd8fab
+-- @goal fee_supply::settle_verdict#s11.postcondition.1 sha256:f53a85b0361d43d56796d66495d01e4bd36323c9e0e5e754aea2f6c9f2db40a6
 intros
 subst_vars
 first | rfl | simp_all <;> omega
 
--- @goal fee_supply::settle_verdict#s11.postcondition.2 sha256:1354d12973e52f08cefe52568b2e93b1b35033d148a32be54e2af1aeb9b05abd
+-- @goal fee_supply::settle_verdict#s11.postcondition.2 sha256:931c8cd481042e62f56c496207b4cfcc40d674af2a79cd72437dd54812c7d5df
 intros
 subst_vars
 first | rfl | simp_all <;> omega
 
--- @goal fee_supply::settle_verdict#s11.postcondition.3 sha256:9db02e4ff436242171943449ae7c0bb4a34f159cf64501c9f5578a303040daef
+-- @goal fee_supply::settle_verdict#s11.postcondition.3 sha256:03ceb4b145ffb6ca0f801b614ebdf58e0897069e86cea2081b3f76cead1bd619
 intros
 subst_vars
 first | rfl | simp_all <;> omega
 
--- @goal fee_supply::settle_verdict#s11.postcondition.4 sha256:f9ae1fc5218c8da4ef499e0e8ce5aa37c0ff7ea532f37eaaf31fe9d75c0cfe5b
+-- @goal fee_supply::settle_verdict#s11.postcondition.4 sha256:9d4d7ec2b7a2b89b3301339a234a4bf2264a65b2888a2e07fddbe52225bd7d08
 intros
 subst_vars
 first | rfl | simp_all <;> omega
 
--- @goal fee_supply::settle_verdict#s11.postcondition.5 sha256:72ee1b0b7338cf538d17b7b5fa2dc3932f6e3cfd07400b08d846f70890bd4cce
+-- @goal fee_supply::settle_verdict#s11.postcondition.5 sha256:e35cf9905a10fa3466c97addd097c5935082fc275095259e63cb4b94b414bd3c
 intros
 subst_vars
 first | rfl | simp_all <;> omega
