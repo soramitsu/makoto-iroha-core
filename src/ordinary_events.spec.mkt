@@ -1,5 +1,9 @@
 /// A successful initial-executor account registration emits AccountEvent::Created before fee events.
 /// Accepted metadata updates emit MetadataInserted, including replacements. Removal needs locally retained prior values.
+/// Role creation emits the normalized, stamped Role before the first membership.
+/// Deletion emits each membership revocation in account order before the RoleId.
+/// The transaction journal retains the exact role and members at the instruction,
+/// including creation and removal that cancel within the same block.
 /// Permission grants and revocations emit AccountEvent::PermissionAdded and PermissionRemoved.
 /// All accepted events follow signed instruction order across each family. A rejected
 /// transaction discards its staged business events and pays its fee.
@@ -38,7 +42,8 @@ pub fn root(
     event_count: &mut u64,
 ) -> Option<[u8; 32]>;
 
-/// The execution overlay appends the original, bare Json of every accepted metadata removal in order.
+/// In instruction order retain the prior Json for metadata removal and the
+/// stamped Role with ordered members for each role creation or removal.
 /// A rejected transaction discards the entries staged by its instructions.
 #[derive(Copy)]
 pub struct Removed {
@@ -56,7 +61,7 @@ pub fn record_creation(bits: &mut [u8], offset: usize) -> bool
 pub fn event_supply(definition: &[u8], used: usize, id: [u8; 16]) -> Option<quantity::Quantity>;
 
 /// A zero computed fee emits no fee burn or supply event.
-/// Require one prior value per applied RemoveKeyValue and exhaust the journal exactly.
+/// Consume the original for each applied metadata removal or role edit and exhaust the journal.
 /// With by_instruction, each original InstructionBox start indexes one creation bit.
 /// Rolled-back instructions contribute no events irrespective of their provisional bits.
 pub fn root_with_removed(

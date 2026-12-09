@@ -150,7 +150,7 @@ fn outcome(
             return false;
         }
     } else {
-        if verdict < 131 || verdict > 151 || rejected == 0 || rejected as usize > batch.count {
+        if verdict < 131 || verdict > 164 || rejected == 0 || rejected as usize > batch.count {
             return false;
         }
         let mut cursor = batch;
@@ -174,6 +174,27 @@ fn outcome(
                 };
                 if earlier.reserved {
                     return false;
+                }
+            } else if verdict >= 152
+                || (verdict == 148 && grant_history::lifecycle(&proposal, wrapped) != None) {
+                let op = match grant_history::lifecycle(&proposal, wrapped) {
+                    Some(v) => v,
+                    None => {
+                        return false;
+                    }
+                };
+                if op.remove != (verdict == 148 || verdict == 154)
+                    || op.reserved != (verdict == 155) {
+                    return false;
+                }
+                id = if verdict == 157 { op.owner } else { op.id };
+                if verdict == 156 || verdict >= 158 {
+                    id = match grant_history::seed_name(&proposal, op, verdict) {
+                        Some(v) => v,
+                        None => {
+                            return false;
+                        }
+                    };
                 }
             } else if (verdict >= 139 && verdict <= 141) || verdict >= 147 {
                 let op = match grant_history::grant(&proposal, wrapped) {
@@ -267,12 +288,33 @@ fn outcome(
         || verdict == 138
         || verdict == 141
         || verdict == 142
-        || (verdict >= 149 && verdict <= 151) {
+        || (verdict >= 149 && verdict <= 164 && verdict != 152 && verdict != 157) {
         encoder::write_tag(&mut w, &mut wire, 0); // NotPermitted
         let detail = encoder::begin_field(&mut w, &mut wire);
         if verdict == 132 {
             let message = b"account registration cannot seed reserved native metadata";
             encoder::write_string(&mut w, &mut wire, &message);
+        } else if verdict == 153 {
+            let message = b"Can't register role";
+            encoder::write_string(&mut w, &mut wire, &message);
+        } else if verdict == 154 {
+            let message = b"Can't unregister role";
+            encoder::write_string(&mut w, &mut wire, &message);
+        } else if verdict == 155 {
+            let message = b"reserved multisig role names may not be registered";
+            encoder::write_string(&mut w, &mut wire, &message);
+        } else if verdict == 156 || verdict >= 158 {
+            let prefix = b"Can't seed role with permission `";
+            encoder::write_length(&mut w, &mut wire, (prefix.len() + id.end - id.start + 1) as u64);
+            literal(&mut w, &mut wire, &prefix);
+            let mut j = id.start;
+            while j < id.end
+                decreases id.end - j
+            {
+                encoder::write_word(&mut w, &mut wire, 1, proposal[j] as u64);
+                j += 1;
+            }
+            encoder::write_word(&mut w, &mut wire, 1, 96);
         } else if verdict == 149 {
             let message = b"authority cannot grant or revoke a role it does not hold";
             encoder::write_string(&mut w, &mut wire, &message);
@@ -336,15 +378,26 @@ fn outcome(
         if verdict == 0 {
             encoder::write_tag(&mut w, &mut wire, 6); // InstructionExecutionError::Math
             word_field(&mut w, &mut wire, 4, 1); // MathError::NotEnoughQuantity
-        } else if verdict == 131 || verdict == 139 || verdict == 147 {
+        } else if verdict == 131 || verdict == 139 || verdict == 147 || verdict == 152 {
             encoder::write_tag(&mut w, &mut wire, 4); // Repetition
             let repeated = encoder::begin_field(&mut w, &mut wire);
-            word_field(&mut w, &mut wire, 4, if verdict == 131 { 3u64 } else { 8u64 });
+            word_field(
+                &mut w,
+                &mut wire,
+                4,
+                if verdict == 131 || verdict == 152 { 3u64 } else { 8u64 },
+            );
             let target = encoder::begin_field(&mut w, &mut wire);
             encoder::write_tag(
                 &mut w,
                 &mut wire,
-                if verdict == 139 { 10u32 } else if verdict == 147 { 9u32 } else { 1u32 },
+                if verdict == 139 {
+                    10u32
+                } else if verdict == 147 || verdict == 152 {
+                    9u32
+                } else {
+                    1u32
+                },
             );
             encoder::write_length(&mut w, &mut wire, (id.end - id.start) as u64);
             let mut j = id.start;
@@ -367,13 +420,21 @@ fn outcome(
             encoder::write_field(&mut w, &mut wire, &missing_holding);
             encoder::finish_field(&mut w, &mut wire, boxed);
             encoder::finish_field(&mut w, &mut wire, detail);
-        } else if verdict == 136 || verdict == 140 || verdict == 148 {
+        } else if verdict == 136 || verdict == 140 || verdict == 148 || verdict == 157 {
             encoder::write_tag(&mut w, &mut wire, 3); // InstructionExecutionError::Find
             let detail = encoder::begin_field(&mut w, &mut wire);
             encoder::write_tag(
                 &mut w,
                 &mut wire,
-                if verdict == 140 { 12u32 } else if verdict == 148 { 11u32 } else { 6u32 },
+                if verdict == 140 {
+                    12u32
+                } else if verdict == 148 {
+                    11u32
+                } else if verdict == 157 {
+                    4u32
+                } else {
+                    6u32
+                },
             );
             // Find::Permission carries Box<Permission>. Its bare encoding wraps the token once.
             let size = (id.end - id.start) as u64;
@@ -501,6 +562,21 @@ pub fn meter(data: &[u8], wrapped: Span) -> Option<Meter> {
         }
         None => {}
     }
+    match grant_history::lifecycle(&data, wrapped) {
+        Some(op) => {
+            let kind = if op.remove {
+                OperationKind::UnregisterRole
+            } else {
+                OperationKind::RegisterRole
+            };
+            return Some(Meter {
+                kind: kind,
+                gas: grant_history::lifecycle_gas(op.remove),
+                reserved: false,
+            });
+        }
+        None => {}
+    }
     match grant_history::grant(&data, wrapped) {
         Some(op) => {
             let kind = if op.kind == GrantKind::Membership {
@@ -546,6 +622,8 @@ fn permits_decision(kind: OperationKind, code: u8) -> bool {
         OperationKind::Metadata => code >= 133 && code <= 136,
         OperationKind::Permission => code >= 139 && code <= 141,
         OperationKind::RolePermission => code == 139 || code == 140 || code == 150 || code == 151,
+        OperationKind::RegisterRole => code >= 152 && code <= 164 && code != 154,
+        OperationKind::UnregisterRole => code == 148 || code == 154,
         OperationKind::Membership => code >= 147 && code <= 149,
         OperationKind::Log => false,
         OperationKind::BeaconInstallation => false,

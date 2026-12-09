@@ -10,6 +10,8 @@ pub enum OperationKind {
     Permission,
     Membership,
     RolePermission,
+    RegisterRole,
+    UnregisterRole,
     Log,
     BeaconInstallation,
 }
@@ -79,6 +81,7 @@ pub fn write_receipt(
 /// Zero mints (145) and mints after exhaustion (146) retain the native typed error.
 /// Duplicate role assignment (147) carries the RoleId in a Grant repetition. A missing
 /// assignment (148) carries the unboxed RoleId in Find. A nonmember (149) is denied first.
+/// Role creation can repeat (152), fail management (153), use a reserved name (155), lack seed authority (156 or 158–164), or lack an initial account (157). Removal checks management (154) before existence (148).
 /// A role amendment checks membership (150), delegation (151), then duplication or absence (139/140).
 /// Refusal leaves both destinations untouched.
 pub fn write_output(
