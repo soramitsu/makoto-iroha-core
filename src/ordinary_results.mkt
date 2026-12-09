@@ -87,6 +87,42 @@ fn receipt(
     cost && base && bytes && instructions && metered
 }
 
+// The final deployment instruction failed after both immutable registrations.
+// Reconstruct the precise native invariant text from the signed alias.
+fn alias_denial(w: &mut Writer, wire: &mut [u8], proposal: &[u8], alias: Span) -> bool {
+    if alias.start >= alias.end {
+        return false;
+    }
+    if alias.end > proposal.len() {
+        return false;
+    }
+    if alias.end - alias.start > 63 {
+        return false;
+    }
+    let message = b"authority is not permitted to manage contract alias `";
+    encoder::write_length(
+        &mut w,
+        &mut wire,
+        (message.len() + 1 + (alias.end - alias.start)) as u64,
+    );
+    let mut i: usize = 0;
+    while i < message.len()
+        decreases message.len() - i
+    {
+        encoder::write_word(&mut w, &mut wire, 1, message[i] as u64);
+        i += 1;
+    }
+    i = alias.start;
+    while i < alias.end
+        decreases alias.end - i
+    {
+        encoder::write_word(&mut w, &mut wire, 1, proposal[i] as u64);
+        i += 1;
+    }
+    encoder::write_word(&mut w, &mut wire, 1, 96);
+    true
+}
+
 fn outcome(
     w: &mut Writer,
     wire: &mut [u8],
@@ -105,7 +141,11 @@ fn outcome(
     }
     let mut id = Span { start: 0, end: 0 };
     let mut missing_holding = [0u8; 118];
-    if verdict == 0 || verdict == 130 {
+    if verdict == 181 {
+        if rejected != 3 || batch.count != 3 {
+            return false;
+        }
+    } else if verdict == 0 || verdict == 130 {
         if rejected != 0 {
             return false;
         }
@@ -227,7 +267,7 @@ fn outcome(
         || verdict == 138
         || verdict == 141
         || verdict == 142
-        || verdict >= 149 {
+        || (verdict >= 149 && verdict <= 151) {
         encoder::write_tag(&mut w, &mut wire, 0); // NotPermitted
         let detail = encoder::begin_field(&mut w, &mut wire);
         if verdict == 132 {
@@ -356,7 +396,12 @@ fn outcome(
         } else {
             encoder::write_tag(&mut w, &mut wire, 10); // InvariantViolation
             let detail = encoder::begin_field(&mut w, &mut wire);
-            if verdict == 145 {
+            if verdict == 181 {
+                let written = alias_denial(&mut w, &mut wire, &proposal, batch.denied_alias);
+                if !written {
+                    return false;
+                }
+            } else if verdict == 145 {
                 let message = b"asset mint amount must be non-zero";
                 encoder::write_string(&mut w, &mut wire, &message);
             } else if verdict == 143 {
@@ -512,8 +557,10 @@ pub fn operation(
     batch: transfer_input::Batch,
     decision: Option<u8>,
 ) -> Option<Operation> {
-    if batch.count == 0 {
-        if batch.remaining != 0 || (decision != None && decision != Some(1u8)) {
+    if batch.count == 0
+        || (batch.count == 3 && batch.contract_gas == transfer_input::deployment_gas()) {
+        let expected = if batch.denied_alias.start < batch.denied_alias.end { 181u8 } else { 1u8 };
+        if batch.remaining != 0 || (decision != None && decision != Some(expected)) {
             return None;
         }
         return Some(Operation { gas: batch.contract_gas, transfers: 0 });

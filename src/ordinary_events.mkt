@@ -1,3 +1,4 @@
+use transfer_input::Completion;
 use ordinary_results::OperationKind;
 use payload::Layout;
 use payload::Span;
@@ -642,6 +643,25 @@ pub fn root_with_removed_measured(
                 return None;
             }
         };
+        match measured {
+            None => {},
+            Some(call) => {
+                if call.completion == Completion::Deployed {
+                    let events = call.events;
+                    if count != 1 || verdicts[i] != 1 {
+                        return None;
+                    }
+                    let a = iroha_merkle::append(&mut tree, &events.code);
+                    let b = iroha_merkle::append(&mut tree, &events.account);
+                    let c = iroha_merkle::append(&mut tree, &events.activation);
+                    let d = iroha_merkle::append(&mut tree, &events.nonce);
+                    if !a || !b || !c || !d {
+                        return None;
+                    }
+                    emitted += 4;
+                }
+            },
+        }
         let mut instructions = batch;
         while instructions.remaining > 0
             decreases instructions.remaining

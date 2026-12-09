@@ -32,6 +32,9 @@ pub fn add_gas(total: u64, cost: u64) -> Option<u64>
 
 /// Sum the gas for every signed instruction in order, including the suffix after a rejection.
 /// Only successful transactions publish their transfer transcripts.
+/// First deployment bills three instructions and 576 gas on success and on the
+/// final alias denial. Local decision 181 identifies that denial at instruction
+/// three. The wire carries the native validation invariant and signed alias text.
 #[derive(Copy)]
 pub struct Operation {
     pub gas: u64,
@@ -123,7 +126,7 @@ pub fn roots(
     output_root: &mut [u8; 32],
 ) -> bool;
 
-/// Carry the exact locally measured read-only call through the ordinary result path.
+/// Carry the locally measured call or deployment through the ordinary result path.
 pub fn write_output_with_transfers_measured(
     proposal: &[u8],
     entry: Span,
@@ -139,7 +142,7 @@ pub fn write_output_with_transfers_measured(
     measured: Option<transfer_input::MeasuredCall>,
 ) -> Option<usize>;
 
-/// Carry the exact locally measured read-only call through the ordinary result path.
+/// Carry the locally measured call or deployment through the ordinary result path.
 pub fn write_output_measured(
     proposal: &[u8],
     entry: Span,
@@ -154,7 +157,7 @@ pub fn write_output_measured(
     measured: Option<transfer_input::MeasuredCall>,
 ) -> Option<usize>;
 
-/// Carry the exact locally measured read-only call through the ordinary result path.
+/// Carry the locally measured call or deployment through the ordinary result path.
 pub fn roots_measured(
     proposal: &[u8],
     used: usize,
