@@ -144,6 +144,14 @@ pub fn retained_epoch(previous: u64, added: bool, height: u64) -> u64
     ensures added ==> result == height
     ensures !added ==> result == previous;
 
+/// One admitted role edit changes cardinality by one. Unlike registration
+/// and direct-set reconstruction, the sorted merge needs no candidate slots.
+pub fn amended_size(total: usize, remove: bool) -> Option<usize>
+    ensures match result {
+        Some(n) => if remove { n as int + 1 == total as int } else { n as int == total as int + 1 },
+        None => (remove && total == 0) || (!remove && total == usize::MAX),
+    };
+
 /// Rewrite a complete authenticated Role after a successful amendment.
 /// Rebuild both ordered collections, dropping revoked epochs. Scratch holds
 /// the new permission set separately while matching the surviving epochs.
@@ -213,3 +221,37 @@ pub fn seed_name(data: &[u8], op: Lifecycle, verdict: u8) -> Option<Span>;
 /// The caller validates the resulting Global holding and network discriminator.
 /// Other supported Initial permissions retain their full original bytes.
 pub fn normalize_permission(data: &[u8], token: Span, out: &mut [u8]) -> Option<Span>;
+
+/// Initial normalizes before checking possession. The built-in table distinguishes
+/// unconstrained names, null units, governance selectors, exact ASCII domain
+/// and FHE scopes, deployment strings and uppercase provider/gateway digests.
+/// Only a transfer is projected to its typed Global asset. The string projector
+/// accepts sorted flat objects with unescaped strings and simple scalar extras.
+/// Return None for unknown names, unsupported spellings, contract entrypoint
+/// or instance authority, and restricted read revokes with a possible SNS override.
+/// The returned bytes authorize the edit. Duplicate checks, World and events use
+/// the original signed token. Registration separately rebuilds the normalized set.
+pub fn amendment_token(
+    data: &[u8],
+    token: Span,
+    revoke: bool,
+    chain: u32,
+    out: &mut [u8],
+) -> Option<Span>;
+/// A post-genesis holder cannot delegate a genesis-only permission.
+pub fn amendment_genesis_only(data: &[u8], token: Span) -> bool;
+/// Classify an already normalized token. Code 166 needs the exact management
+/// capability. Codes 165 and 167 are unconditional role mutation denials.
+pub fn amendment_policy(data: &[u8], token: Span) -> u8;
+/// Use policy zero if normalization failed. Absence is authoritative only after
+/// verification of the complete tables. A successful gate still requires the
+/// delegation decision, except for the exact manager check already made here.
+pub fn amendment_gate(verified: bool, policy: u8, manager: bool, held: bool) -> Option<u8>
+    ensures (result == None)
+        == (!verified || (policy != 1 && policy != 165 && policy != 166 && policy != 167))
+    ensures verified && (policy == 165 || policy == 167 || (policy == 166 && !manager))
+        ==> result == Some(policy)
+    ensures (result == Some(150u8))
+        == (verified && (policy == 1 || (policy == 166 && manager)) && !held)
+    ensures (result == Some(1u8))
+        == (verified && (policy == 1 || (policy == 166 && manager)) && held);

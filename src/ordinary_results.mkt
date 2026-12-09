@@ -1,3 +1,4 @@
+use transfer_input::Trap;
 use grant_history::GrantKind;
 use payload::Layout;
 use encoder::Writer;
@@ -123,6 +124,38 @@ fn alias_denial(w: &mut Writer, wire: &mut [u8], proposal: &[u8], alias: Span) -
     true
 }
 
+fn invocation_failure(w: &mut Writer, wire: &mut [u8], fault: transfer_input::CallFault) -> bool {
+    let kind = match fault.kind {
+        Trap::Clear => {
+            return false;
+        }
+        Trap::OutOfGas => 0u64,
+        Trap::PermissionDenied => 20u64,
+    };
+    encoder::write_word(&mut w, &mut wire, 1, 1);
+    let error = encoder::begin_field(&mut w, &mut wire);
+    encoder::write_tag(&mut w, &mut wire, 2); // Validation
+    let validation = encoder::begin_field(&mut w, &mut wire);
+    encoder::write_tag(&mut w, &mut wire, 4); // IvmFaultV1
+    let value = encoder::begin_field(&mut w, &mut wire);
+    word_field(&mut w, &mut wire, 4, kind);
+    let site = encoder::begin_field(&mut w, &mut wire);
+    encoder::write_field(&mut w, &mut wire, &fault.code);
+    let selector = encoder::begin_field(&mut w, &mut wire);
+    encoder::write_tag(&mut w, &mut wire, 1); // Entrypoint(0)
+    word_field(&mut w, &mut wire, 4, 0);
+    encoder::finish_field(&mut w, &mut wire, selector);
+    let position = encoder::begin_field(&mut w, &mut wire);
+    encoder::write_tag(&mut w, &mut wire, 1); // Execute
+    word_field(&mut w, &mut wire, 8, fault.pc);
+    encoder::finish_field(&mut w, &mut wire, position);
+    encoder::finish_field(&mut w, &mut wire, site);
+    encoder::finish_field(&mut w, &mut wire, value);
+    encoder::finish_field(&mut w, &mut wire, validation);
+    encoder::finish_field(&mut w, &mut wire, error);
+    true
+}
+
 fn outcome(
     w: &mut Writer,
     wire: &mut [u8],
@@ -131,6 +164,12 @@ fn outcome(
     batch: transfer_input::Batch,
     rejected: u32,
 ) -> bool {
+    if verdict == 180 || verdict == 182 {
+        if rejected != 0 || transfer_input::measured_verdict(batch) != Some(verdict) {
+            return false;
+        }
+        return invocation_failure(&mut w, &mut wire, batch.fault);
+    }
     if verdict == 1 {
         if rejected != 0 {
             return false;
@@ -150,7 +189,7 @@ fn outcome(
             return false;
         }
     } else {
-        if verdict < 131 || verdict > 164 || rejected == 0 || rejected as usize > batch.count {
+        if verdict < 131 || verdict > 167 || rejected == 0 || rejected as usize > batch.count {
             return false;
         }
         let mut cursor = batch;
@@ -175,7 +214,7 @@ fn outcome(
                 if earlier.reserved {
                     return false;
                 }
-            } else if verdict >= 152
+            } else if (verdict >= 152 && verdict <= 164)
                 || (verdict == 148 && grant_history::lifecycle(&proposal, wrapped) != None) {
                 let op = match grant_history::lifecycle(&proposal, wrapped) {
                     Some(v) => v,
@@ -188,7 +227,7 @@ fn outcome(
                     return false;
                 }
                 id = if verdict == 157 { op.owner } else { op.id };
-                if verdict == 156 || verdict >= 158 {
+                if verdict == 156 || (verdict >= 158 && verdict <= 164) {
                     id = match grant_history::seed_name(&proposal, op, verdict) {
                         Some(v) => v,
                         None => {
@@ -196,7 +235,9 @@ fn outcome(
                         }
                     };
                 }
-            } else if (verdict >= 139 && verdict <= 141) || verdict >= 147 {
+            } else if (verdict >= 139 && verdict <= 141)
+                || (verdict >= 147 && verdict <= 151)
+                || (verdict >= 165 && verdict <= 167) {
                 let op = match grant_history::grant(&proposal, wrapped) {
                     Some(v) => v,
                     None => {
@@ -204,7 +245,8 @@ fn outcome(
                     }
                 };
                 if (op.kind == GrantKind::Membership) != (verdict >= 147 && verdict <= 149)
-                    || (verdict >= 150 && op.kind != GrantKind::Amendment)
+                    || (((verdict >= 150 && verdict <= 151) || (verdict >= 165 && verdict <= 167))
+                        && op.kind != GrantKind::Amendment)
                     || (verdict == 141 && op.kind == GrantKind::Amendment)
                     || (verdict != 141
                         && verdict < 149
@@ -212,7 +254,7 @@ fn outcome(
                     return false;
                 }
                 id = op.token;
-            } else if verdict == 137 || verdict == 138 || verdict >= 142 {
+            } else if verdict == 137 || verdict == 138 || (verdict >= 142 && verdict <= 146) {
                 let leg = match asset_amount_isi::decode(&proposal, wrapped) {
                     Some(v) => v,
                     None => {
@@ -288,7 +330,7 @@ fn outcome(
         || verdict == 138
         || verdict == 141
         || verdict == 142
-        || (verdict >= 149 && verdict <= 164 && verdict != 152 && verdict != 157) {
+        || (verdict >= 149 && verdict <= 167 && verdict != 152 && verdict != 157) {
         encoder::write_tag(&mut w, &mut wire, 0); // NotPermitted
         let detail = encoder::begin_field(&mut w, &mut wire);
         if verdict == 132 {
@@ -303,7 +345,7 @@ fn outcome(
         } else if verdict == 155 {
             let message = b"reserved multisig role names may not be registered";
             encoder::write_string(&mut w, &mut wire, &message);
-        } else if verdict == 156 || verdict >= 158 {
+        } else if verdict == 156 || (verdict >= 158 && verdict <= 164) {
             let prefix = b"Can't seed role with permission `";
             encoder::write_length(&mut w, &mut wire, (prefix.len() + id.end - id.start + 1) as u64);
             literal(&mut w, &mut wire, &prefix);
@@ -315,6 +357,15 @@ fn outcome(
                 j += 1;
             }
             encoder::write_word(&mut w, &mut wire, 1, 96);
+        } else if verdict == 165 {
+            let message = b"CanGrantSmartContractCodeManagement is only granted or revoked in genesis";
+            encoder::write_string(&mut w, &mut wire, &message);
+        } else if verdict == 166 {
+            let message = b"granting or revoking CanManageSmartContractCode requires CanGrantSmartContractCodeManagement";
+            encoder::write_string(&mut w, &mut wire, &message);
+        } else if verdict == 167 {
+            let message = b"AMX debit approval requires a direct owner-issued account permission";
+            encoder::write_string(&mut w, &mut wire, &message);
         } else if verdict == 149 {
             let message = b"authority cannot grant or revoke a role it does not hold";
             encoder::write_string(&mut w, &mut wire, &message);
@@ -621,7 +672,11 @@ fn permits_decision(kind: OperationKind, code: u8) -> bool {
         OperationKind::Register => code == 131 || code == 132,
         OperationKind::Metadata => code >= 133 && code <= 136,
         OperationKind::Permission => code >= 139 && code <= 141,
-        OperationKind::RolePermission => code == 139 || code == 140 || code == 150 || code == 151,
+        OperationKind::RolePermission => code == 139
+            || code == 140
+            || code == 150
+            || code == 151
+            || (code >= 165 && code <= 167),
         OperationKind::RegisterRole => code >= 152 && code <= 164 && code != 154,
         OperationKind::UnregisterRole => code == 148 || code == 154,
         OperationKind::Membership => code >= 147 && code <= 149,
@@ -635,13 +690,14 @@ pub fn operation(
     batch: transfer_input::Batch,
     decision: Option<u8>,
 ) -> Option<Operation> {
-    if batch.count == 0
-        || (batch.count == 3 && batch.contract_gas == transfer_input::deployment_gas()) {
-        let expected = if batch.denied_alias.start < batch.denied_alias.end { 181u8 } else { 1u8 };
-        if batch.remaining != 0 || (decision != None && decision != Some(expected)) {
-            return None;
+    match transfer_input::measured_verdict(batch) {
+        Some(expected) => {
+            if decision != None && decision != Some(expected) {
+                return None;
+            }
+            return Some(Operation { gas: batch.contract_gas, transfers: 0 });
         }
-        return Some(Operation { gas: batch.contract_gas, transfers: 0 });
+        None => {}
     }
     let mut cursor = batch;
     let mut gas = 0u64;

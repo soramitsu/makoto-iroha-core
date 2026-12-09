@@ -30,7 +30,10 @@ fn controlled(data: &[u8], text: Span) -> bool {
         || matches_prefix(&data, text, &challenge)
 }
 
-fn increasing(data: &[u8], a: Span, b: Span) -> bool {
+fn increasing(data: &[u8], a: Span, other: &[u8], b: Span) -> bool {
+    if a.start > a.end || a.end > data.len() || b.start > b.end || b.end > other.len() {
+        return false;
+    }
     let na = a.end - a.start;
     let nb = b.end - b.start;
     let end = if na < nb { na } else { nb };
@@ -38,8 +41,8 @@ fn increasing(data: &[u8], a: Span, b: Span) -> bool {
     while i < end
         decreases end - i
     {
-        if data[a.start + i] != data[b.start + i] {
-            return data[a.start + i] < data[b.start + i];
+        if data[a.start + i] != other[b.start + i] {
+            return data[a.start + i] < other[b.start + i];
         }
         i += 1;
     }
@@ -90,7 +93,7 @@ fn key_claims(claims: &mut [u8], keys: &[u8], used: usize, guarded: bool) -> Opt
         if name.end != original.end
             || name.end == name.start
             || name.end - name.start > 16384
-            || (i > 0 && !increasing(&keys, prior, name))
+            || (i > 0 && !increasing(&keys, prior, &keys, name))
             || (guarded && controlled(&keys, name)) {
             return None;
         }
@@ -216,4 +219,113 @@ fn contract_key_claims_require_order_and_check_protected_names() {
     let visible = key_claims(&mut claims, &reserved, reserved.len(), false);
     let restricted = key_claims(&mut claims, &reserved, reserved.len(), true);
     assert visible == Some(2usize) && restricted == None;
+}
+
+// Both sides already have canonical Compact framing. Only the count and the
+// inserted field length need to be encoded. Preserve every other byte.
+pub fn update_keys(
+    keys: &[u8],
+    used: usize,
+    path: &[u8],
+    size: usize,
+    insert: bool,
+    out: &mut [u8],
+) -> Option<usize> {
+    let layout = Layout::Compact;
+    if used > keys.len() || size > path.len() {
+        return None;
+    }
+    let target = match payload::read_string(&path, 0, size, layout) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if target.end != size || target.start >= target.end {
+        return None;
+    }
+    let seq = match payload::read_count(&keys, 0, used, layout) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if seq.value > 497 || (insert && seq.value == 497) || (!insert && seq.value == 0) {
+        return None;
+    }
+    let count = if insert { seq.value + 1 } else { seq.value - 1 };
+    let mut left = seq.next;
+    let mut right = left;
+    let mut found = false;
+    let mut cursor = left;
+    let mut located = false;
+    while cursor < used && !located
+        decreases used - cursor
+    {
+        let entry = match payload::read_field(&keys, cursor, used, layout) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let name = match payload::read_string(&keys, entry.start, entry.end, layout) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if entry.end <= cursor || name.end != entry.end {
+            return None;
+        }
+        if !increasing(&keys, name, &path, target) {
+            found = !increasing(&path, target, &keys, name);
+            if found {
+                right = entry.end;
+            }
+            located = true;
+        } else {
+            left = entry.end;
+            right = left;
+        }
+        cursor = entry.end;
+    }
+    if found == insert {
+        return None;
+    }
+    let head = payload::write_count(&mut out, 0, layout, count);
+    let mut at = match head {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let copied = world_snapshot::append_span(
+        &mut out,
+        at,
+        &keys,
+        Span { start: seq.next, end: left },
+    );
+    at = match copied {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if insert {
+        let length = payload::write_length(&mut out, at, layout, size as u64);
+        at = match length {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let added = world_snapshot::append_span(&mut out, at, &path, Span { start: 0, end: size });
+        at = match added {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+    }
+    world_snapshot::append_span(&mut out, at, &keys, Span { start: right, end: used })
 }

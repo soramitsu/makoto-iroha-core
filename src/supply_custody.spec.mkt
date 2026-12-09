@@ -20,3 +20,16 @@ pub fn verify(
     keys: &[u8],
     keys_used: usize,
 ) -> bool;
+
+/// Insert a newly materialized physical StatePath or remove a cleared one
+/// from the already authenticated, bytewise ordered predecessor key vector.
+/// The caller checks the resulting complete vector against the successor root
+/// with keys_proven before retaining it. Consume the scratch output only on success.
+pub fn update_keys(
+    keys: &[u8],
+    used: usize,
+    path: &[u8],
+    size: usize,
+    insert: bool,
+    out: &mut [u8],
+) -> Option<usize>;
