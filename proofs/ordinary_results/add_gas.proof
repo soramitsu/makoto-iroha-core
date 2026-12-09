@@ -1,24 +1,24 @@
--- @goal ordinary_results::add_gas#s3.postcondition.1 sha256:9917779e9d0b91a1c4bc8cecb636fa207f6de07220740e21326a3ea85ede6d5f
+-- @goal ordinary_results::add_gas#s3.postcondition.1 sha256:8b5d0773fc21c20d635e56f5640dbfb09350837bc140571087913d07124533fc
 intros
 subst_vars
 first | omega | simp_all <;> omega
 
--- @goal ordinary_results::add_gas#s4.overflow.1 sha256:e27b550c5f1cab2600b8e69d7dcd7022dd70f52e224c8350df401af3d2d050e2
+-- @goal ordinary_results::add_gas#s4.overflow.1 sha256:a9df000092c25122fb584d8fe26366e47d8bbe573bcc93ef34a0d8f584c43f0d
 intros
 subst_vars
 first | omega | simp_all <;> omega
 
--- @goal ordinary_results::add_gas#s8.postcondition.1 sha256:dbfb059e44b7f18d76988178d09439b03c882a9eb99fc580e42b2507959ef6f6
+-- @goal ordinary_results::add_gas#s8.postcondition.1 sha256:9eae3804092c700fa82c34a74a264557618874b64d20ea876f93d59de8bbdd67
 intros
 subst_vars
 first | omega | simp_all <;> omega
 
--- @goal ordinary_results::add_gas#s9.overflow.1 sha256:2e26105f73ceeace2ea8040abbef55dce3bd083ac2cba9a77885438fb41b28fe
+-- @goal ordinary_results::add_gas#s9.overflow.1 sha256:aabcddc3f39433c90b0ffe296ca8ac8c33173c2065b77ebce62a263d81737123
 intros
 subst_vars
 first | omega | simp_all <;> omega
 
--- @goal ordinary_results::add_gas#s11.postcondition.1 sha256:36ff9e76ae0df0fc327cfc98659e6f51bcb31750098e38ef655cc92f449920bc
+-- @goal ordinary_results::add_gas#s11.postcondition.1 sha256:ac0b39c600146f85e6d1de417dcc819ae67fa609a8db0525185648ffef0ebb19
 intros
 subst_vars
 first | omega | simp_all <;> omega
