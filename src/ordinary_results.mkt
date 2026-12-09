@@ -5,6 +5,7 @@ use payload::Layout;
 use encoder::Writer;
 use asset_amount_isi::Kind;
 use quantity::Quantity;
+use transfer_input::RefusalKind;
 
 fn literal(w: &mut Writer, wire: &mut [u8], bytes: &[u8]) {
     let mut i: usize = 0;
@@ -143,8 +144,16 @@ fn artifact_refusal(
     proposal: &[u8],
     refused: transfer_input::ArtifactRefusal,
 ) -> bool {
+    if refused.kind == RefusalKind::Cycles {
+        let message = b"`max_cycles` exceeds upper bound";
+        encoder::write_string(&mut w, &mut wire, &message);
+        return true;
+    }
     let entry = refused.entry;
-    if entry.start >= entry.end || entry.end > proposal.len() || entry.end - entry.start > 63 {
+    if refused.kind != RefusalKind::Hints
+        || entry.start >= entry.end
+        || entry.end > proposal.len()
+        || entry.end - entry.start > 63 {
         return false;
     }
     let head = b"invalid contract artifact: entrypoint `";
@@ -173,6 +182,53 @@ fn artifact_refusal(
         let nibble = ((refused.syscall >> shift) & 15) as usize;
         encoder::write_word(&mut w, &mut wire, 1, digits[nibble] as u64);
     }
+    true
+}
+
+fn decimal_width(value: u64) -> usize {
+    let mut width = 1usize;
+    let mut rest = value / 10;
+    while rest > 0
+        decreases rest
+    {
+        width += 1;
+        rest = rest / 10;
+    }
+    width
+}
+
+fn put_decimal(w: &mut Writer, wire: &mut [u8], value: u64) {
+    let width = decimal_width(value);
+    let mut place = width;
+    while place > 0
+        decreases place
+    {
+        place -= 1;
+        let mut digit = value;
+        let mut i = 0usize;
+        while i < place
+            decreases place - i
+        {
+            digit = digit / 10;
+            i += 1;
+        }
+        encoder::write_word(&mut w, &mut wire, 1, 48 + digit % 10);
+    }
+}
+
+// Rust's InvariantViolation text when the code exceeds max_contract_code_bytes.
+fn code_cap(w: &mut Writer, wire: &mut [u8], refused: transfer_input::ArtifactRefusal) -> bool {
+    if refused.kind != RefusalKind::CodeCap || refused.size <= refused.cap {
+        return false;
+    }
+    let head = b"code bytes exceed cap: ";
+    let middle = b" > ";
+    let size = head.len() + decimal_width(refused.size) + middle.len() + decimal_width(refused.cap);
+    encoder::write_length(&mut w, &mut wire, size as u64);
+    put_bytes(&mut w, &mut wire, &head, 0, head.len());
+    put_decimal(&mut w, &mut wire, refused.size);
+    put_bytes(&mut w, &mut wire, &middle, 0, middle.len());
+    put_decimal(&mut w, &mut wire, refused.cap);
     true
 }
 
@@ -260,8 +316,8 @@ fn outcome(
         if rejected != 3 || batch.count != 3 {
             return false;
         }
-    } else if verdict == 186 {
-        // Rust's artifact verifier refuses the first deployment instruction.
+    } else if verdict == 186 || verdict == 187 {
+        // Rust refuses the first deployment instruction when it registers the code.
         if rejected != 1 || batch.count != 3 {
             return false;
         }
@@ -602,6 +658,11 @@ fn outcome(
             let detail = encoder::begin_field(&mut w, &mut wire);
             if verdict == 181 {
                 let written = alias_denial(&mut w, &mut wire, &proposal, batch.denied_alias);
+                if !written {
+                    return false;
+                }
+            } else if verdict == 187 {
+                let written = code_cap(&mut w, &mut wire, batch.refused);
                 if !written {
                     return false;
                 }
