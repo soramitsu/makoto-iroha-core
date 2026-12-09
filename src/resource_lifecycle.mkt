@@ -349,6 +349,26 @@ pub fn associated(
         }
         None => {}
     }
+    // Rust decodes a transfer grant to its typed asset and ignores extra
+    // members. Classify the projected holding; a payload outside the
+    // projection still stops teardown.
+    let send_one = b"CanTransferAsset";
+    if named(&grants, name, &send_one) {
+        let mut projected = [0u8; 4096];
+        let normalized = grant_history::normalize_permission(&grants, token, &mut projected);
+        let typed = match normalized {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        return match supply_permission::scope(&projected, typed, chain) {
+            Some(scope) => Some(op.kind == ResourceKind::RemoveAccount
+                && scope.exact
+                && scope.holder == op.key),
+            None => None,
+        };
+    }
     let read = b"CanReadCertifiedOriginals";
     let roles = b"CanManageRoles";
     let create = b"CanRegisterDomain";

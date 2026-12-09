@@ -25,7 +25,9 @@ pub fn account(data: &[u8], wrapped: Span) -> Option<account_registration::Regis
 pub fn permits(kind: ResourceKind, verdict: u8) -> bool;
 
 /// Match an exact Initial removal token, or identify grants cleaned up by
-/// removal. Unknown associations stop teardown before any writes are published.
+/// removal. A CanTransferAsset grant with extra members is classified by its
+/// typed asset, as Rust's typed decode ignores the extras. Unknown
+/// associations stop teardown before any writes are published.
 pub fn associated(
     data: &[u8],
     op: Change,
