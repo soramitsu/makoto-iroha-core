@@ -1,19 +1,19 @@
--- @goal world_snapshot::read_table_values#s8.postcondition.1 sha256:b804a5d135a573f0be0e0598da513d86d20932a3d3abac7eca4bb431235f1869
+-- @goal world_snapshot::read_table_values#s8.postcondition.1 sha256:939f1b35b9e7c7dc0cd075527258c71c227daa64c94e039cc495f4930ce51f35
 intros
 first | rfl | contradiction | simp_all
 
--- @goal world_snapshot::read_table_values#s16.postcondition.1 sha256:4d6b345a0da8d7e2fe8c8d8ce3751b1af1ed212b85f1006e69c145c21d470c95
+-- @goal world_snapshot::read_table_values#s16.postcondition.1 sha256:06c1a8de8ad79d432d2e4dc46c8e49ba5d5bcc575c7b971342bd2b1fb59e8f27
 intros
 first | rfl | contradiction | simp_all
 
--- @goal world_snapshot::read_table_values#s32.postcondition.1 sha256:cb1caba05b688876b3e54b8e858f206d35e79786ebd06371af5a560b5ea8b2a8
+-- @goal world_snapshot::read_table_values#s32.postcondition.1 sha256:bac71ad6898a5e85d4e9ee5260184452d1bc0833e0de390874d551b725fba6cc
 intros
 first | rfl | contradiction | simp_all
 
--- @goal world_snapshot::read_table_values#s37.postcondition.1 sha256:42b41896e1a5edb42fbfbfe02e3ca570c3206f4d9dda8b3ecf3b8b541500e261
+-- @goal world_snapshot::read_table_values#s37.postcondition.1 sha256:1e60750592bc4f07d9e30d65e371ffcb09641f562c759603c77b73c4d530fa8e
 intros
 first | rfl | contradiction | simp_all
 
--- @goal world_snapshot::read_table_values#s65.postcondition.1 sha256:9d6fc8b91f15a02ec4c50b30b61785fa7e2d172ab0ac17d8c2db985ef902e2b5
+-- @goal world_snapshot::read_table_values#s65.postcondition.1 sha256:4fbbdce503ebe59feabf10756f866eafe54055db80c78c9068fce0f763068137
 intros
 first | rfl | contradiction | simp_all

@@ -1,17 +1,17 @@
--- @goal grant_history::amended_size#s4.postcondition.1 sha256:39da4de81ca69009cd88ebb2c31eb7c266efb2df45e6165c0386391c11fb8718
+-- @goal grant_history::amended_size#s4.postcondition.1 sha256:83548a346656128547e8a307c32b7c04cb7392adc5dffcf0bbc6efcb390e9655
 intros <;> subst_vars <;> first | assumption | rfl | contradiction | (simp_all <;> omega)
 
--- @goal grant_history::amended_size#s5.overflow.1 sha256:f87cdbc5370df5a71a5e71247f342a37b83afcddb32f52b4c6fe7d105efe6c37
+-- @goal grant_history::amended_size#s5.overflow.1 sha256:3ef3949b4bd73c17659cf4af8cbcee1b46d616294b8d39224807082cd4f419a9
 intros <;> subst_vars <;> first | assumption | rfl | contradiction | (simp_all <;> omega)
 
--- @goal grant_history::amended_size#s7.postcondition.1 sha256:4521fba368f5c61fae91624136624d18e01a8a9bf22eacdc73b5abf25c3600ea
+-- @goal grant_history::amended_size#s7.postcondition.1 sha256:2a517cdc2f70bee51b36d74c95449ec03fd764c1138d1de33eba5b938eb08843
 intros <;> subst_vars <;> first | assumption | rfl | contradiction | (simp_all <;> omega)
 
--- @goal grant_history::amended_size#s11.postcondition.1 sha256:35a969ba38ef443cfcc66cd82df848c75c90d6b572bab3ae9578cdaf141d8056
+-- @goal grant_history::amended_size#s11.postcondition.1 sha256:402a4325e6dd3ac1fd30ccf942753338128df9ad62d9fa6ee7a6bc3bd985b617
 intros <;> subst_vars <;> first | assumption | rfl | contradiction | (simp_all <;> omega)
 
--- @goal grant_history::amended_size#s12.overflow.1 sha256:e3e526f5bf125f67a066ad505f4a27bd2c85eae35c00eaab5e7a6810114a694a
+-- @goal grant_history::amended_size#s12.overflow.1 sha256:cf954ffb85153b8a246032f0fa13b9474849dd8febbeff15cfe0e56d1c3e7e03
 intros <;> subst_vars <;> first | assumption | rfl | contradiction | (simp_all <;> omega)
 
--- @goal grant_history::amended_size#s14.postcondition.1 sha256:b52e6ea7404e51b4f6d06c1c8a82e34454ed80de0f66ca36b8324e422a052de1
+-- @goal grant_history::amended_size#s14.postcondition.1 sha256:52a1b66455c40d7e263effe2abee26db202bbc02bd44bb351d4da998648b0090
 intros <;> subst_vars <;> first | assumption | rfl | contradiction | (simp_all <;> omega)
