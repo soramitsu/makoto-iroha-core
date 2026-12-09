@@ -1,0 +1,9 @@
+/// Exact text for Initial ownership diagnostics. Check each printed address
+/// against the canonical account and definition decoders before use.
+pub fn denial(
+    verdict: u8,
+    key: [u8; 32],
+    chain: u32,
+    definition: [u8; 16],
+    out: &mut [u8],
+) -> Option<usize>;

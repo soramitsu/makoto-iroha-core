@@ -150,3 +150,23 @@ pub fn after_epoch(
     parameters: &[u8],
     params_len: usize,
 ) -> Option<Initial>;
+
+pub fn after_epoch_with_roles(
+    roots: Option<world_snapshot::Roots>,
+    anchor: [u8; 32],
+    parent: &Initial,
+    next_demoted: u32,
+    parent_block: [u8; 32],
+    parent_result: [u8; 32],
+    stored_qc: &qc_wire::Certificate,
+    preimage: &[u8],
+    preimage_len: usize,
+    network: [u8; 32],
+    schema: [u8; 32],
+    snapshot: &[u8],
+    snapshot_len: usize,
+    schedule: &[u8],
+    schedule_len: usize,
+    parameters: &[u8],
+    params_len: usize,
+) -> Option<Initial>;

@@ -137,6 +137,7 @@ pub fn definition_fields(data: &[u8], used: usize, id: [u8; 16]) -> Option<Defin
     let mut fields = DefinitionFields {
         key: empty,
         alias: empty,
+        owning_domain: empty,
         mintable: empty,
         owner: empty,
         supply: empty,
@@ -175,6 +176,9 @@ pub fn definition_fields(data: &[u8], used: usize, id: [u8; 16]) -> Option<Defin
         }
         if i == 5 {
             fields.mintable = field;
+        }
+        if i == 9 {
+            fields.owning_domain = field;
         }
         if i == 10 {
             fields.owner = field;

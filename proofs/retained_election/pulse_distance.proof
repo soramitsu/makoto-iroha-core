@@ -1,4 +1,4 @@
--- @goal retained_election::pulse_distance#s6.overflow.1 sha256:5b12c3940e89cd888d3b69fcc87e81aca2481f00e2855dfc96135b68729b1902
+-- @goal retained_election::pulse_distance#s6.overflow.1 sha256:0b2be4ea8af503c688ff9cbc993ecc95df283a451f4cf380d71bcec2b1474e53
 intro previous height last guard test first other selected previousRange heightRange lastRange testGuard _ _ _ noGuard _ otherwise taken
 by_cases inc : height > previous
 · omega
@@ -6,13 +6,13 @@ by_cases inc : height > previous
   have lost : selected = false := (otherwise absent).trans (noGuard absent)
   simp [lost] at taken
 
--- @goal retained_election::pulse_distance#s8.postcondition.1 sha256:d473db6ff2e7b27a05d123fe3d73c60a5c0b9960900ab0a74c205ef3da279dae
+-- @goal retained_election::pulse_distance#s8.postcondition.1 sha256:94c826f247c6336001d8b5a19440d07252cf7adaddc55cbc90ba6714e2129fb4
 intro previous height last
 intros
 subst_vars
 by_cases inc : previous < height <;> by_cases bound : height ≤ last <;> simp_all <;> omega
 
--- @goal retained_election::pulse_distance#s8.postcondition.2 sha256:543793d5ccd7a070d1ff3e1dac5167ea743155178483a8afa91bf2ae55692b33
+-- @goal retained_election::pulse_distance#s8.postcondition.2 sha256:19b5858c0caa293bb541ae9959f804b3bc7403b87818e822758e1e12b57becee
 intro previous height last
 intros
 subst_vars

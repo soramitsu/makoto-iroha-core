@@ -1,0 +1,46 @@
+use payload::Span;
+
+/// Plain domain creation and resource removal in the Initial executor.
+/// A raw domain registration is reserved for genesis, even with CanRegisterDomain.
+/// Deletion looks up domain ownership before testing delegated authority.
+/// Account deletion tests identity or delegation before looking up the account.
+pub enum ResourceKind {
+    RegisterDomain,
+    RemoveDomain,
+    RemoveAccount,
+}
+#[derive(Copy)]
+pub struct Change {
+    pub kind: ResourceKind,
+    pub id: Span,
+    pub key: [u8; 32],
+    pub gas: u64,
+}
+/// Accept ordinary ASCII labels, an absent domain logo and ordered scalar
+/// metadata. Domain registration charges the relay allowlist JSON length.
+/// Both removal forms reserve the native Kaigi record read.
+pub fn decode(data: &[u8], wrapped: Span) -> Option<Change>;
+/// Extend the plain and reserved account decoder to ordered ordinary metadata.
+pub fn account(data: &[u8], wrapped: Span) -> Option<account_registration::Registration>;
+pub fn permits(kind: ResourceKind, verdict: u8) -> bool;
+
+/// Match an exact Initial removal token, or identify grants cleaned up by
+/// removal. Unknown associations stop teardown before any writes are published.
+pub fn associated(
+    data: &[u8],
+    op: Change,
+    grants: &[u8],
+    token: Span,
+    chain: u32,
+    authority: bool,
+) -> Option<bool>;
+
+/// Domain ownership lookup observes absence before delegation. Account
+/// ownership is a key comparison, so absence is disclosed only to an
+/// authorized signer. An undecided lookup cannot authorize a write.
+pub fn removal(domain: bool, present: bool, allowed: Option<bool>) -> Option<u8>
+    ensures (result == Some(187u8)) == (domain && !present)
+    ensures (result == Some(186u8)) == ((!domain || present) && allowed == Some(false))
+    ensures (result == Some(157u8)) == (!domain && !present && allowed == Some(true))
+    ensures (result == Some(1u8)) == (present && allowed == Some(true))
+    ensures (result == None) == ((!domain || present) && allowed == None);

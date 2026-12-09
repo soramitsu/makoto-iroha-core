@@ -175,3 +175,21 @@ pub fn observe_deferred(
     perm: [u8; 32],
     txs: [u8; 32],
 ) -> bool;
+
+/// Stream the nonempty projection in ascending bare RoleId hash order.
+/// Each group sorts its own 72-byte tuples and shares the global count prefix.
+pub fn permission_start(count: usize) -> Option<blake2::Stream>;
+pub fn permission_group(stream: &mut blake2::Stream, entries: &[u8], used: usize) -> bool;
+pub fn permission_finish(stream: &blake2::Stream) -> [u8; 32];
+
+/// A full holding removed with its account burns supply. Bind the distinct
+/// native teardown authorization purpose to the same quantity transition.
+pub fn retire_holding(
+    journal: &mut Journal,
+    asset: [u8; 16],
+    incarnation: [u8; 32],
+    signer: [u8; 32],
+    holder: [u8; 32],
+    amount: quantity::Quantity,
+    total: quantity::Quantity,
+) -> bool;

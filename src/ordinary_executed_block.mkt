@@ -49,11 +49,11 @@ fn increasing(a: &[u8; 32], b: &[u8; 32]) -> bool {
 
 // Accepted ordinary transactions commit their business fragment. A refusal only
 // commits a fragment if its independent root-fee settlement actually ran.
-fn committed_fragment(row: &[u8], size: usize, verdict: u8) -> bool {
+fn committed_fragment(row: &[u8], span: Span, verdict: u8) -> bool {
     if verdict == 1 {
         return true;
     }
-    let network = match compact_record::variant(&row, Span { start: 0, end: size }, 0) {
+    let network = match compact_record::variant(&row, span, 0) {
         Some(v) => v,
         None => {
             return false;
@@ -375,11 +375,12 @@ fn result_fields(
     header_root: [u8; 32],
     policy: fee_receipt::Schedule,
     verdicts: &[u8],
-    rejected: &[u32],
+    rejected: &ordinary_results::Failures,
     total: usize,
     transcripts: &[u8],
     transcript_size: usize,
     scratch: &mut [u8],
+    row_wire: &mut [u8],
     measured: Option<transfer_input::MeasuredCall>,
 ) -> Option<usize> {
     let mut r = reader(&proposal, entries);
@@ -388,7 +389,7 @@ fn result_fields(
         || n == 0
         || n != total
         || n > verdicts.len()
-        || n > rejected.len()
+        || n > rejected.indices.len()
         || n - 1 > u32::MAX as usize {
         return None;
     }
@@ -403,41 +404,41 @@ fn result_fields(
     let mut fragments = 0u64;
     let mut applied: usize = 0;
     let mut i: usize = 0;
-    let mut bare = [0u8; 1024];
+
     while i < n
         decreases n - i
     {
         let entry = field(&proposal, &mut r);
         let mut source = [0u8; 32];
         let mut transferred = 0u32;
-        let wrote = ordinary_results::write_output_with_transfers_measured(
+        let wrote = ordinary_results::result_frame(
             &proposal,
             entry,
             network,
             height,
             i as u32,
             policy,
-            verdicts[i],
-            rejected[i],
-            &mut bare,
+            Some(verdicts[i]),
+            ordinary_results::failure_at(&rejected, i),
+            &mut row_wire,
             &mut source,
             &mut transferred,
             measured,
         );
-        let size = match wrote {
+        let row = match wrote {
             Some(v) => v,
             None => {
                 return None;
             }
         };
-        if committed_fragment(&bare, size, verdicts[i]) {
+        if committed_fragment(&row_wire, row, verdicts[i]) {
             fragments += 1;
         }
         let added = iroha_merkle::append(&mut inputs, &source);
         if !added {
             return None;
         }
-        range_field(&mut w, &mut scratch, &bare, Span { start: 0, end: size });
+        range_field(&mut w, &mut scratch, &row_wire, row);
         // Transcript keys bind the original signed external intent even when a
         // zero computed fee leaves the transaction result without a receipt.
         let info = flags + 36 * i;
@@ -581,7 +582,7 @@ pub fn write(
     height: u64,
     policy: fee_receipt::Schedule,
     verdicts: &[u8],
-    rejected: &[u32],
+    rejected: &ordinary_results::Failures,
     count: usize,
     transcripts: &[u8],
     transcript_size: usize,
@@ -620,7 +621,7 @@ pub fn write_measured(
     height: u64,
     policy: fee_receipt::Schedule,
     verdicts: &[u8],
-    rejected: &[u32],
+    rejected: &ordinary_results::Failures,
     count: usize,
     transcripts: &[u8],
     transcript_size: usize,
@@ -631,6 +632,49 @@ pub fn write_measured(
     scratch: &mut [u8],
     out: &mut [u8],
     measured: Option<transfer_input::MeasuredCall>,
+) -> Option<usize> {
+    let mut row_wire = [0u8; 65535];
+    let written = write_measured_in(
+        &proposal,
+        used,
+        network,
+        height,
+        policy,
+        &verdicts,
+        &rejected,
+        count,
+        &transcripts,
+        transcript_size,
+        &predecessor,
+        predecessor_size,
+        world_schema,
+        parent_world,
+        &mut scratch,
+        &mut out,
+        measured,
+        &mut row_wire,
+    );
+    written
+}
+pub fn write_measured_in(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    height: u64,
+    policy: fee_receipt::Schedule,
+    verdicts: &[u8],
+    rejected: &ordinary_results::Failures,
+    count: usize,
+    transcripts: &[u8],
+    transcript_size: usize,
+    predecessor: &[u8],
+    predecessor_size: usize,
+    world_schema: [u8; 32],
+    parent_world: [u8; 32],
+    scratch: &mut [u8],
+    out: &mut [u8],
+    measured: Option<transfer_input::MeasuredCall>,
+    row_wire: &mut [u8],
 ) -> Option<usize> {
     if !empty_axt(&predecessor, predecessor_size, world_schema, parent_world) {
         return None;
@@ -679,6 +723,7 @@ pub fn write_measured(
         &transcripts,
         transcript_size,
         &mut scratch,
+        &mut row_wire,
         measured,
     );
     let end = match materialized {

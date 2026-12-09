@@ -1,0 +1,44 @@
+-- @goal grant_history::role_charge#s3.overflow.1 sha256:b04ac4527980c4589077f0b31772400e506fea5dbd45a388a8951d2185bed3b3
+intros <;> subst_vars <;> first | omega | grind
+
+-- @goal grant_history::role_charge#s7.postcondition.1 sha256:1b60fb07b6deb3a5167b76f7037aac680da00ae84b41c1724adbb2a811b438fc
+intros <;> subst_vars <;> first | omega | grind
+
+-- @goal grant_history::role_charge#s7.postcondition.2 sha256:204597b2d866607ade40d890c25b796983fb38b1d8007c256409f7209c7a85d8
+intros <;> subst_vars <;> first | omega | grind
+
+-- @goal grant_history::role_charge#s7.postcondition.3 sha256:5ec90e10a72e207f7175e127aad1620b474ad75709bab62d3d2ca66cabe7eabe
+intros <;> subst_vars <;> first | omega | grind
+
+-- @goal grant_history::role_charge#s8.overflow.1 sha256:dfe9bccbe543dd0b999e86c2c406436c684217ecbf4a43ecf43e3e555fab14df
+intros <;> subst_vars <;> first | omega | grind
+
+-- @goal grant_history::role_charge#s9.overflow.1 sha256:8d46081106652b98c4210fb7867c958610c2598a01d1754a299b113e841f4cab
+intros <;> subst_vars <;> first | omega | grind
+
+-- @goal grant_history::role_charge#s10.div_zero.1 sha256:9582b493a1444054eebcd40021cb5ab404d6c85194241ef1fae64312c5dda873
+intros <;> subst_vars <;> first | omega | grind
+
+-- @goal grant_history::role_charge#s13.postcondition.1 sha256:4fb362610e5d9296d276f40ca6bf9ee371dbc70d6b13da37126c3fef3516d80d
+intros <;> subst_vars <;> first | omega | grind
+
+-- @goal grant_history::role_charge#s13.postcondition.2 sha256:4d7a6e94a8aa26d6502adfc6ad8b34adf19565fdb2bf4674c648d4644254904a
+intros <;> subst_vars <;> first | omega | grind
+
+-- @goal grant_history::role_charge#s13.postcondition.3 sha256:9f9fd3d5032708f77599334b34809a19560dcb8e196b3c8b0e9bda119200ad22
+intros <;> subst_vars <;> first | omega | grind
+
+-- @goal grant_history::role_charge#s14.overflow.1 sha256:dec6b80d61b9e8e51bb9602ef78d07c989f9aa35ae715fef7964a67342ac3b3c
+intros <;> subst_vars <;> first | omega | grind
+
+-- @goal grant_history::role_charge#s15.overflow.1 sha256:4b76a0a93ff0928f67e589b245a64db30a36e06a680f5ff8c6b39c459ebf2cfc
+intros <;> subst_vars <;> first | omega | grind
+
+-- @goal grant_history::role_charge#s16.postcondition.1 sha256:00546f82298d81e8a08a6ae32aa5ba5068c80dafab3d0d0a5f9c45abf1b6073d
+intros <;> subst_vars <;> first | omega | grind
+
+-- @goal grant_history::role_charge#s16.postcondition.2 sha256:dc64818cd7c0b7e7179cef1d1585e42f9eceaa70110b3c09677cb485e2539c4b
+intros <;> subst_vars <;> first | omega | grind
+
+-- @goal grant_history::role_charge#s16.postcondition.3 sha256:4408f36ece477f387785248d624e1298125e9b2aeee099a29667c6a663a9ab3a
+intros <;> subst_vars <;> first | omega | grind

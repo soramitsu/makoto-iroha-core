@@ -6,6 +6,7 @@ pub enum OperationKind {
     Mint,
     Burn,
     Register,
+    Resource,
     Metadata,
     Permission,
     Membership,
@@ -87,8 +88,9 @@ pub fn write_receipt(
 /// Both carry the measured fee and no rejected instruction. Alias failure 181
 /// remains the third deployment instruction and carries its signed alias text.
 /// Initial rejects post-genesis code management delegation (165), missing code
-/// management authority (166) and direct-only AMX approvals (167) before role
-/// possession (150), token delegation (151) and duplication or absence (139/140).
+/// management authority (166), direct-only AMX approvals (167) and recognized
+/// normalization failures (169) before role possession (150), token delegation
+/// (151) and duplication or absence (139/140).
 /// Refusal leaves both destinations untouched.
 pub fn write_output(
     proposal: &[u8],
@@ -129,7 +131,7 @@ pub fn roots(
     height: u64,
     policy: fee_receipt::Schedule,
     verdicts: &[u8],
-    rejected: &[u32],
+    rejected: &Failures,
     count: usize,
     input_root: &mut [u8; 32],
     output_root: &mut [u8; 32],
@@ -174,9 +176,65 @@ pub fn roots_measured(
     height: u64,
     policy: fee_receipt::Schedule,
     verdicts: &[u8],
-    rejected: &[u32],
+    rejected: &Failures,
     count: usize,
     input_root: &mut [u8; 32],
     output_root: &mut [u8; 32],
     measured: Option<transfer_input::MeasuredCall>,
 ) -> bool;
+/// Use a caller-owned row frame for rejections that echo a full permission.
+pub fn roots_measured_in(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    height: u64,
+    policy: fee_receipt::Schedule,
+    verdicts: &[u8],
+    rejected: &Failures,
+    count: usize,
+    input_root: &mut [u8; 32],
+    output_root: &mut [u8; 32],
+    measured: Option<transfer_input::MeasuredCall>,
+    row_wire: &mut [u8],
+) -> bool;
+
+/// Return the bare result span in the caller’s reusable frame. Scratch may change on failure.
+pub fn result_frame(
+    proposal: &[u8],
+    entry: Span,
+    network: [u8; 32],
+    height: u64,
+    index: u32,
+    policy: fee_receipt::Schedule,
+    decision: Option<u8>,
+    rejected: Failure,
+    wire: &mut [u8],
+    input_hash: &mut [u8; 32],
+    transfers: &mut u32,
+    measured: Option<transfer_input::MeasuredCall>,
+) -> Option<Span>;
+
+/// Preserve the first rejected instruction and any state-derived identity
+/// needed by its diagnostic. Both the output root and Kura use this value.
+/// Account removal can be denied by ownership (188) or by the original
+/// parameter cut's root fee sink (189). These diagnostics bind the target
+/// literal to the governed discriminator and the proven definition ID.
+#[derive(Copy)]
+pub struct Failure {
+    pub index: u32,
+    pub chain: u32,
+    pub owned: [u8; 16],
+}
+pub fn failure(index: u32) -> Failure;
+
+/// Store diagnostics in parallel columns indexed by transaction position.
+/// A zero definition is outside the UUID space.
+#[derive(Copy)]
+pub struct Failures {
+    pub indices: [u32; 4096],
+    chains: [u32; 4096],
+    definitions: [u32; 16384],
+}
+pub fn empty_failures() -> Failures;
+pub fn record_failure(rows: &mut Failures, i: usize, value: Failure) -> bool;
+pub fn failure_at(rows: &Failures, i: usize) -> Failure;

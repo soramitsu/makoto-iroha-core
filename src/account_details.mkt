@@ -41,11 +41,25 @@ fn map(data: &[u8], original: Span) -> Option<Span> {
         || compact_record::word(&data, opaque, 8) != Some(0u64) {
         return None;
     }
+    if metadata(&data, meta, true) != None { Some(meta) } else { None }
+}
+pub fn removable(data: &[u8], original: Span) -> bool {
+    match map(&data, original) {
+        Some(meta) => metadata(&data, meta, false) != None,
+        None => false,
+    }
+}
+
+pub fn registration_metadata(data: &[u8], meta: Span) -> Option<usize> {
+    metadata(&data, meta, false)
+}
+fn metadata(data: &[u8], meta: Span, stored: bool) -> Option<usize> {
     let mut seq = reader(&data, meta);
     let n = compact_record::count(&data, &mut seq);
     if n > 256 {
         return None;
     }
+    let mut relay: usize = 0;
     let mut prev = Span { start: 0, end: 0 };
     let mut i: usize = 0;
     while i < n && seq.ok
@@ -56,15 +70,29 @@ fn map(data: &[u8], original: Span) -> Option<Span> {
         let key = field(&data, &mut pair);
         let value = field(&data, &mut pair);
         let name = text(&data, key);
-        if !done(&pair)
-            || !account_metadata::retained_entry(&data, key, value)
-            || (i > 0 && order(&data, prev, &data, name) >= 0) {
+        let valid = if stored {
+            account_metadata::retained_entry(&data, key, value)
+        } else {
+            account_metadata::ordinary_entry(&data, key, value)
+        };
+        if !done(&pair) || !valid || (i > 0 && order(&data, prev, &data, name) >= 0) {
             return None;
+        }
+        if !stored {
+            let allowlist = b"kaigi_relay_allowlist";
+            if order(&data, name, &allowlist, Span { start: 0, end: allowlist.len() }) == 0 {
+                let encoded = text(&data, value);
+                let json = text(&data, encoded);
+                if json.start == json.end {
+                    return None;
+                }
+                relay = json.end - json.start;
+            }
         }
         prev = name;
         i += 1;
     }
-    if done(&seq) { Some(meta) } else { None }
+    if done(&seq) { Some(relay) } else { None }
 }
 pub fn claim(claims: &mut [u8], index: usize, key: [u8; 32], data: &[u8], original: Span) -> bool {
     if map(&data, original) == None {

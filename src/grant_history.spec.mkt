@@ -5,8 +5,8 @@ use payload::Span;
 pub struct Candidates {
     count: usize,
     bytes: usize,
-    starts: [usize; 512],
-    ends: [usize; 512],
+    starts: [usize; 1024],
+    ends: [usize; 1024],
 }
 /// Begin a new candidate sequence with an empty archive workspace.
 pub fn empty() -> Candidates;
@@ -111,6 +111,7 @@ pub fn membership_verdict(held: bool, assigned: bool, revoke: bool) -> u8
 /// supplied epoch hints. Sort and collapse identical normalized permissions,
 /// then stamp every survivor at the registration height. The same operation
 /// reconstructs accepted registrations from history and executes live ones.
+/// Zero denotes a normalized set exceeding the role limit.
 pub fn stamped(
     data: &[u8],
     role: Span,
@@ -219,7 +220,9 @@ pub fn seed_name(data: &[u8], op: Lifecycle, verdict: u8) -> Option<Span>;
 /// Supported extras are canonical flat strings without escapes, integers,
 /// booleans and null. Refuse other JSON shapes.
 /// The caller validates the resulting Global holding and network discriminator.
-/// Other supported Initial permissions retain their full original bytes.
+/// The Json document admits at most 1048576 UTF-8 bytes and depth 33,
+/// including the root. Extra transfer members follow those limits before
+/// projection. Other supported Initial permissions retain their original bytes.
 pub fn normalize_permission(data: &[u8], token: Span, out: &mut [u8]) -> Option<Span>;
 
 /// Initial normalizes before checking possession. The built-in table distinguishes
@@ -248,10 +251,29 @@ pub fn amendment_policy(data: &[u8], token: Span) -> u8;
 /// delegation decision, except for the exact manager check already made here.
 pub fn amendment_gate(verified: bool, policy: u8, manager: bool, held: bool) -> Option<u8>
     ensures (result == None)
-        == (!verified || (policy != 1 && policy != 165 && policy != 166 && policy != 167))
-    ensures verified && (policy == 165 || policy == 167 || (policy == 166 && !manager))
+        == (!verified
+            || (policy != 1 && policy != 165 && policy != 166 && policy != 167 && policy != 169))
+    ensures verified
+        && (policy == 165 || policy == 167 || policy == 169 || (policy == 166 && !manager))
         ==> result == Some(policy)
     ensures (result == Some(150u8))
         == (verified && (policy == 1 || (policy == 166 && manager)) && !held)
     ensures (result == Some(1u8))
         == (verified && (policy == 1 || (policy == 166 && manager)) && held);
+
+/// Return 169 for the Initial CanTransferAsset null-payload diagnostic.
+/// Zero leaves any other unrecognized normalization failure undecided.
+pub fn amendment_diagnostic(data: &[u8], token: Span) -> u8;
+
+/// Count the two stored copies of the UTF-8 bytes. Saturate above the
+/// inclusive per-role bound even on a machine-word overflow.
+pub fn role_charge(used: usize, fixed: usize, bytes: usize) -> usize
+    ensures result as int <= 65537
+    ensures (result <= 65536) == (used as int + fixed as int + 2 * (bytes as int) <= 65536)
+    ensures result <= 65536 ==> result as int == used as int + fixed as int + 2 * (bytes as int);
+/// Each distinct permission also consumes 64 units for both entry frames and the epoch.
+pub fn with_permission(used: usize, data: &[u8], token: Span) -> Option<usize>;
+pub fn permission_units(data: &[u8], set: Span) -> Option<usize>;
+/// A new assignment consumes one of the recipient's 64 slots.
+pub fn assignment_fits(held: usize) -> bool
+    ensures result == (held as int + 1 <= 64);

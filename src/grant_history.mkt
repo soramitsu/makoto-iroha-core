@@ -6,7 +6,7 @@ use compact_record::variant;
 use payload::Layout;
 
 pub fn empty() -> Candidates {
-    Candidates { count: 0, bytes: 0, starts: [0usize; 512], ends: [0usize; 512] }
+    Candidates { count: 0, bytes: 0, starts: [0usize; 1024], ends: [0usize; 1024] }
 }
 fn copy(data: &[u8], span: Span, out: &mut [u8], at: usize) -> Option<usize> {
     if span.start > span.end
@@ -165,7 +165,7 @@ fn item(
     roles: bool,
     remove: bool,
 ) -> bool {
-    if found.count > 511 || row.start >= row.end || row.end > data.len() {
+    if found.count > found.starts.len() || row.start >= row.end || row.end > data.len() {
         return false;
     }
     let mut i: usize = 0;
@@ -204,7 +204,7 @@ fn item(
     if remove {
         return true;
     }
-    if found.count == 511 {
+    if found.count == found.starts.len() {
         return false;
     }
     let copied = copy(&data, row, &mut arena, found.bytes);
@@ -235,7 +235,7 @@ fn item(
 fn proposed_tokens(data: &[u8], collection: Span, epochs: bool) -> bool {
     let mut r = reader(&data, collection);
     let n = count(&data, &mut r);
-    if !r.ok || n > 511 {
+    if !r.ok || n > r.end - r.at {
         return false;
     }
     let mut previous = Span { start: 0, end: 0 };
@@ -281,11 +281,12 @@ pub fn stamped(
     }
     let mut p = reader(&data, permissions);
     let n = count(&data, &mut p);
-    if !p.ok || n > 511 {
+    if !p.ok || n > p.end - p.at {
         return None;
     }
     let mut unique = empty();
-    let mut token = [0u8; 16384];
+    let mut token = [0u8; 65535];
+    let mut weight: usize = 0;
     let mut i: usize = 0;
     while i < n
         decreases n - i
@@ -298,9 +299,36 @@ pub fn stamped(
                 return None;
             }
         };
-        let added = item(&mut unique, &mut out, &token, value, false, false);
-        if !added {
-            return None;
+        let next = match with_permission(weight, &token, value) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if next > 65536 {
+            // An input may repeat an already counted normalized token even
+            // when there is no space for another distinct permission.
+            let mut duplicate = false;
+            let mut j: usize = 0;
+            while j < unique.count && !duplicate
+                decreases unique.count - j
+            {
+                let prior = Span { start: unique.starts[j], end: unique.ends[j] };
+                duplicate = order(&token, value, false, &out, prior) == Some(1u8);
+                j += 1;
+            }
+            if !duplicate {
+                return Some(0usize);
+            }
+        } else {
+            let prior = unique.count;
+            let added = item(&mut unique, &mut out, &token, value, false, false);
+            if !added {
+                return None;
+            }
+            if unique.count > prior {
+                weight = next;
+            }
         }
         i += 1;
     }
@@ -1194,7 +1222,7 @@ pub fn ingest(
 }
 pub fn finish(found: &Candidates, arena: &[u8], out: &mut [u8]) -> Option<usize> {
     let header = payload::write_word(&mut out, 0, 8, found.count as u64);
-    if found.count > 511 || header != Some(8usize) {
+    if found.count > found.starts.len() || header != Some(8usize) {
         return None;
     }
     let mut at: usize = 8;
@@ -1809,7 +1837,13 @@ fn permission_json(data: &[u8], token: Span) -> Option<Span> {
     if !done(&r) || !done(&j) {
         return None;
     }
-    string_value(&data, text)
+    let json = match string_value(&data, text) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if json.end - json.start > 1048576 { None } else { Some(json) }
 }
 pub fn manager(data: &[u8], token: Span) -> bool {
     let name = match permission_name(&data, token) {
@@ -1892,7 +1926,7 @@ pub fn seed_denial(data: &[u8], token: Span) -> Option<u8> {
 pub fn seed_name(data: &[u8], op: Lifecycle, verdict: u8) -> Option<Span> {
     let mut r = reader(&data, op.seeds);
     let n = count(&data, &mut r);
-    if !r.ok || n > 511 {
+    if !r.ok || n > r.end - r.at {
         return None;
     }
     let mut i: usize = 0;
@@ -1940,7 +1974,7 @@ fn scalar_end(data: &[u8], start: usize, end: usize) -> usize {
         return quoted_end(&data, start, end);
     }
     let mut i = start;
-    while i < end && data[i] != 44
+    while i < end && data[i] != 44 && data[i] != 93 && data[i] != 125
         decreases end - i
     {
         i += 1;
@@ -1967,6 +2001,54 @@ fn scalar_end(data: &[u8], start: usize, end: usize) -> usize {
     }
     i
 }
+// Extra members are discarded by typed transfer normalization. Walk their
+// complete values so nested commas cannot become top-level separators.
+// Norito counts the outer object at depth one and admits depth 33.
+fn value_end(data: &[u8], start: usize, end: usize, remaining: usize) -> usize
+    decreases remaining
+{
+    if remaining == 0 || start >= end || end > data.len() {
+        return start;
+    }
+    let object = data[start] == 123;
+    if !object && data[start] != 91 {
+        return scalar_end(&data, start, end);
+    }
+    let close = if object { 125u8 } else { 93u8 };
+    let mut at = start + 1;
+    let mut previous = Span { start: 0, end: 0 };
+    while at < end
+        decreases end - at
+    {
+        if data[at] == close {
+            return at + 1;
+        }
+        if at > start + 1 {
+            if data[at] != 44 {
+                return start;
+            }
+            at += 1;
+        }
+        if object {
+            let stop = quoted_end(&data, at, end);
+            if stop <= at || stop >= end || data[stop] != 58 {
+                return start;
+            }
+            let key = Span { start: at + 1, end: stop - 1 };
+            if at > start + 1 && compare(&data, previous, &data, key) != 0 {
+                return start;
+            }
+            previous = key;
+            at = stop + 1;
+        }
+        let next = value_end(&data, at, end, remaining - 1);
+        if next <= at {
+            return start;
+        }
+        at = next;
+    }
+    start
+}
 fn string_member(data: &[u8], json: Span, key: &[u8]) -> Option<Span> {
     if json.end <= json.start || data[json.start] != 123 || data[json.end - 1] != 125 {
         return None;
@@ -1988,7 +2070,7 @@ fn string_member(data: &[u8], json: Span, key: &[u8]) -> Option<Span> {
             return None;
         }
         previous = bare;
-        let next = scalar_end(&data, stop + 1, end);
+        let next = value_end(&data, stop + 1, end, 32);
         if next <= stop + 1 {
             return None;
         }
@@ -2418,11 +2500,90 @@ pub fn amendment_gate(verified: bool, policy: u8, manager: bool, held: bool) -> 
     if !verified {
         return None;
     }
-    if policy == 165 || policy == 167 || (policy == 166 && !manager) {
+    if policy == 165 || policy == 167 || policy == 169 || (policy == 166 && !manager) {
         return Some(policy);
     }
     if policy != 1 && policy != 166 {
         return None;
     }
     if held { Some(1u8) } else { Some(150u8) }
+}
+
+pub fn amendment_diagnostic(data: &[u8], token: Span) -> u8 {
+    let name = match permission_name(&data, token) {
+        Some(v) => v,
+        None => {
+            return 0;
+        }
+    };
+    let json = match permission_json(&data, token) {
+        Some(v) => v,
+        None => {
+            return 0;
+        }
+    };
+    let transfer = b"CanTransferAsset";
+    let null = b"null";
+    if same(&data, name, &transfer) && same(&data, json, &null) { 169u8 } else { 0u8 }
+}
+
+pub fn role_charge(used: usize, fixed: usize, bytes: usize) -> usize {
+    if used > 65536 || fixed > 65536 - used {
+        return 65537;
+    }
+    let base = used + fixed;
+    if bytes > (65536 - base) / 2 {
+        return 65537;
+    }
+    base + 2 * bytes
+}
+pub fn assignment_fits(held: usize) -> bool {
+    held < 64
+}
+pub fn with_permission(used: usize, data: &[u8], token: Span) -> Option<usize> {
+    let name = match permission_name(&data, token) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let json = match permission_json(&data, token) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let base = role_charge(used, 64, name.end - name.start);
+    Some(role_charge(base, 0, json.end - json.start))
+}
+pub fn permission_units(data: &[u8], set: Span) -> Option<usize> {
+    let mut p = reader(&data, set);
+    let mut n = count(&data, &mut p);
+    if !p.ok || n > p.end - p.at {
+        return None;
+    }
+    let mut weight: usize = 0;
+    while n > 0
+        decreases n
+    {
+        let token = field(&data, &mut p);
+        weight = match with_permission(weight, &data, token) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        n -= 1;
+    }
+    if done(&p) { Some(weight) } else { None }
+}
+#[test]
+fn local_role_limits_are_inclusive_and_saturate() {
+    let exact = role_charge(0, 64, 32736);
+    let over = role_charge(0, 64, 32737);
+    let extra = role_charge(65536, 64, 0);
+    let saturated = role_charge(usize::MAX, 64, usize::MAX);
+    let last = assignment_fits(63);
+    let full = assignment_fits(64);
+    assert exact == 65536 && over == 65537 && extra == 65537 && saturated == 65537 && last && !full;
 }

@@ -470,6 +470,7 @@ fn supply_context(
     id: [u8; 118],
     q: quantity::Quantity,
     mint: bool,
+    teardown: bool,
 ) -> Option<[u8; 32]> {
     let mut out = [0u8; 512];
     let mut w = encoder::start(Layout::Compact, 8);
@@ -478,6 +479,10 @@ fn supply_context(
     if mint {
         word(&mut w, &mut out, 1, 1);
         let tag = b"ordinary-mint";
+        string_field(&mut w, &mut out, &tag);
+    } else if teardown {
+        word(&mut w, &mut out, 1, 0);
+        let tag = b"account-unregister-burn";
         string_field(&mut w, &mut out, &tag);
     } else {
         word(&mut w, &mut out, 1, 0);
@@ -525,6 +530,7 @@ fn apply_effect(
     other_before: quantity::Quantity,
     other_after: quantity::Quantity,
     kind: asset_amount_isi::Kind,
+    teardown: bool,
 ) -> bool {
     if (inc[31] & 1) == 0 || !quantity::valid(q) || q == quantity::zero() {
         return false;
@@ -537,7 +543,7 @@ fn apply_effect(
         }
     };
     let purpose = if kind != Kind::Transfer {
-        supply_context(acc, id, q, kind == Kind::Mint)
+        supply_context(acc, id, q, kind == Kind::Mint, teardown)
     } else {
         let destination = match asset_rows::global_asset_id(asset, dest) {
             Some(v) => v,
@@ -627,6 +633,7 @@ pub fn transfer(
         facts.destination_before,
         facts.destination_after,
         Kind::Transfer,
+        false,
     );
     ok
 }
@@ -684,8 +691,42 @@ pub fn supply(
         facts.supply_before,
         facts.supply_after,
         kind,
+        false,
     );
     ok
+}
+
+pub fn retire_holding(
+    journal: &mut Journal,
+    asset: [u8; 16],
+    incarnation: [u8; 32],
+    signer: [u8; 32],
+    holder: [u8; 32],
+    amount: quantity::Quantity,
+    total: quantity::Quantity,
+) -> bool {
+    let after = match quantity::checked_sub(total, amount) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let recorded = apply_effect(
+        &mut journal,
+        asset,
+        incarnation,
+        signer,
+        holder,
+        holder,
+        amount,
+        amount,
+        quantity::zero(),
+        total,
+        after,
+        Kind::Burn,
+        true,
+    );
+    recorded
 }
 fn incarnation(claims: &mut [u8], i: usize, uid: [u8; 16], inc: [u8; 32]) -> bool {
     if !transfer_input::valid_definition(uid) || (inc[31] & 1) == 0 {
@@ -771,10 +812,33 @@ pub fn permission_root(entries: &[u8], used: usize) -> Option<[u8; 32]> {
     if used == 0 {
         return Some([0u8; 32]);
     }
+    let mut stream = match permission_start(used / 72) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let ok = permission_group(&mut stream, &entries, used);
+    if ok { Some(permission_finish(&stream)) } else { None }
+}
+pub fn permission_start(count: usize) -> Option<Stream> {
+    let domain = b"fastpq:v1:permission-table:blake2b-256";
+    let mut stream = blake2::start();
+    let a = copy(&mut stream, &domain);
+    let b = little(&mut stream, 8, count as u64);
+    if !a || !b {
+        return None;
+    }
+    Some(stream)
+}
+pub fn permission_finish(stream: &Stream) -> [u8; 32] {
+    hash(&stream)
+}
+pub fn permission_group(stream: &mut Stream, entries: &[u8], used: usize) -> bool {
     let mut offsets = [0usize; 1024];
     let count = used / 72;
     if used > entries.len() || used % 72 != 0 || count > offsets.len() {
-        return None;
+        return false;
     }
     // Order offsets by the complete wire tuple. The epoch participates in its
     // little-endian byte order. Moving offsets keeps each original in place.
@@ -811,13 +875,6 @@ pub fn permission_root(entries: &[u8], used: usize) -> Option<[u8; 32]> {
         offsets[lo] = i * 72;
         i += 1;
     }
-    let domain = b"fastpq:v1:permission-table:blake2b-256";
-    let mut stream = blake2::start();
-    let a = copy(&mut stream, &domain);
-    let b = little(&mut stream, 8, count as u64);
-    if !a || !b {
-        return None;
-    }
     i = 0;
     while i < count
         decreases count - i
@@ -825,11 +882,11 @@ pub fn permission_root(entries: &[u8], used: usize) -> Option<[u8; 32]> {
         let at = offsets[i];
         let ok = blake2::update(&mut stream, &entries, at, at + 72);
         if !ok {
-            return None;
+            return false;
         }
         i += 1;
     }
-    Some(hash(&stream))
+    true
 }
 
 pub fn journal_offset(index: usize, bytes: usize) -> Option<usize> {

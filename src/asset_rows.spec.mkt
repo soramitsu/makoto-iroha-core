@@ -38,6 +38,7 @@ pub fn balance_claim(
 pub struct DefinitionFields {
     pub key: Span,
     pub alias: Span,
+    pub owning_domain: Span,
     pub scale: u32,
     pub mintable: Span,
     pub owner: Span,

@@ -1,0 +1,2 @@
+-- @goal grant_history::assignment_fits#s1.postcondition.1 sha256:af397b4644bba29497a804de58a20c5dbafbde39de8b2bc7af7a7cbef68727dd
+intros <;> subst_vars <;> first | omega | grind
