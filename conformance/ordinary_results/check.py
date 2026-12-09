@@ -61,7 +61,8 @@ def cases(directory, reference):
     yield header(3, verdicts=decisions[:-1]) + roots
     yield header(3, verdicts=decisions[:-1] + b"\xff") + roots
     yield header(3, policy=1) + roots
-    yield header(3, policy=2) + roots
+    # Zero rates remove the fee receipt and change the charged result root.
+    yield header(2, policy=2) + roots
     yield header(3, policy=3) + roots
     yield header(2, policy=4) + roots
 

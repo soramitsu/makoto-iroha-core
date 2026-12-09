@@ -16,3 +16,8 @@ pub fn nexus_amx(parameters: &[u8], used: usize) -> Option<[u8; 32]>;
 /// Recover the common canonical address discriminator of the fee sink and sponsor vault
 /// from the authenticated native fee policy. Reject ambiguous or differing contexts.
 pub fn account_context(data: &[u8], used: usize) -> Option<u16>;
+
+/// Account deletion reads both monetary policy cuts. The ordinary path
+/// admits no parameter mutation, so the opening and current cuts coincide.
+/// A sink reference takes precedence over sponsorship and staking custody.
+pub fn removal(data: &[u8], used: usize, chain: u16, key: [u8; 32]) -> Option<u8>;

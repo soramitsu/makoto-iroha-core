@@ -1,0 +1,11 @@
+-- @goal world_snapshot::combined_count#s0.overflow.1 sha256:d191b95e6313420c02425f40f065ef5e94bf2338e9ad09377912ac0a28119a6b
+intros <;> subst_vars <;> first | omega | grind
+
+-- @goal world_snapshot::combined_count#s4.overflow.1 sha256:a0e5fcd47949cf8a6024d4f4420b30d9c4d87bef2221627a4114c27a85efeaec
+intros <;> subst_vars <;> first | omega | grind
+
+-- @goal world_snapshot::combined_count#s6.postcondition.1 sha256:6a90a7f607091428a0063a714af2e6ed652df0ecef10d794da551b5a21edf487
+intros <;> subst_vars <;> first | omega | grind
+
+-- @goal world_snapshot::combined_count#s6.postcondition.2 sha256:b8422603c528485565c5c2e97313ce23e176b7bd975e03b0917c69778896eb70
+intros <;> subst_vars <;> first | omega | grind

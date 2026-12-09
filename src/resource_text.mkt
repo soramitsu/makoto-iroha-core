@@ -1,0 +1,199 @@
+use bech32_checksum::Variant;
+
+fn append(out: &mut [u8], at: usize, text: &[u8]) -> usize {
+    if at > out.len() || text.len() > out.len() - at {
+        return usize::MAX;
+    }
+    let mut i: usize = 0;
+    while i < text.len()
+        decreases text.len() - i
+    {
+        out[at + i] = text[i];
+        i += 1;
+    }
+    at + text.len()
+}
+
+fn prefix(out: &mut [u8], at: usize, chain: u32) -> usize {
+    let sora = b"sora";
+    let test = b"test";
+    let dev = b"dev";
+    if chain == 753 {
+        return append(&mut out, at, &sora);
+    }
+    if chain == 369 {
+        return append(&mut out, at, &test);
+    }
+    if chain == 0 {
+        return append(&mut out, at, &dev);
+    }
+    if chain > 65535 || at > out.len() || out.len() - at < 6 {
+        return usize::MAX;
+    }
+    let mut n = chain;
+    let mut bytes = [0u8; 5];
+    let mut len: usize = 0;
+    while n > 0 && len < 5
+        decreases 5 - len
+    {
+        bytes[len] = 48 + (n % 10) as u8;
+        n = n / 10;
+        len += 1;
+    }
+    out[at] = 110;
+    let mut end = at + 1;
+    while len > 0
+        decreases len
+    {
+        len -= 1;
+        out[end] = bytes[len];
+        end += 1;
+    }
+    end
+}
+
+// Multiply a little-endian digit vector by 256 and add each input byte.
+// Neither wire representation begins with a zero byte.
+fn digits(raw: &[u8], radix: u32, out: &mut [u8]) -> usize {
+    if radix != 58 && radix != 105 {
+        return 0;
+    }
+    let mut n: usize = 0;
+    let mut i: usize = 0;
+    while i < raw.len()
+        decreases raw.len() - i
+    {
+        let mut carry = raw[i] as u32;
+        let mut j: usize = 0;
+        while j < n || carry > 0
+            decreases out.len() + 1 - j
+        {
+            if j >= out.len() {
+                return 0;
+            }
+            if j < n {
+                carry += 256 * out[j] as u32;
+            }
+            out[j] = (carry % radix) as u8;
+            carry = carry / radix;
+            j += 1;
+        }
+        n = j;
+        i += 1;
+    }
+    n
+}
+
+fn digit(out: &mut [u8], at: usize, value: u8) -> usize {
+    let latin = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+    let kana = b"\xef\xbd\xb2\xef\xbe\x9b\xef\xbe\x8a\xef\xbe\x86\xef\xbe\x8e\xef\xbe\x8d\xef\xbe\x84\xef\xbe\x81\xef\xbe\x98\xef\xbe\x87\xef\xbe\x99\xef\xbd\xa6\xef\xbe\x9c\xef\xbd\xb6\xef\xbe\x96\xef\xbe\x80\xef\xbe\x9a\xef\xbd\xbf\xef\xbe\x82\xef\xbe\x88\xef\xbe\x85\xef\xbe\x97\xef\xbe\x91\xef\xbd\xb3\xe3\x83\xb0\xef\xbe\x89\xef\xbd\xb5\xef\xbd\xb8\xef\xbe\x94\xef\xbe\x8f\xef\xbd\xb9\xef\xbe\x8c\xef\xbd\xba\xef\xbd\xb4\xef\xbe\x83\xef\xbd\xb1\xef\xbd\xbb\xef\xbd\xb7\xef\xbe\x95\xef\xbe\x92\xef\xbe\x90\xef\xbd\xbc\xe3\x83\xb1\xef\xbe\x8b\xef\xbe\x93\xef\xbd\xbe\xef\xbd\xbd";
+    let i = value as usize;
+    if at >= out.len() {
+        return usize::MAX;
+    }
+    if i < 58 {
+        out[at] = latin[i];
+        return at + 1;
+    }
+    if i >= 105 || out.len() - at < 3 {
+        return usize::MAX;
+    }
+    let pos = (i - 58) * 3;
+    out[at] = kana[pos];
+    out[at + 1] = kana[pos + 1];
+    out[at + 2] = kana[pos + 2];
+    at + 3
+}
+
+fn address(out: &mut [u8], at: usize, raw: &[u8], radix: u32) -> usize {
+    let mut bytes = [0u8; 44];
+    let mut n = digits(&raw, radix, &mut bytes);
+    if n == 0 {
+        return usize::MAX;
+    }
+    let mut end = at;
+    while n > 0
+        decreases n
+    {
+        n -= 1;
+        end = digit(&mut out, end, bytes[n]);
+    }
+    end
+}
+
+pub fn denial(
+    verdict: u8,
+    key: [u8; 32],
+    chain: u32,
+    definition: [u8; 16],
+    out: &mut [u8],
+) -> Option<usize> {
+    if chain > 65535 {
+        return None;
+    }
+    let begin = b"cannot unregister account ";
+    let owns = b": it owns asset definition ";
+    let finish = b"; transfer ownership first";
+    let mut account = [0u8; 36];
+    account[0] = 2;
+    account[2] = 1;
+    account[3] = 32;
+    let mut asset = [0u8; 21];
+    asset[0] = 1;
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        account[4 + i] = key[i];
+        if i < 16 {
+            asset[1 + i] = definition[i];
+        }
+        i += 1;
+    }
+    let hrp = b"snx";
+    let check = match bech32_checksum::digits(Variant::Bech32m, &hrp, 3, &account, 36) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let digest = match blake3::hash(&asset, 17) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let start = append(&mut out, 0, &begin);
+    let network = prefix(&mut out, start, chain);
+    let mut end = address(&mut out, network, &account, 105);
+    i = 0;
+    while i < 6
+        decreases 6 - i
+    {
+        end = digit(&mut out, end, check[i]);
+        if i < 4 {
+            asset[17 + i] = digest[i];
+        }
+        i += 1;
+    }
+    if end > out.len() || i105_account::ed25519_key(&out, start, end, chain as u16) != Some(key) {
+        return None;
+    }
+    if verdict == 189 {
+        let suffix = b": it is the committed root fee sink in the original parameter cut";
+        let size = append(&mut out, end, &suffix);
+        return if size > out.len() { None } else { Some(size) };
+    }
+    if verdict != 188 {
+        return None;
+    }
+    let id = append(&mut out, end, &owns);
+    let last = address(&mut out, id, &asset, 58);
+    if last > out.len()
+        || asset_literal::definition(&out, payload::Span { start: id, end: last })
+            != Some(definition) {
+        return None;
+    }
+    let size = append(&mut out, last, &finish);
+    if size > out.len() { None } else { Some(size) }
+}

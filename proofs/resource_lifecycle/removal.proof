@@ -1,0 +1,39 @@
+-- @goal resource_lifecycle::removal#s6.postcondition.1 sha256:07bda4550635defad25e14894c381f68c762e91726db364b68243a32e3f8291d
+intros
+grind
+
+-- @goal resource_lifecycle::removal#s6.postcondition.2 sha256:c0975f122b4c721c08a5e83be272c4d3769e81203fd04d031e68c898c805a83b
+intros
+grind
+
+-- @goal resource_lifecycle::removal#s6.postcondition.3 sha256:563247b8f3781cae6fd3e86d66d559a18651c86a3023fb482bf9d71857106d8e
+intros
+grind
+
+-- @goal resource_lifecycle::removal#s6.postcondition.4 sha256:18d04b2ce7ae5af2cbbaf5160298010131702dacbafed23ba15f33c544e44547
+intros
+grind
+
+-- @goal resource_lifecycle::removal#s6.postcondition.5 sha256:a78d95f5f12389b1e517f0903318c994a24d57117851ee30e4035e1cc9b9f89a
+intros
+grind
+
+-- @goal resource_lifecycle::removal#s18.postcondition.1 sha256:5443c31413e7c87fc10356968355907e972ced49312b136a55a303cc6a2948e0
+intros
+grind
+
+-- @goal resource_lifecycle::removal#s18.postcondition.2 sha256:ffaec60c886830ebcebe8ceae1fc2c13e20aa3926fa1ec052d08712fbd6e084c
+intros
+grind
+
+-- @goal resource_lifecycle::removal#s18.postcondition.3 sha256:62c3bf2b08d3524aad24241dbe40dad4876d76b884b01244770140f17615fe5f
+intros
+grind
+
+-- @goal resource_lifecycle::removal#s18.postcondition.4 sha256:57ff6b9e44111be20f84470f97aefb325bfe9aa5afdbc24efb5bb16af0b47c1f
+intros
+grind
+
+-- @goal resource_lifecycle::removal#s18.postcondition.5 sha256:5b438b21bd0b0abadf57499c6edbacf773a5279fbb9a190da91f13a436ed16b8
+intro domain present allowed
+cases allowed <;> simp_all <;> grind

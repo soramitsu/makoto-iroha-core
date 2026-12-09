@@ -1,7 +1,7 @@
--- @goal grant_history::retained_epoch#s3.postcondition.1 sha256:3133d485ab83da202c4aa14efbb4370b1c9786da80080a32ad4301bb82560c9d
+-- @goal grant_history::retained_epoch#s3.postcondition.1 sha256:27960c22d39dfe3ac3a482ae5fd11d42230fda94faff6d6a913fabc8e84974c9
 intro previous added height
 cases added <;> simp_all
 
--- @goal grant_history::retained_epoch#s3.postcondition.2 sha256:29380dc75080792454885a168963232ff1d566c82fcdf6f86bcaf4306ab27876
+-- @goal grant_history::retained_epoch#s3.postcondition.2 sha256:f7f4f120af6cfd2b1a8bd1b7e585730593959b48210a051cadf24db36a80d21e
 intro previous added height
 cases added <;> simp_all

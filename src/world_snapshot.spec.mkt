@@ -131,3 +131,55 @@ pub fn construct(
 /// Append an exact original range to an independently framed snapshot or key vector.
 pub fn append_span(out: &mut [u8], at: usize, data: &[u8], span: Span) -> Option<usize>
     ensures result == None ==> out == old(out);
+
+#[derive(Copy)]
+pub struct Row {
+    pub name: Span,
+    pub kind: u8,
+    pub key: [u8; 32],
+    pub value: [u8; 32],
+}
+
+/// Authenticate the complete snapshot before walking an arbitrary number
+/// of rows. Keep the wire immutable until the returned span is exhausted.
+pub fn authenticated_rows(
+    wire: &[u8],
+    used: usize,
+    schema: [u8; 32],
+    root: [u8; 32],
+) -> Option<Span>;
+pub fn next_row(wire: &[u8], remaining: &mut Span) -> Option<Row>;
+
+/// LtHash of the two detached role tables. For each keyed change the caller
+/// subtracts its authenticated previous value, then includes its new value.
+#[derive(Copy)]
+pub struct RoleSum {
+    lanes: [u16; 1024],
+    count: u64,
+}
+pub fn empty_roles() -> RoleSum;
+pub fn adjust_role(
+    sum: &mut RoleSum,
+    remove: bool,
+    assignment: bool,
+    key: [u8; 32],
+    value: [u8; 32],
+) -> bool;
+
+/// The local snapshot contains all other tables. Only a verified combination
+/// can bind its root to a different certified root.
+#[derive(Copy)]
+pub struct Roots {
+    local: [u8; 32],
+    full: [u8; 32],
+}
+pub fn intact(root: [u8; 32]) -> Roots;
+pub fn local(roots: Roots) -> [u8; 32];
+pub fn full(roots: Roots) -> [u8; 32];
+pub fn join_roles(
+    wire: &[u8],
+    used: usize,
+    schema: [u8; 32],
+    root: [u8; 32],
+    sum: &RoleSum,
+) -> Option<Roots>;

@@ -43,11 +43,11 @@ pub fn root(
 ) -> Option<[u8; 32]>;
 
 /// In instruction order retain the prior Json for metadata removal and the
-/// stamped Role with ordered members for each role creation or removal.
+/// ordered event hashes for each role creation or removal.
 /// A rejected transaction discards the entries staged by its instructions.
 #[derive(Copy)]
 pub struct Removed {
-    pub wire: [u8; 32768],
+    pub wire: [u8; 65535],
     pub used: usize,
 }
 pub fn no_removals() -> Removed;
@@ -110,3 +110,70 @@ pub fn root_with_removed_measured(
     event_count: &mut u64,
     measured: Option<transfer_input::MeasuredCall>,
 ) -> Option<[u8; 32]>;
+
+/// Pause immediately after each accepted lifecycle instruction. The caller
+/// supplies its ordered leaves before resuming with the same immutable inputs.
+/// The cursor retains all supply, fee and metadata progress across the pause.
+#[derive(Copy)]
+pub struct EventStream {
+    r: compact_record::Reader,
+    transactions: usize,
+    i: usize,
+    at: usize,
+    tree: iroha_merkle::Frontier,
+    emitted: u64,
+    totals: asset_totals::Table,
+    supply: quantity::Quantity,
+    active: bool,
+    instructions: transfer_input::Batch,
+    gas: u64,
+}
+pub fn open_events(
+    network: [u8; 32],
+    measured: Option<transfer_input::MeasuredCall>,
+    proposal: &[u8],
+    used: usize,
+    selected: [u8; 16],
+    definition: &[u8],
+    definition_size: usize,
+    fee_definition: &[u8],
+    fee_size: usize,
+    policy: fee_receipt::Schedule,
+    verdicts: &[u8],
+    destination_created: &[u8],
+    by_instruction: bool,
+    transactions: usize,
+    other_supplies: &asset_totals::Table,
+) -> Option<EventStream>;
+/// Some(false) requests the next lifecycle group. Some(true) permits sealing.
+pub fn advance_events(
+    state: &mut EventStream,
+    proposal: &[u8],
+    network: [u8; 32],
+    policy: fee_receipt::Schedule,
+    verdicts: &[u8],
+    destination_created: &[u8],
+    by_instruction: bool,
+    removed: &Removed,
+    measured: Option<transfer_input::MeasuredCall>,
+) -> Option<bool>;
+pub fn append_event(state: &mut EventStream, leaf: [u8; 32]) -> bool;
+pub fn finish_events(
+    state: &EventStream,
+    parent_ms: u64,
+    block_ms: u64,
+    event_count: &mut u64,
+) -> Option<[u8; 32]>;
+pub fn role_event(
+    data: &[u8],
+    value: payload::Span,
+    role: bool,
+    remove: bool,
+    member: [u8; 32],
+    wire: &mut [u8],
+) -> Option<[u8; 32]>;
+
+/// Account teardown emits one changed-total event per nonempty holding
+/// before the account deletion. An empty marker ends this instruction.
+pub fn retired(removed: &mut Removed, asset: [u8; 16], amount: quantity::Quantity) -> bool;
+pub fn end_retirement(removed: &mut Removed) -> bool;

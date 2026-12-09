@@ -18,3 +18,11 @@ pub fn permission(data: &[u8], original: Span, account: [u8; 32], chain: u32) ->
 
 /// Decode the subject of an exact CanModifyAccountMetadata token under the governed address prefix.
 pub fn metadata_owner(data: &[u8], token: Span, chain: u32) -> Option<[u8; 32]>;
+
+/// Validate ordered ordinary registration metadata. Return the exact stored
+/// JSON byte count for the separately metered Kaigi relay allowlist.
+pub fn registration_metadata(data: &[u8], meta: Span) -> Option<usize>;
+
+/// Deployment nonces survive ordinary metadata validation and prevent
+/// account removal. Require that every retained entry is ordinary.
+pub fn removable(data: &[u8], original: Span) -> bool;

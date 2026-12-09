@@ -1,3 +1,4 @@
+use resource_lifecycle::ResourceKind;
 use transfer_input::Trap;
 use transfer_input::FaultPosition;
 use grant_history::GrantKind;
@@ -181,14 +182,19 @@ fn invocation_failure(w: &mut Writer, wire: &mut [u8], fault: transfer_input::Ca
     true
 }
 
+pub fn failure(index: u32) -> Failure {
+    Failure { index: index, chain: 0, owned: [0u8; 16] }
+}
+
 fn outcome(
     w: &mut Writer,
     wire: &mut [u8],
     verdict: u8,
     proposal: &[u8],
     batch: transfer_input::Batch,
-    rejected: u32,
+    failure_data: Failure,
 ) -> bool {
+    let rejected = failure_data.index;
     if verdict == 180 || verdict == 182 || verdict == 183 {
         if rejected != 0 || transfer_input::measured_verdict(batch) != Some(verdict) {
             return false;
@@ -214,7 +220,14 @@ fn outcome(
             return false;
         }
     } else {
-        if verdict < 131 || verdict > 167 || rejected == 0 || rejected as usize > batch.count {
+        if verdict < 131
+            || (verdict > 167
+                && verdict != 169
+                && verdict != 191
+                && verdict != 184
+                && (verdict < 185 || verdict > 189))
+            || rejected == 0
+            || rejected as usize > batch.count {
             return false;
         }
         let mut cursor = batch;
@@ -239,8 +252,21 @@ fn outcome(
                 if earlier.reserved {
                     return false;
                 }
+            } else if (verdict >= 185 && verdict <= 189)
+                || (verdict == 157 && resource_lifecycle::decode(&proposal, wrapped) != None) {
+                let op = match resource_lifecycle::decode(&proposal, wrapped) {
+                    Some(v) => v,
+                    None => {
+                        return false;
+                    }
+                };
+                if !resource_lifecycle::permits(op.kind, verdict) {
+                    return false;
+                }
+                id = op.id;
             } else if (verdict >= 152 && verdict <= 164)
-                || (verdict == 148 && grant_history::lifecycle(&proposal, wrapped) != None) {
+                || ((verdict == 148 || verdict == 191 || verdict == 184)
+                    && grant_history::lifecycle(&proposal, wrapped) != None) {
                 let op = match grant_history::lifecycle(&proposal, wrapped) {
                     Some(v) => v,
                     None => {
@@ -262,14 +288,23 @@ fn outcome(
                 }
             } else if (verdict >= 139 && verdict <= 141)
                 || (verdict >= 147 && verdict <= 151)
-                || (verdict >= 165 && verdict <= 167) {
+                || (verdict >= 165 && verdict <= 167)
+                || verdict == 169
+                || verdict == 191
+                || verdict == 184 {
                 let op = match grant_history::grant(&proposal, wrapped) {
                     Some(v) => v,
                     None => {
                         return false;
                     }
                 };
-                if (op.kind == GrantKind::Membership) != (verdict >= 147 && verdict <= 149)
+                if (verdict == 169
+                    && (op.kind != GrantKind::Amendment
+                        || grant_history::amendment_diagnostic(&proposal, op.token) != 169))
+                    || (op.kind == GrantKind::Membership)
+                        != ((verdict >= 147 && verdict <= 149) || verdict == 184)
+                    || (verdict == 191 && op.kind != GrantKind::Amendment)
+                    || ((verdict == 191 || verdict == 184) && op.remove)
                     || (((verdict >= 150 && verdict <= 151) || (verdict >= 165 && verdict <= 167))
                         && op.kind != GrantKind::Amendment)
                     || (verdict == 141 && op.kind == GrantKind::Amendment)
@@ -316,7 +351,7 @@ fn outcome(
                     return false;
                 }
             } else if verdict <= 132 {
-                let op = match account_registration::decode(&proposal, wrapped) {
+                let op = match resource_lifecycle::account(&proposal, wrapped) {
                     Some(v) => v,
                     None => {
                         return false;
@@ -355,10 +390,19 @@ fn outcome(
         || verdict == 138
         || verdict == 141
         || verdict == 142
+        || verdict == 169
+        || verdict == 185
+        || verdict == 186
         || (verdict >= 149 && verdict <= 167 && verdict != 152 && verdict != 157) {
         encoder::write_tag(&mut w, &mut wire, 0); // NotPermitted
         let detail = encoder::begin_field(&mut w, &mut wire);
-        if verdict == 132 {
+        if verdict == 185 {
+            let message = b"raw domain registration is reserved for genesis; use EnsureAlias";
+            encoder::write_string(&mut w, &mut wire, &message);
+        } else if verdict == 186 {
+            let message = b"authority cannot remove this resource";
+            encoder::write_string(&mut w, &mut wire, &message);
+        } else if verdict == 132 {
             let message = b"account registration cannot seed reserved native metadata";
             encoder::write_string(&mut w, &mut wire, &message);
         } else if verdict == 153 {
@@ -387,6 +431,9 @@ fn outcome(
             encoder::write_string(&mut w, &mut wire, &message);
         } else if verdict == 166 {
             let message = b"granting or revoking CanManageSmartContractCode requires CanGrantSmartContractCodeManagement";
+            encoder::write_string(&mut w, &mut wire, &message);
+        } else if verdict == 169 {
+            let message = b"Permission { name: \"CanTransferAsset\", payload: Json(\"null\") }: Invalid permission payload (Deserialize(ExpectedObjectStart { byte: 0, line: 1, col: 1 }))";
             encoder::write_string(&mut w, &mut wire, &message);
         } else if verdict == 167 {
             let message = b"AMX debit approval requires a direct owner-issued account permission";
@@ -496,7 +543,11 @@ fn outcome(
             encoder::write_field(&mut w, &mut wire, &missing_holding);
             encoder::finish_field(&mut w, &mut wire, boxed);
             encoder::finish_field(&mut w, &mut wire, detail);
-        } else if verdict == 136 || verdict == 140 || verdict == 148 || verdict == 157 {
+        } else if verdict == 136
+            || verdict == 140
+            || verdict == 148
+            || verdict == 157
+            || verdict == 187 {
             encoder::write_tag(&mut w, &mut wire, 3); // InstructionExecutionError::Find
             let detail = encoder::begin_field(&mut w, &mut wire);
             encoder::write_tag(
@@ -506,6 +557,8 @@ fn outcome(
                     12u32
                 } else if verdict == 148 {
                     11u32
+                } else if verdict == 187 {
+                    5u32
                 } else if verdict == 157 {
                     4u32
                 } else {
@@ -543,6 +596,42 @@ fn outcome(
                 encoder::write_string(&mut w, &mut wire, &message);
             } else if verdict == 143 {
                 let message = b"asset transfer amount must be non-zero";
+                encoder::write_string(&mut w, &mut wire, &message);
+            } else if verdict == 188 || verdict == 189 {
+                let account = match account_id::ed25519_key_at(&proposal, id.start, id.end) {
+                    Some(v) => v,
+                    None => {
+                        return false;
+                    }
+                };
+                let asset = failure_data.owned;
+                let mut text = [0u8; 288];
+                let rendered = resource_text::denial(
+                    verdict,
+                    account,
+                    failure_data.chain,
+                    asset,
+                    &mut text,
+                );
+                let length = match rendered {
+                    Some(v) => v,
+                    None => {
+                        return false;
+                    }
+                };
+                encoder::write_length(&mut w, &mut wire, length as u64);
+                let mut at: usize = 0;
+                while at < length
+                    decreases length - at
+                {
+                    encoder::write_word(&mut w, &mut wire, 1, text[at] as u64);
+                    at += 1;
+                }
+            } else if verdict == 191 {
+                let message = b"role permission limit exceeded";
+                encoder::write_string(&mut w, &mut wire, &message);
+            } else if verdict == 184 {
+                let message = b"account role limit exceeded";
                 encoder::write_string(&mut w, &mut wire, &message);
             } else if verdict == 130 {
                 let message = b"insufficient fee custody balance";
@@ -618,12 +707,22 @@ pub fn meter(data: &[u8], wrapped: Span) -> Option<Meter> {
         }
         None => {}
     }
-    match account_registration::decode(&data, wrapped) {
+    match resource_lifecycle::account(&data, wrapped) {
         Some(v) => {
             return Some(Meter {
                 kind: OperationKind::Register,
                 gas: account_registration::gas(),
                 reserved: v.restricted,
+            });
+        }
+        None => {}
+    }
+    match resource_lifecycle::decode(&data, wrapped) {
+        Some(v) => {
+            return Some(Meter {
+                kind: OperationKind::Resource,
+                gas: v.gas,
+                reserved: v.kind == ResourceKind::RegisterDomain,
             });
         }
         None => {}
@@ -694,6 +793,7 @@ fn permits_decision(kind: OperationKind, code: u8) -> bool {
         OperationKind::Transfer => code == 0 || code == 130 || (code >= 142 && code <= 144),
         OperationKind::Mint => code == 137 || code == 130 || code == 145 || code == 146,
         OperationKind::Burn => code == 138 || code == 130,
+        OperationKind::Resource => code == 157 || (code >= 185 && code <= 189),
         OperationKind::Register => code == 131 || code == 132,
         OperationKind::Metadata => code >= 133 && code <= 136,
         OperationKind::Permission => code >= 139 && code <= 141,
@@ -701,10 +801,14 @@ fn permits_decision(kind: OperationKind, code: u8) -> bool {
             || code == 140
             || code == 150
             || code == 151
-            || (code >= 165 && code <= 167),
-        OperationKind::RegisterRole => code >= 152 && code <= 164 && code != 154,
+            || (code >= 165 && code <= 167)
+            || code == 169
+            || code == 191,
+        OperationKind::RegisterRole => (code >= 152 && code <= 164 && code != 154)
+            || code == 191
+            || code == 184,
         OperationKind::UnregisterRole => code == 148 || code == 154,
-        OperationKind::Membership => code >= 147 && code <= 149,
+        OperationKind::Membership => (code >= 147 && code <= 149) || code == 184,
         OperationKind::Log => false,
         OperationKind::BeaconInstallation => false,
     }
@@ -786,6 +890,51 @@ fn encode(
     transfers: &mut u32,
     measured: Option<transfer_input::MeasuredCall>,
 ) -> Option<usize> {
+    let mut wire = [0u8; 65535];
+    let mut source = [0u8; 32];
+    let mut count = 0u32;
+    let encoded = result_frame(
+        &proposal,
+        entry,
+        network,
+        height,
+        index,
+        policy,
+        decision,
+        failure(rejected),
+        &mut wire,
+        &mut source,
+        &mut count,
+        measured,
+    );
+    let row = match encoded {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let size = publish(&wire, row.start, row.end, &mut out);
+    if size != None {
+        input_hash = source;
+        transfers = count;
+    }
+    size
+}
+
+pub fn result_frame(
+    proposal: &[u8],
+    entry: Span,
+    network: [u8; 32],
+    height: u64,
+    index: u32,
+    policy: fee_receipt::Schedule,
+    decision: Option<u8>,
+    rejected: Failure,
+    wire: &mut [u8],
+    input_hash: &mut [u8; 32],
+    transfers: &mut u32,
+    measured: Option<transfer_input::MeasuredCall>,
+) -> Option<Span> {
     if height < 2 {
         return None;
     }
@@ -829,9 +978,6 @@ fn encode(
             return None;
         }
     };
-    // Five 512-bit Quantity values, fixed account/asset IDs and unsigned
-    // counters bound either complete compact result below 1 KiB.
-    let mut wire = [0u8; 1024];
     let mut w = encoder::start(Layout::Compact, 8);
     match decision {
         None => {
@@ -883,12 +1029,9 @@ fn encode(
             return None;
         }
     };
-    let size = publish(&wire, frame::payload_start(Layout::Compact, 8), end, &mut out);
-    if size != None {
-        input_hash = source;
-        transfers = op.transfers;
-    }
-    size
+    input_hash = source;
+    transfers = op.transfers;
+    Some(Span { start: frame::payload_start(Layout::Compact, 8), end: end })
 }
 
 pub fn write_receipt(
@@ -1060,7 +1203,7 @@ pub fn roots(
     height: u64,
     policy: fee_receipt::Schedule,
     verdicts: &[u8],
-    rejected: &[u32],
+    rejected: &Failures,
     count: usize,
     input_root: &mut [u8; 32],
     output_root: &mut [u8; 32],
@@ -1087,15 +1230,46 @@ pub fn roots_measured(
     height: u64,
     policy: fee_receipt::Schedule,
     verdicts: &[u8],
-    rejected: &[u32],
+    rejected: &Failures,
     count: usize,
     input_root: &mut [u8; 32],
     output_root: &mut [u8; 32],
     measured: Option<transfer_input::MeasuredCall>,
 ) -> bool {
+    let mut row_wire = [0u8; 65535];
+    let written = roots_measured_in(
+        &proposal,
+        used,
+        network,
+        height,
+        policy,
+        &verdicts,
+        &rejected,
+        count,
+        &mut input_root,
+        &mut output_root,
+        measured,
+        &mut row_wire,
+    );
+    written
+}
+pub fn roots_measured_in(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    height: u64,
+    policy: fee_receipt::Schedule,
+    verdicts: &[u8],
+    rejected: &Failures,
+    count: usize,
+    input_root: &mut [u8; 32],
+    output_root: &mut [u8; 32],
+    measured: Option<transfer_input::MeasuredCall>,
+    row_wire: &mut [u8],
+) -> bool {
     if count == 0
         || count > verdicts.len()
-        || count > rejected.len()
+        || count > rejected.indices.len()
         || count - 1 > u32::MAX as usize
         || !at_height(&proposal, used, height) {
         return false;
@@ -1113,33 +1287,40 @@ pub fn roots_measured(
     }
     let mut inputs = iroha_merkle::empty();
     let mut outputs = iroha_merkle::empty();
-    let mut bare = [0u8; 1024];
+
     let mut i: usize = 0;
     while i < count
         decreases count - i
     {
         let entry = compact_record::field(&proposal, &mut r);
         let mut source = [0u8; 32];
-        let wrote = write_output_measured(
+        let mut transfers = 0u32;
+        let wrote = result_frame(
             &proposal,
             entry,
             network,
             height,
             i as u32,
             policy,
-            verdicts[i],
-            rejected[i],
-            &mut bare,
+            Some(verdicts[i]),
+            failure_at(&rejected, i),
+            &mut row_wire,
             &mut source,
+            &mut transfers,
             measured,
         );
-        let size = match wrote {
+        let row = match wrote {
             Some(v) => v,
             None => {
                 return false;
             }
         };
-        let output = iroha_hash::hash_prefix(&bare, size);
+        let output = match iroha_hash::hash_range(&row_wire, row.start, row.end - row.start) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
         let input_ok = iroha_merkle::append(&mut inputs, &source);
         let output_ok = iroha_merkle::append(&mut outputs, &output);
         if !input_ok || !output_ok {
@@ -1175,4 +1356,43 @@ fn short_publication_keeps_entire_destination() {
     assert failed == None && out == [21u8; 2];
     let exact = publish(&original, 2, 4, &mut out);
     assert exact == Some(2usize) && out == [7u8, 11];
+}
+
+pub fn empty_failures() -> Failures {
+    Failures { indices: [0u32; 4096], chains: [0u32; 4096], definitions: [0u32; 16384] }
+}
+pub fn record_failure(rows: &mut Failures, i: usize, value: Failure) -> bool {
+    if i >= rows.indices.len() {
+        return false;
+    }
+    rows.indices[i] = value.index;
+    rows.chains[i] = value.chain;
+    let mut j: usize = 0;
+    while j < 16
+        decreases 16 - j
+    {
+        let word = 4 * i + j / 4;
+        if j % 4 == 0 {
+            rows.definitions[word] = 0;
+        }
+        rows.definitions[word] = rows.definitions[word]
+            | ((value.owned[j] as u32) << (8 * (j % 4)) as u32);
+        j += 1;
+    }
+    true
+}
+pub fn failure_at(rows: &Failures, i: usize) -> Failure {
+    if i >= rows.indices.len() {
+        return failure(0);
+    }
+    let mut value = failure(rows.indices[i]);
+    value.chain = rows.chains[i];
+    let mut j: usize = 0;
+    while j < 16
+        decreases 16 - j
+    {
+        value.owned[j] = ((rows.definitions[4 * i + j / 4] >> (8 * (j % 4)) as u32) & 255) as u8;
+        j += 1;
+    }
+    value
 }

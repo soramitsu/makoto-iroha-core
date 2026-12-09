@@ -108,7 +108,7 @@ fn check(
         read(&mut b, 32);
         let mut actual_a = [17u8; 32];
         let mut actual_b = [21u8; 32];
-        let rejected = [0u32;4096];
+        let rejected = ordinary_results::empty_failures();
         let ok = ordinary_results::roots(
             &block,
             block_size,

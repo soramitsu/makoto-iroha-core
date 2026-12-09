@@ -1,63 +1,63 @@
--- @goal grant_history::amendment_gate#s3.postcondition.1 sha256:8037ba3e3f5f984b389230e47d5be0e0d2b0bb79180c980143619bfa9075dd26
+-- @goal grant_history::amendment_gate#s3.postcondition.1 sha256:496d7036024004870b12fdf80cfb7238cf16fd0657168e6d685b59a7ec9dafef
 intros
 grind
 
--- @goal grant_history::amendment_gate#s3.postcondition.2 sha256:94e908ffdc122a35da7e94c6cbb332e4b248fa45b7b1cfcfeab3f3c6c8e0b460
+-- @goal grant_history::amendment_gate#s3.postcondition.2 sha256:eeb5606a21980f108ae87a015eda0e4468b0d10cfa8b79d5147186af7deda6e5
 intros
 grind
 
--- @goal grant_history::amendment_gate#s3.postcondition.3 sha256:f7f608aaac1e9683be70b01781b79704ec2230171b435388780d3ffc83a62da6
+-- @goal grant_history::amendment_gate#s3.postcondition.3 sha256:c567a8c58a1ea02fdf96ffe75241dcaec93bfb6096ce86b2382d8b4f547fc76e
 intros
 grind
 
--- @goal grant_history::amendment_gate#s3.postcondition.4 sha256:a4a71f60d6a2c3be36b8fef5f12c40fc1aa074759a8b2bd98d6516683b35256f
+-- @goal grant_history::amendment_gate#s3.postcondition.4 sha256:34067ee8e3bb25cdd59f6bc16ed3845c786d9d7f4a83c6812abe7024a00788ed
 intros
 grind
 
--- @goal grant_history::amendment_gate#s19.postcondition.1 sha256:2de074dab4c405f4ab7d6849a9b6dde0f530d409d02ccc854e17614f92b3e608
+-- @goal grant_history::amendment_gate#s23.postcondition.1 sha256:779ba170ee3f63c54f4206b719801bb10267e6fec6893344e8c51d424ceae3ea
 intros
 grind
 
--- @goal grant_history::amendment_gate#s19.postcondition.2 sha256:64bb8ec45ef6dbc1b6aa45d9d705318622e85633870bad1452d78362a63abe09
+-- @goal grant_history::amendment_gate#s23.postcondition.2 sha256:9d4bab0ce3000eb1a6a681cddc07d734a715f107fa36777e74fc4e5de92f1e0b
 intros
 grind
 
--- @goal grant_history::amendment_gate#s19.postcondition.3 sha256:349f0af0a31fabdd571fb468dd0f4bc28e26426b9af93f514be58b6a01da1652
+-- @goal grant_history::amendment_gate#s23.postcondition.3 sha256:e2360c808db00efdb850633ae5dedcfd5bce5de87e67d8f9a80b940eaeb599a2
 intros
 grind
 
--- @goal grant_history::amendment_gate#s19.postcondition.4 sha256:2b774133da65d97430e7a8efa4153bca63056517a5e46bf51d71798a8173af89
+-- @goal grant_history::amendment_gate#s23.postcondition.4 sha256:2cd82b44e8388da5c992bc5e555d2705f9f38f33c21ab920682919200a236586
 intros
 grind
 
--- @goal grant_history::amendment_gate#s27.postcondition.1 sha256:4a1b46db1d8577948cf9140c3c0419534c90cca530a21d5a30b69e113ed00b51
+-- @goal grant_history::amendment_gate#s31.postcondition.1 sha256:13adf7e5f5597f630c2745a3d30c12485f68a90a7d0ad6a939034938c3e51210
 intros
 grind
 
--- @goal grant_history::amendment_gate#s27.postcondition.2 sha256:634d92e42788da6b4ea4ae69e2db206db365d686b400e9c85e0dc4d2974ecaf0
+-- @goal grant_history::amendment_gate#s31.postcondition.2 sha256:2fd5d9153492311573956e9465c735ddac605b60b2839c8387b3fd5668de236b
 intros
 grind
 
--- @goal grant_history::amendment_gate#s27.postcondition.3 sha256:95fe8f1019ed5ac949b218664a6acd76c020f6b9432e941237fcbb1067d267e3
+-- @goal grant_history::amendment_gate#s31.postcondition.3 sha256:f0439ba8e1b83fa92d8f2ff283688c7d37322907d91798960f83e8f8e24b7c97
 intros
 grind
 
--- @goal grant_history::amendment_gate#s27.postcondition.4 sha256:0827f48606c03266ae15d964108c592dbb32df5d7d9bf735274df2455f9df843
+-- @goal grant_history::amendment_gate#s31.postcondition.4 sha256:bf1257f14922be4186493578f13993bf9734faa29675eb3124284978d4e89efb
 intros
 grind
 
--- @goal grant_history::amendment_gate#s31.postcondition.1 sha256:f2ef4a162e335dddc36c09a231fb116338f1cb75a8b208a51385d80b8e770dce
+-- @goal grant_history::amendment_gate#s35.postcondition.1 sha256:77e2cc08d5b5cf818e0e554d0193525e11b77d3eae6e3a8b74bd76b67f788168
 intros
 grind
 
--- @goal grant_history::amendment_gate#s31.postcondition.2 sha256:55d39b65b2b1d7967341e761ed7ee94e04aa1aee079105967ca8d061098beddf
+-- @goal grant_history::amendment_gate#s35.postcondition.2 sha256:4874f732558b4d3be0e91c1160e250763f55e08ec3726574bcbdb87d7fa54e3b
 intros
 grind
 
--- @goal grant_history::amendment_gate#s31.postcondition.3 sha256:ccda7d01c2d2b94790cbe3f0d3251718c0b07b430d65f5faab39f976b887f5fd
+-- @goal grant_history::amendment_gate#s35.postcondition.3 sha256:801973cf8aab5c5913104ea7e4893a398360175732f96898ff9de7d89ccae47d
 intros
 grind
 
--- @goal grant_history::amendment_gate#s31.postcondition.4 sha256:4945a8708a406bdda786ebc4c68be3b5b0f6d1de69aae3702539b03542d18d52
+-- @goal grant_history::amendment_gate#s35.postcondition.4 sha256:fc9bea05de9a8733ee85aec889eb9099caa3dcf2fc9bf2255791144cf94f0e4f
 intros
 grind

@@ -282,13 +282,6 @@ fn hash_at(data: &[u8], at: usize) -> [u8; 32] {
     v
 }
 
-#[derive(Copy)]
-struct Row {
-    name: Span,
-    kind: u8,
-    key: [u8; 32],
-    value: [u8; 32],
-}
 fn decode_row(data: &[u8], s: Span) -> Option<Row> {
     let mut r = Reader { at: s.start, end: s.end, ok: true };
     let name = field(&data, &mut r);
@@ -1659,4 +1652,185 @@ pub fn construct(
     }
     root_out = root;
     Some(used)
+}
+
+pub fn authenticated_rows(
+    wire: &[u8],
+    used: usize,
+    schema: [u8; 32],
+    root: [u8; 32],
+) -> Option<Span> {
+    let empty = [0u8; 0];
+    if !verify(&wire, used, schema, root, &empty, 0) {
+        return None;
+    }
+    let seq = match sequence(&wire, used, schema) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    match payload::read_count(&wire, seq.start, seq.end, Layout::Compact) {
+        Some(n) => Some(Span { start: n.next, end: seq.end }),
+        None => None,
+    }
+}
+pub fn next_row(wire: &[u8], remaining: &mut Span) -> Option<Row> {
+    if remaining.start >= remaining.end || remaining.end > wire.len() {
+        return None;
+    }
+    let mut r = Reader { at: remaining.start, end: remaining.end, ok: true };
+    let s = field(&wire, &mut r);
+    if !r.ok {
+        return None;
+    }
+    remaining.start = r.at;
+    decode_row(&wire, s)
+}
+
+pub fn empty_roles() -> RoleSum {
+    RoleSum { lanes: [0u16; 1024], count: 0 }
+}
+pub fn adjust_role(
+    sum: &mut RoleSum,
+    remove: bool,
+    assignment: bool,
+    key: [u8; 32],
+    value: [u8; 32],
+) -> bool {
+    if !valid(key)
+        || !valid(value)
+        || (remove && sum.count == 0)
+        || (!remove && sum.count == u64::MAX) {
+        return false;
+    }
+    let roles = b"world.roles";
+    let members = b"world.account_roles";
+    let name = if assignment {
+        path(&members, Span { start: 0, end: members.len() }, 0)
+    } else {
+        path(&roles, Span { start: 0, end: roles.len() }, 0)
+    };
+    let digest = match name {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let template = element_template();
+    adjust(&mut sum.lanes, &template, digest, key, value, remove);
+    if remove {
+        sum.count -= 1;
+    } else {
+        sum.count += 1;
+    }
+    true
+}
+pub fn intact(root: [u8; 32]) -> Roots {
+    Roots { local: root, full: root }
+}
+pub fn local(roots: Roots) -> [u8; 32] {
+    roots.local
+}
+pub fn full(roots: Roots) -> [u8; 32] {
+    roots.full
+}
+pub fn join_roles(
+    wire: &[u8],
+    used: usize,
+    schema: [u8; 32],
+    root: [u8; 32],
+    sum: &RoleSum,
+) -> Option<Roots> {
+    let roles = b"world.roles";
+    let members = b"world.account_roles";
+    let mut claims = [0u8; 192];
+    let a = table_count(&mut claims, 0, &roles, 0);
+    let b = table_count(&mut claims, 1, &members, 0);
+    if !a || !b {
+        return None;
+    }
+    let mut lanes = [0u16; 1024];
+    let mut seen = [0u32; 512];
+    let checked = authenticate(&wire, used, schema, root, &claims, 2, &mut lanes, &mut seen, false);
+    let n = match checked {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let total = match combined_count(n, sum.count) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut i: usize = 0;
+    while i < 1024
+        decreases 1024 - i
+    {
+        lanes[i] = adjust_lane(lanes[i], sum.lanes[i], false);
+        i += 1;
+    }
+    Some(Roots { local: root, full: world_root(schema, total, &lanes) })
+}
+
+fn combined_count(local_rows: u64, role_rows: u64) -> Option<u64>
+    ensures (result == None) == (local_rows as int + role_rows as int > u64::MAX as int)
+    ensures match result {
+        Some(n) => n as int == local_rows as int + role_rows as int,
+        None => true,
+    }
+{
+    if local_rows > u64::MAX - role_rows { None } else { Some(local_rows + role_rows) }
+}
+
+#[test]
+fn detached_roles_match_inline_rows_and_cannot_overlap_them() {
+    let wire = rust_fixture();
+    let schema = hash_at(&wire, 41);
+    let root = b"\xae\xf4\x31\x74\x8d\x9a\x80\x6f\x6d\x2e\x22\xd8\x8c\x5e\x9b\x86\x71\xe8\xf0\x2c\x4a\x3f\x29\x30\x2c\xe9\xf1\x8b\xf8\x08\x94\x77";
+    let table = b"world.roles";
+    let mut names = [0u8; 193];
+    let mut before = [0u8; 96];
+    let mut after = [0u8; 96];
+    let a = claim(&mut before, 0, &table, [7u8; 32], None);
+    let b = claim(&mut after, 0, &table, [7u8; 32], Some([9u8; 32]));
+    let c = field_name(&mut names, 0, &table);
+    assert a && b && c;
+    let mut scratch = [0u8; 400];
+    let mut out = [0u8; 400];
+    let mut expected = [0u8; 32];
+    let made = materialize(
+        &wire,
+        223,
+        schema,
+        root,
+        &before,
+        &after,
+        1,
+        &names,
+        &mut scratch,
+        &mut out,
+        &mut expected,
+    );
+    let n = match made {
+        Some(v) => v,
+        None => 0,
+    };
+    let mut sum = empty_roles();
+    let added = adjust_role(&mut sum, false, false, [7u8; 32], [9u8; 32]);
+    let joined = join_roles(&wire, 223, schema, root, &sum);
+    let overlap = join_roles(&out, n, schema, expected, &sum);
+    let removed = adjust_role(&mut sum, true, false, [7u8; 32], [9u8; 32]);
+    let restored = join_roles(&wire, 223, schema, root, &sum);
+    assert n > 223
+        && added
+        && joined == Some(Roots { local: root, full: expected })
+        && overlap == None;
+    let empty = intact(root);
+    assert removed && restored == Some(empty);
+    let exact = combined_count(u64::MAX - 1, 1);
+    let over = combined_count(u64::MAX, 1);
+    assert exact == Some(u64::MAX) && over == None;
 }

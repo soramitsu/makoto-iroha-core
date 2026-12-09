@@ -82,12 +82,14 @@ fn decimal(data: &[u8], r: &mut Reader, key: &[u8]) -> Option<Quantity> {
 
 struct Originals {
     handshake: Span,
+    staking: Span,
+    exemptions: bool,
     sink: Span,
     vault: Span,
 }
 fn originals() -> Originals {
     let empty = Span { start: 0, end: 0 };
-    Originals { handshake: empty, sink: empty, vault: empty }
+    Originals { staking: empty, exemptions: false, handshake: empty, sink: empty, vault: empty }
 }
 fn policy(data: &[u8], text: Span, originals: &mut Originals) -> Option<Schedule> {
     let mut r = compact_record::reader(&data, text);
@@ -165,6 +167,7 @@ fn policy(data: &[u8], text: Span, originals: &mut Originals) -> Option<Schedule
     if !custody || !exemptions {
         return None;
     }
+    originals.exemptions = r.at < r.end && data[r.at] == 34;
     // Successful-claim exemptions never apply to an ordinary asset transfer.
     if r.at < r.end && data[r.at] == 34 {
         let first = quoted(&data, &mut r);
@@ -363,6 +366,10 @@ fn read(
         if !compact_record::done(&row) || !same(&parameters, entry.key, &parameters, id) {
             return None;
         }
+        let staking = b"public_lane_staking_v1";
+        if same(&parameters, key, &staking, Span { start: 0, end: staking.len() }) {
+            originals.staking = json;
+        }
         if guard_custody {
             let lanes = b"sumeragi_lane_policy";
             let handshake = b"consensus_handshake_meta";
@@ -548,4 +555,98 @@ fn rejects_noncanonical_currency_and_malformed_policy() {
     let mut claims = [0u8; 96];
     let outside = claim(&no_policy, no_policy.len() + 1, &mut claims, 0);
     assert outside == None && claims == [0u8; 96];
+}
+
+fn unsigned(data: &[u8], r: &mut Reader, key: &[u8]) -> bool {
+    let found = consume(&data, &mut r, &key);
+    if !found {
+        return false;
+    }
+    let start = r.at;
+    while r.at < r.end && data[r.at] >= 48 && data[r.at] <= 57
+        decreases r.end - r.at
+    {
+        r.at += 1;
+    }
+    r.at > start
+}
+
+// Read the two staking references only after consuming each preceding field
+// in the canonical parameter object. Escaped or extended spellings need a
+// separate decoder.
+fn stake_free(data: &[u8], s: Span, chain: u16, key: [u8; 32]) -> bool {
+    let mut r = compact_record::reader(&data, s);
+    let pending = b"{\"max_pending_unbonds_per_share\":";
+    let slash = b",\"max_slash_bps\":";
+    let shares = b",\"max_stake_shares_per_validator\":";
+    let min = b",\"min_validator_stake\":";
+    let sink = b",\"slash_sink_account_id\":";
+    let asset = b",\"stake_asset_id\":";
+    let escrow = b",\"stake_escrow_account_id\":";
+    let delay = b",\"unbonding_delay_ms\":";
+    let end = b"}";
+    let a = unsigned(&data, &mut r, &pending);
+    let b = unsigned(&data, &mut r, &slash);
+    let c = unsigned(&data, &mut r, &shares);
+    let d = consume(&data, &mut r, &min);
+    let minimum = quoted(&data, &mut r);
+    let e = consume(&data, &mut r, &sink);
+    let sink_id = quoted(&data, &mut r);
+    let f = consume(&data, &mut r, &asset);
+    let stake = quoted(&data, &mut r);
+    let g = consume(&data, &mut r, &escrow);
+    let escrow_id = quoted(&data, &mut r);
+    let h = unsigned(&data, &mut r, &delay);
+    let closed = consume(&data, &mut r, &end);
+    if !a
+        || !b
+        || !c
+        || !d
+        || !e
+        || !f
+        || !g
+        || !h
+        || !closed
+        || minimum == None
+        || stake == None
+        || !compact_record::done(&r) {
+        return false;
+    }
+    free(&data, sink_id, chain, key) && free(&data, escrow_id, chain, key)
+}
+fn free(data: &[u8], s: Option<Span>, chain: u16, key: [u8; 32]) -> bool {
+    match s {
+        Some(v) => match i105_account::ed25519_key(&data, v.start, v.end, chain) {
+            Some(id) => id != key,
+            None => false,
+        },
+        None => false,
+    }
+}
+pub fn removal(data: &[u8], used: usize, chain: u16, key: [u8; 32]) -> Option<u8> {
+    let mut orig = originals();
+    let mut claim = [0u8; 96];
+    let parsed = read(&data, used, &mut claim, 0, false, &mut orig);
+    if parsed == None {
+        return None;
+    }
+    let sink = match i105_account::ed25519_key(&data, orig.sink.start, orig.sink.end, chain) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if sink == key {
+        return Some(189u8);
+    }
+    if orig.exemptions || !free(&data, Some(orig.vault), chain, key) {
+        return None;
+    }
+    let stake = match text_value(&data, orig.staking) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if stake_free(&data, stake, chain, key) { Some(1u8) } else { None }
 }

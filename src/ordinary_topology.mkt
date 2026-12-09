@@ -504,11 +504,51 @@ pub fn after_retained(
         &parameters,
         params_len,
         None,
+        None,
     )
 }
 
 /// The caller binds the anchor to the actual authenticated preceding Iroha block.
 pub fn after_epoch(
+    anchor: [u8; 32],
+    parent: &Initial,
+    next_demoted: u32,
+    parent_block: [u8; 32],
+    parent_result: [u8; 32],
+    stored_qc: &qc_wire::Certificate,
+    preimage: &[u8],
+    preimage_len: usize,
+    network: [u8; 32],
+    schema: [u8; 32],
+    snapshot: &[u8],
+    snapshot_len: usize,
+    schedule: &[u8],
+    schedule_len: usize,
+    parameters: &[u8],
+    params_len: usize,
+) -> Option<Initial> {
+    after_epoch_with_roles(
+        None,
+        anchor,
+        &parent,
+        next_demoted,
+        parent_block,
+        parent_result,
+        &stored_qc,
+        &preimage,
+        preimage_len,
+        network,
+        schema,
+        &snapshot,
+        snapshot_len,
+        &schedule,
+        schedule_len,
+        &parameters,
+        params_len,
+    )
+}
+pub fn after_epoch_with_roles(
+    roots: Option<world_snapshot::Roots>,
     anchor: [u8; 32],
     parent: &Initial,
     next_demoted: u32,
@@ -543,6 +583,7 @@ pub fn after_epoch(
         &parameters,
         params_len,
         Some(anchor),
+        roots,
     )
 }
 
@@ -563,6 +604,7 @@ fn advance_certified(
     parameters: &[u8],
     params_len: usize,
     anchor: Option<[u8; 32]>,
+    roots: Option<world_snapshot::Roots>,
 ) -> Option<Initial> {
     if parent.context.height < 2 || parent.context.height > u64::MAX - 2 {
         return None;
@@ -598,12 +640,21 @@ fn advance_certified(
     if (cut.pending || cut.boundary) && anchor == None {
         return None;
     }
+    let local = match roots {
+        Some(v) => {
+            if world_snapshot::full(v) != cut.world.root {
+                return None;
+            }
+            world_snapshot::local(v)
+        }
+        None => cut.world.root,
+    };
     let mut next = match retained(
         parent.context.instance,
         network,
         parent.context.height + 1,
         schema,
-        cut.world.root,
+        local,
         &snapshot,
         snapshot_len,
         &schedule,

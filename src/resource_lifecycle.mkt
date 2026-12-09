@@ -1,0 +1,407 @@
+use account_registration::Registration;
+use compact_record::reader;
+use compact_record::field;
+use compact_record::done;
+use compact_record::variant;
+
+fn label(data: &[u8], encoded: Span) -> bool {
+    let mut text = reader(&data, encoded);
+    let name = field(&data, &mut text);
+    if !done(&text) || name.start >= name.end || name.end - name.start > 63 {
+        return false;
+    }
+    // A-labels need the full IDNA validator. The ordinary ASCII path
+    // excludes the reserved pair of hyphens in positions three and four.
+    if data[name.start] == 45
+        || data[name.end - 1] == 45
+        || (name.end - name.start >= 4
+            && data[name.start + 2] == 45
+            && data[name.start + 3] == 45) {
+        return false;
+    }
+    let mut i = name.start;
+    while i < name.end
+        decreases name.end - i
+    {
+        let c = data[i];
+        if !(c >= 97 && c <= 122) && !(c >= 48 && c <= 57) && c != 45 && c != 95 {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+pub fn decode(data: &[u8], wrapped: Span) -> Option<Change> {
+    let register = b"\x0eiroha.register";
+    let registration = b"iroha_data_model::isi::register::RegisterBox";
+    let unregister = b"\x10iroha.unregister";
+    let removal = b"iroha_data_model::isi::register::UnregisterBox";
+    // Domain and account removal both reserve one native Kaigi record read.
+    let mut gas = 150u64 + 32768u64;
+    let mut kind = ResourceKind::RegisterDomain;
+    let object = match transfer_input::typed_box(&data, wrapped, &register, &registration) {
+        Some(raw) => variant(&data, raw, 1),
+        None => {
+            let raw = match transfer_input::typed_box(&data, wrapped, &unregister, &removal) {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            match variant(&data, raw, 1) {
+                Some(v) => {
+                    kind = ResourceKind::RemoveDomain;
+                    Some(v)
+                }
+                None => {
+                    kind = ResourceKind::RemoveAccount;
+                    variant(&data, raw, 2)
+                }
+            }
+        }
+    };
+    let record = match object {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut op = reader(&data, record);
+    let mut id = field(&data, &mut op);
+    if !done(&op) {
+        return None;
+    }
+    if kind == ResourceKind::RemoveAccount {
+        let key = match account_id::ed25519_key_at(&data, id.start, id.end) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if key == [0u8; 32] {
+            return None;
+        }
+        return Some(Change { kind: kind, id: id, key: key, gas: gas });
+    }
+    if kind == ResourceKind::RegisterDomain {
+        let mut body = reader(&data, id);
+        id = field(&data, &mut body);
+        let logo = field(&data, &mut body);
+        let metadata = field(&data, &mut body);
+        let size = match account_details::registration_metadata(&data, metadata) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        if size > usize::MAX - 200 {
+            return None;
+        }
+        gas = 200 + size as u64;
+        if !done(&body) || compact_record::word(&data, logo, 1) != Some(0u64) {
+            return None;
+        }
+    }
+    let mut domain = reader(&data, id);
+    let name = field(&data, &mut domain);
+    let space = field(&data, &mut domain);
+    if !done(&domain) || !label(&data, name) || !label(&data, space) {
+        return None;
+    }
+    match world_snapshot::value_hash(&data, id.start, id.end) {
+        Some(key) => Some(Change { kind: kind, id: id, key: key, gas: gas }),
+        None => None,
+    }
+}
+
+pub fn account(data: &[u8], wrapped: Span) -> Option<Registration> {
+    match account_registration::decode(&data, wrapped) {
+        Some(v) => {
+            return Some(v);
+        }
+        None => {}
+    }
+    let wire = b"\x0eiroha.register";
+    let shape = b"iroha_data_model::isi::register::RegisterBox";
+    let record = match transfer_input::typed_box(&data, wrapped, &wire, &shape) {
+        Some(s) => s,
+        None => {
+            return None;
+        }
+    };
+    let item = match variant(&data, record, 2) {
+        Some(s) => s,
+        None => {
+            return None;
+        }
+    };
+    let mut outer = reader(&data, item);
+    let original = field(&data, &mut outer);
+    let mut body = reader(&data, original);
+    let id = field(&data, &mut body);
+    let metadata = field(&data, &mut body);
+    let label = field(&data, &mut body);
+    let uaid = field(&data, &mut body);
+    let opaque = field(&data, &mut body);
+    if !done(&outer)
+        || !done(&body)
+        || compact_record::word(&data, label, 1) != Some(0u64)
+        || compact_record::word(&data, uaid, 1) != Some(0u64)
+        || compact_record::word(&data, opaque, 8) != Some(0u64)
+        || account_details::registration_metadata(&data, metadata) == None {
+        return None;
+    }
+    let key = match account_id::ed25519_key_at(&data, id.start, id.end) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if key == [0u8; 32] {
+        return None;
+    }
+    Some(Registration { key: key, id: id, account: original, restricted: false })
+}
+
+pub fn permits(kind: ResourceKind, verdict: u8) -> bool {
+    match kind {
+        ResourceKind::RegisterDomain => verdict == 185,
+        ResourceKind::RemoveDomain => verdict == 186 || verdict == 187,
+        ResourceKind::RemoveAccount => verdict == 186
+            || verdict == 157
+            || verdict == 188
+            || verdict == 189,
+    }
+}
+
+fn string(data: &[u8], s: Span) -> Option<Span> {
+    let mut r = reader(&data, s);
+    let v = field(&data, &mut r);
+    if done(&r) { Some(v) } else { None }
+}
+fn matches_at(a: &[u8], at: usize, b: &[u8], s: Span) -> bool {
+    if at > a.len() || s.start > s.end || s.end > b.len() || s.end - s.start > a.len() - at {
+        return false;
+    }
+    let mut i = s.start;
+    while i < s.end
+        decreases s.end - i
+    {
+        if a[at + (i - s.start)] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+fn named(data: &[u8], s: Span, name: &[u8]) -> bool {
+    s.start <= s.end
+        && s.end - s.start == name.len()
+        && matches_at(&data, s.start, &name, Span { start: 0, end: name.len() })
+}
+fn subject(data: &[u8], json: Span, prefix: &[u8]) -> Option<Span> {
+    if json.start > json.end
+        || json.end > data.len()
+        || json.end - json.start <= prefix.len() + 2
+        || !matches_at(&data, json.start, &prefix, Span { start: 0, end: prefix.len() })
+        || data[json.end - 2] != 34
+        || data[json.end - 1] != 125 {
+        return None;
+    }
+    let mut i = json.start + prefix.len();
+    while i < json.end - 2
+        decreases json.end - i
+    {
+        if data[i] == 34 || data[i] == 92 {
+            return None;
+        }
+        i += 1;
+    }
+    Some(Span { start: json.start + prefix.len(), end: json.end - 2 })
+}
+fn domain_matches(data: &[u8], id: Span, grants: &[u8], target: Span) -> bool {
+    let mut r = reader(&data, id);
+    let n = field(&data, &mut r);
+    let s = field(&data, &mut r);
+    let name = match string(&data, n) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let space = match string(&data, s) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let a = name.end - name.start;
+    let b = space.end - space.start;
+    done(&r)
+        && target.start <= target.end
+        && target.end <= grants.len()
+        && target.end - target.start == a + 1 + b
+        && matches_at(&grants, target.start, &data, name)
+        && grants[target.start + a] == 46
+        && matches_at(&grants, target.start + a + 1, &data, space)
+}
+
+pub fn associated(
+    data: &[u8],
+    op: Change,
+    grants: &[u8],
+    token: Span,
+    chain: u32,
+    authority: bool,
+) -> Option<bool> {
+    let mut r = reader(&grants, token);
+    let name_field = field(&grants, &mut r);
+    let json_field = field(&grants, &mut r);
+    if !done(&r) {
+        return None;
+    }
+    let name = match string(&grants, name_field) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let raw = match string(&grants, json_field) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let json = match string(&grants, raw) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let drop_domain = b"CanUnregisterDomain";
+    let drop_account = b"CanUnregisterAccount";
+    let domain_metadata = b"CanModifyDomainMetadata";
+    let register_account = b"CanRegisterAccount";
+    let account_metadata = b"CanModifyAccountMetadata";
+    let domain = named(&grants, name, &drop_domain);
+    let account = named(&grants, name, &drop_account);
+    if domain || named(&grants, name, &domain_metadata) || named(&grants, name, &register_account) {
+        if op.kind != ResourceKind::RemoveDomain || (authority && !domain) {
+            return Some(false);
+        }
+        let prefix = b"{\"domain\":\"";
+        return match subject(&grants, json, &prefix) {
+            Some(target) => {
+                // Typed cleanup also recognizes noncanonical spellings.
+                // Only exact authority lookup can safely ignore those.
+                if !authority {
+                    let mut i = target.start;
+                    while i < target.end
+                        decreases target.end - i
+                    {
+                        let c = grants[i];
+                        if !(c >= 97 && c <= 122)
+                            && !(c >= 48 && c <= 57)
+                            && c != 45
+                            && c != 46
+                            && c != 95 {
+                            return None;
+                        }
+                        i += 1;
+                    }
+                }
+                Some(domain_matches(&data, op.id, &grants, target))
+            }
+            None => if authority { Some(false) } else { None },
+        };
+    }
+    if account || named(&grants, name, &account_metadata) {
+        if op.kind != ResourceKind::RemoveAccount || (authority && !account) {
+            return Some(false);
+        }
+        let prefix = b"{\"account\":\"";
+        let target = match subject(&grants, json, &prefix) {
+            Some(v) => v,
+            None => {
+                return if authority { Some(false) } else { None };
+            }
+        };
+        if chain > 65535 {
+            return None;
+        }
+        let key = i105_account::ed25519_key(&grants, target.start, target.end, chain as u16);
+        return match key {
+            Some(v) => Some(v == op.key),
+            None => if authority { Some(false) } else { None },
+        };
+    }
+    if authority {
+        return Some(false);
+    }
+    // This teardown path proves that the removed domain owns no asset
+    // definitions. Only a holder-specific grant can refer to the account.
+    match supply_permission::scope(&grants, token, chain) {
+        Some(scope) => {
+            return Some(op.kind == ResourceKind::RemoveAccount
+                && scope.exact
+                && scope.holder == op.key);
+        }
+        None => {}
+    }
+    let read = b"CanReadCertifiedOriginals";
+    let roles = b"CanManageRoles";
+    let create = b"CanRegisterDomain";
+    if named(&grants, name, &read)
+        || named(&grants, name, &roles)
+        || named(&grants, name, &create) {
+        return Some(false);
+    }
+    let resolve = b"CanResolveAccountAlias";
+    let manage = b"CanManageAccountAlias";
+    let delegate = b"CanDelegateAccountAliasResolution";
+    let universal = b"{\"scope\":{\"scope\":\"dataspace\",\"value\":0}}";
+    if named(&grants, json, &universal)
+        && (named(&grants, name, &resolve)
+            || named(&grants, name, &manage)
+            || named(&grants, name, &delegate)) {
+        return Some(false);
+    }
+    None
+}
+
+pub fn removal(domain: bool, present: bool, allowed: Option<bool>) -> Option<u8> {
+    if domain && !present {
+        return Some(187u8);
+    }
+    match allowed {
+        None => None,
+        Some(v) => if !v { Some(186u8) } else if !present { Some(157u8) } else { Some(1u8) },
+    }
+}
+
+#[test]
+fn removal_preserves_lookup_order() {
+    let unknown_domain = removal(true, false, None);
+    assert unknown_domain == Some(187u8);
+    let denied_account = removal(false, false, Some(false));
+    assert denied_account == Some(186u8);
+    let missing_account = removal(false, false, Some(true));
+    assert missing_account == Some(157u8);
+    let unknown_authority = removal(true, true, None);
+    assert unknown_authority == None;
+    let allowed_account = removal(false, true, Some(true));
+    assert allowed_account == Some(1u8);
+}
+
+#[test]
+fn ordinary_domain_labels() {
+    let valid = b"\x05fresh";
+    let dotted = b"\x05fr.sh";
+    let empty = b"\x00";
+    let whole = Span { start: 0, end: 6 };
+    let accepted = label(&valid, whole);
+    let punctuation = label(&dotted, whole);
+    let missing = label(&empty, Span { start: 0, end: 1 });
+    assert accepted && !punctuation && !missing;
+}
