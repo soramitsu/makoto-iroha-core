@@ -1,11 +1,11 @@
--- @goal world_snapshot::adjust_lane#d.spec_wf.1 sha256:7df6213432f23224740af434758e84c06b68eb48e10c31f8658ba6a5e5d08e46
+-- @goal world_snapshot::adjust_lane#d.spec_wf.1 sha256:01817d9ba615da7b812750fc8cde91ff5cd8dd6d957b39b47a0bdf41a0fa91b5
 intros
 omega
 
--- @goal world_snapshot::adjust_lane#d.spec_wf.2 sha256:778aff7bdad0744f81e6bb50a4204926e5609edcab0fd4a09d6031f7e1827bdc
+-- @goal world_snapshot::adjust_lane#d.spec_wf.2 sha256:ef67434952a89bec7c8e724a72628d4ae2b7df4caf0c0f65640819712cafa782
 intros
 omega
 
--- @goal world_snapshot::adjust_lane#s3.postcondition.1 sha256:961be2728afda92e06f90799c935b717ecac4897aff5cdb4392cf9e41d77318f
+-- @goal world_snapshot::adjust_lane#s3.postcondition.1 sha256:35321325ce5ca59c999c231c47602c06a0e35e6e674f8826d1cf6f34caa5ad77
 intros x y remove t0 t1 t2 h1 h2 h3 h4 h5 h6 h7 h8 h9
 cases remove <;> simp_all <;> omega

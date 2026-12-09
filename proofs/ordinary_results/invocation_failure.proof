@@ -1,0 +1,3 @@
+-- @goal ordinary_results::invocation_failure#s36.overflow.1 sha256:a7350b0081e0039a90530f22b24f9cc1a5c9c1dcb4241783d1111b66a7646ee2
+intros
+first | omega | (subst_vars; simp_all <;> omega)

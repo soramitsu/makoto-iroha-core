@@ -1,4 +1,5 @@
 use transfer_input::Trap;
+use transfer_input::FaultPosition;
 use grant_history::GrantKind;
 use payload::Layout;
 use encoder::Writer;
@@ -131,6 +132,13 @@ fn invocation_failure(w: &mut Writer, wire: &mut [u8], fault: transfer_input::Ca
         }
         Trap::OutOfGas => 0u64,
         Trap::PermissionDenied => 20u64,
+        Trap::DecodeError => 5u64,
+        Trap::NoritoInvalid => 23u64,
+        Trap::AbiTypeNotAllowed => 24u64,
+        Trap::Numeric => 10u64,
+        Trap::Pointer => 11u64,
+        Trap::CycleLimit => 13u64,
+        Trap::Assertion => 12u64,
     };
     encoder::write_word(&mut w, &mut wire, 1, 1);
     let error = encoder::begin_field(&mut w, &mut wire);
@@ -138,7 +146,12 @@ fn invocation_failure(w: &mut Writer, wire: &mut [u8], fault: transfer_input::Ca
     let validation = encoder::begin_field(&mut w, &mut wire);
     encoder::write_tag(&mut w, &mut wire, 4); // IvmFaultV1
     let value = encoder::begin_field(&mut w, &mut wire);
-    word_field(&mut w, &mut wire, 4, kind);
+    let reason = encoder::begin_field(&mut w, &mut wire);
+    encoder::write_word(&mut w, &mut wire, 4, kind);
+    if fault.kind == Trap::Numeric || fault.kind == Trap::Pointer {
+        word_field(&mut w, &mut wire, 4, fault.detail as u64);
+    }
+    encoder::finish_field(&mut w, &mut wire, reason);
     let site = encoder::begin_field(&mut w, &mut wire);
     encoder::write_field(&mut w, &mut wire, &fault.code);
     let selector = encoder::begin_field(&mut w, &mut wire);
@@ -146,8 +159,18 @@ fn invocation_failure(w: &mut Writer, wire: &mut [u8], fault: transfer_input::Ca
     word_field(&mut w, &mut wire, 4, 0);
     encoder::finish_field(&mut w, &mut wire, selector);
     let position = encoder::begin_field(&mut w, &mut wire);
-    encoder::write_tag(&mut w, &mut wire, 1); // Execute
-    word_field(&mut w, &mut wire, 8, fault.pc);
+    match fault.position {
+        FaultPosition::Initialization => {
+            encoder::write_tag(&mut w, &mut wire, 0);
+        }
+        FaultPosition::Execute => {
+            encoder::write_tag(&mut w, &mut wire, 1);
+            word_field(&mut w, &mut wire, 8, fault.pc);
+        }
+        FaultPosition::ReturnValidation => {
+            encoder::write_tag(&mut w, &mut wire, 2);
+        }
+    }
     encoder::finish_field(&mut w, &mut wire, position);
     encoder::finish_field(&mut w, &mut wire, site);
     encoder::finish_field(&mut w, &mut wire, value);
@@ -164,7 +187,7 @@ fn outcome(
     batch: transfer_input::Batch,
     rejected: u32,
 ) -> bool {
-    if verdict == 180 || verdict == 182 {
+    if verdict == 180 || verdict == 182 || verdict == 183 {
         if rejected != 0 || transfer_input::measured_verdict(batch) != Some(verdict) {
             return false;
         }
