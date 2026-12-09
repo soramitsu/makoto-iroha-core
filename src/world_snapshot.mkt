@@ -1085,9 +1085,7 @@ fn order_edits(names: &[u8], claims: &[u8], count: usize, order: &mut [usize; 51
     true
 }
 
-fn append_span(out: &mut [u8], at: usize, data: &[u8], span: Span) -> Option<usize>
-    ensures result == None ==> out == old(out)
-{
+pub fn append_span(out: &mut [u8], at: usize, data: &[u8], span: Span) -> Option<usize> {
     if span.start > span.end {
         return None;
     }

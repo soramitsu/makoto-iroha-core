@@ -2,7 +2,13 @@ use payload::Layout;
 fn hex_digit(n: u8) -> u8 {
     if n < 10 { 48 + n } else { 87 + n }
 }
-pub fn key(scope: [u8; 32], logical: &[u8], start: usize, end: usize) -> Option<[u8; 32]> {
+pub fn path(
+    scope: [u8; 32],
+    logical: &[u8],
+    start: usize,
+    end: usize,
+    bare: &mut [u8; 16387],
+) -> Option<usize> {
     if start >= end
         || end > logical.len()
         || end - start > 16384 - 68
@@ -11,7 +17,6 @@ pub fn key(scope: [u8; 32], logical: &[u8], start: usize, end: usize) -> Option<
         return None;
     }
     let size = 68 + (end - start);
-    let mut bare = [0u8; 16387];
     let wrote = payload::write_length(&mut bare, 0, Layout::Compact, size as u64);
     let text = match wrote {
         Some(v) => v,
@@ -19,6 +24,10 @@ pub fn key(scope: [u8; 32], logical: &[u8], start: usize, end: usize) -> Option<
             return None;
         }
     };
+    // The Compact length of a path of at most 16,384 bytes fits three bytes.
+    if text > 3 {
+        return None;
+    }
     bare[text] = 115;
     bare[text + 1] = 99;
     bare[text + 2] = 47;
@@ -41,7 +50,15 @@ pub fn key(scope: [u8; 32], logical: &[u8], start: usize, end: usize) -> Option<
     if !state_path::valid(&bare, text, text + size) {
         return None;
     }
-    world_snapshot::value_hash(&bare, 0, text + size)
+    Some(text + size)
+}
+pub fn key(scope: [u8; 32], logical: &[u8], start: usize, end: usize) -> Option<[u8; 32]> {
+    let mut bare = [0u8; 16387];
+    let length = path(scope, &logical, start, end, &mut bare);
+    match length {
+        Some(n) => world_snapshot::value_hash(&bare, 0, n),
+        None => None,
+    }
 }
 pub fn read(
     world: &[u8],
@@ -58,6 +75,10 @@ pub fn read(
             return None;
         }
     };
+    read_key(&world, used, root, id)
+}
+
+pub fn read_key(world: &[u8], used: usize, root: [u8; 32], id: [u8; 32]) -> Option<Position> {
     let mut claims = [0u8; 96];
     let name = b"world.smart_contract_state";
     let wanted = world_snapshot::present(&mut claims, 0, &name, id);
