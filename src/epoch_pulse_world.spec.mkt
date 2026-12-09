@@ -76,3 +76,19 @@ pub fn scheduled_epoch(
     network: [u8; 32],
     context: sumeragi::Context,
 ) -> Option<epoch_boundary::InitialEpoch>;
+
+/// Before a private signing operation, authenticate the active pointer, exact
+/// retained record and latest pulse cursor against the certified parent World.
+/// The caller also validates that record against the scheduled epoch and binds
+/// the signing message to the predecessor consensus, result and Iroha hashes.
+pub fn authentic_source(
+    world: &[u8],
+    world_len: usize,
+    root: [u8; 32],
+    current: &epoch_boundary::InitialEpoch,
+    active: [u8; 32],
+    retained: &[u8],
+    retained_len: usize,
+    previous: &[u8],
+    previous_len: usize,
+) -> bool;
