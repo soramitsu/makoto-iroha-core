@@ -77,20 +77,26 @@ pub fn update_permissions(
     out: &mut [u8],
 ) -> Option<Mutation>;
 
+pub enum GrantKind {
+    Direct,
+    Membership,
+    Amendment,
+}
 #[derive(Copy)]
-pub struct AccountGrant {
-    /// True for a RoleId. Otherwise token contains a direct Permission.
-    pub role: bool,
+pub struct Grant {
+    pub kind: GrantKind,
     pub token: Span,
     pub id: Span,
+    /// Original book key. An account destination uses the Ed25519 key.
+    /// A role destination uses the World key of its bare RoleId.
     pub target: [u8; 32],
     pub remove: bool,
 }
 /// Read an original Grant<Permission, Account> or Revoke<Permission, Account>.
 /// Authorization uses the token and the governed address prefix at execution time.
-pub fn direct_instruction(data: &[u8], wrapped: Span) -> Option<AccountGrant>;
-/// Read the exact account-targeted variant, retaining the original object and AccountId.
-pub fn account_grant(data: &[u8], wrapped: Span) -> Option<AccountGrant>;
+pub fn direct_instruction(data: &[u8], wrapped: Span) -> Option<Grant>;
+/// Read direct permissions, membership or role permissions, retaining both exact fields.
+pub fn grant(data: &[u8], wrapped: Span) -> Option<Grant>;
 
 /// Initial checks role possession before target membership. For a held role the caller
 /// must independently establish delegation rights over every contained permission.
@@ -118,3 +124,33 @@ pub fn role_shape(data: &[u8], row: Span) -> bool;
 /// Absent epochs map to zero. Reject duplicate permissions, unordered or extraneous
 /// epochs and truncated originals. On refusal discard the scratch output.
 pub fn role_entries(data: &[u8], row: Span, out: &mut [u8], at: usize) -> Option<usize>;
+
+/// Initial checks possession of the destination role first. The caller resolves
+/// the authority over the token using the same rules as a direct grant. Only
+/// then does the current role determine duplicate or absent permission errors.
+pub fn amendment_verdict(held: bool, allowed: bool, present: bool, remove: bool) -> u8
+    ensures !held ==> result == 150
+    ensures held && !allowed ==> result == 151
+    ensures held && allowed && present == remove ==> result == 1
+    ensures held && allowed && present && !remove ==> result == 139
+    ensures held && allowed && !present && remove ==> result == 140;
+
+/// The new token takes the current block height. Surviving permissions keep
+/// their original epochs, including when another token was removed and reissued.
+pub fn retained_epoch(previous: u64, added: bool, height: u64) -> u64
+    ensures added ==> result == height
+    ensures !added ==> result == previous;
+
+/// Rewrite a complete authenticated Role after a successful amendment.
+/// Rebuild both ordered collections, dropping revoked epochs. Scratch holds
+/// the new permission set separately while matching the surviving epochs.
+pub fn rewrite_role(
+    data: &[u8],
+    token: Span,
+    h: u64,
+    remove: bool,
+    arena: &[u8],
+    role: Span,
+    out: &mut [u8],
+    set_bytes: &mut [u8],
+) -> Option<usize>;

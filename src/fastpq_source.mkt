@@ -831,3 +831,109 @@ pub fn permission_root(entries: &[u8], used: usize) -> Option<[u8; 32]> {
     }
     Some(hash(&stream))
 }
+
+pub fn journal_offset(index: usize, bytes: usize) -> Option<usize> {
+    if index >= bytes / 68 {
+        return None;
+    }
+    Some(index * 68)
+}
+
+pub fn defer(journal: Journal, index: usize, tape: &mut [u8]) -> bool {
+    if !valid(journal.source) {
+        return false;
+    }
+    let at = match journal_offset(index, tape.len()) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        tape[at + i] = journal.source.input[i];
+        tape[at + 32 + i] = journal.chain[i];
+        i += 1;
+    }
+    i = 0;
+    while i < 4
+        decreases 4 - i
+    {
+        tape[at + 64 + i] = ((journal.count >> (8 * i) as u32) & 255) as u8;
+        i += 1;
+    }
+    true
+}
+
+pub fn observe_deferred(
+    c: &mut Census,
+    tape: &[u8],
+    lane: [u8; 32],
+    time: u64,
+    perm: [u8; 32],
+    txs: [u8; 32],
+) -> bool {
+    let index = c.entries as usize;
+    let at = match journal_offset(index, tape.len()) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut input = [0u8; 32];
+    let mut chain = [0u8; 32];
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        input[i] = tape[at + i];
+        chain[i] = tape[at + 32 + i];
+        i += 1;
+    }
+    let mut count = 0u32;
+    i = 0;
+    while i < 4
+        decreases 4 - i
+    {
+        count = count | ((tape[at + 64 + i] as u32) << (8 * i) as u32);
+        i += 1;
+    }
+    let s = Entry { network: c.network, height: c.height, lane_incarnation: lane, input: input };
+    let journal = Journal { source: s, count: count, chain: chain };
+    let ok = observe(&mut c, s, journal, time, perm, txs);
+    ok
+}
+
+#[test]
+fn delayed_census_preserves_empty_positions_and_full_effect_counts() {
+    let network = [1u8; 32];
+    let lane = [3u8; 32];
+    let perm = [5u8; 32];
+    let txs = [7u8; 32];
+    let a = Entry { network: network, height: 12, lane_incarnation: lane, input: [9u8; 32] };
+    let b = Entry { network: network, height: 12, lane_incarnation: lane, input: [11u8; 32] };
+    let first = begin(a);
+    let second = Journal { source: b, count: 16909060, chain: [13u8; 32] };
+    let mut direct = census(network, 12, 2);
+    let one = observe(&mut direct, a, first, 17, perm, txs);
+    let two = observe(&mut direct, b, second, 17, perm, txs);
+    assert one && two;
+    let mut tape = [0u8; 203];
+    let saved = defer(first, 0, &mut tape);
+    let other = defer(second, 1, &mut tape);
+    let short = defer(second, 2, &mut tape);
+    assert saved && other && !short;
+    assert tape[132] == 4 && tape[133] == 3 && tape[134] == 2 && tape[135] == 1;
+    let mut delayed = census(network, 12, 2);
+    let opened = observe_deferred(&mut delayed, &tape, lane, 17, perm, txs);
+    let next = observe_deferred(&mut delayed, &tape, lane, 17, perm, txs);
+    let extra = observe_deferred(&mut delayed, &tape, lane, 17, perm, txs);
+    assert opened && next && !extra;
+    let mut expected = [0u8; 1024];
+    let mut actual = [0u8; 1024];
+    let n = close(direct, &mut expected);
+    let m = close(delayed, &mut actual);
+    assert n != None && n == m && expected == actual;
+}

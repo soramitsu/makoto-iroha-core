@@ -153,3 +153,25 @@ pub fn verify_incarnations(
 /// the zero sentinel. Account assignments and direct grants are separate World rows.
 /// Preserve multiplicity. Refuse truncated tuples and projections above 1,024 entries.
 pub fn permission_root(entries: &[u8], used: usize) -> Option<[u8; 32]>;
+
+/// Exact start of an entire scratch slot. A partial last slot is never used.
+pub fn journal_offset(index: usize, bytes: usize) -> Option<usize>
+    ensures match result {
+        Some(at) => at as int == index as int * 68 && at as int + 68 <= bytes as int,
+        None => index as int * 68 + 68 > bytes as int,
+    };
+
+/// Retain one completed local journal in private scratch until the final World
+/// is known. Each slot uses 68 bytes. The network, height and lane are common
+/// to the entire block. This buffer is never read from a proposal or archive.
+pub fn defer(journal: Journal, index: usize, tape: &mut [u8]) -> bool;
+/// Consume the next local slot in census order with the single permission
+/// projection of the final committed World. Empty invocations still count.
+pub fn observe_deferred(
+    c: &mut Census,
+    tape: &[u8],
+    lane: [u8; 32],
+    time: u64,
+    perm: [u8; 32],
+    txs: [u8; 32],
+) -> bool;

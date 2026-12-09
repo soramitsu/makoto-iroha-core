@@ -193,7 +193,7 @@ fn next_removed(removed: &Removed, at: &mut usize) -> Option<Span> {
     at = start + n;
     Some(Span { start: start, end: at })
 }
-fn account_event(
+fn registry_event(
     tree: &mut Frontier,
     proposal: &[u8],
     wrapped: Span,
@@ -203,14 +203,15 @@ fn account_event(
 ) -> bool {
     let metadata = kind == OperationKind::Metadata;
     let membership = kind == OperationKind::Membership;
-    let permissions = membership || kind == OperationKind::Permission;
+    let amendment = kind == OperationKind::RolePermission;
+    let permissions = amendment || membership || kind == OperationKind::Permission;
     let mut original = Span { start: 0, end: 0 };
     let mut previous = Span { start: 0, end: 0 };
     let mut removal = false;
     let mut permission_token = Span { start: 0, end: 0 };
     let mut revoked = false;
     if permissions {
-        let op = match grant_history::account_grant(&proposal, wrapped) {
+        let op = match grant_history::grant(&proposal, wrapped) {
             Some(v) => v,
             None => {
                 return false;
@@ -258,12 +259,14 @@ fn account_event(
     let event = encoder::begin_field(&mut w, &mut wire);
     let shared = encoder::begin_field(&mut w, &mut wire);
     let payload = encoder::begin_field(&mut w, &mut wire);
-    encoder::write_tag(&mut w, &mut wire, 2); // DataEvent::Account
+    encoder::write_tag(&mut w, &mut wire, if amendment { 6u32 } else { 2u32 }); // Role or Account
     let category = encoder::begin_field(&mut w, &mut wire);
     encoder::write_tag(
         &mut w,
         &mut wire,
-        if membership {
+        if amendment {
+            if revoked { 3u32 } else { 2u32 }
+        } else if membership {
             if revoked { 6u32 } else { 5u32 }
         } else if permissions {
             if revoked { 4u32 } else { 3u32 }
@@ -788,7 +791,7 @@ pub fn root_with_removed_measured(
                 if item.kind != OperationKind::Log
                     && item.kind != OperationKind::BeaconInstallation
                     && verdicts[i] == 1 {
-                    let added = account_event(
+                    let added = registry_event(
                         &mut tree,
                         &proposal,
                         span,

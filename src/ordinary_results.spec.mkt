@@ -9,6 +9,7 @@ pub enum OperationKind {
     Metadata,
     Permission,
     Membership,
+    RolePermission,
     Log,
     BeaconInstallation,
 }
@@ -75,6 +76,7 @@ pub fn write_receipt(
 /// Zero mints (145) and mints after exhaustion (146) retain the native typed error.
 /// Duplicate role assignment (147) carries the RoleId in a Grant repetition. A missing
 /// assignment (148) carries the unboxed RoleId in Find. A nonmember (149) is denied first.
+/// A role amendment checks membership (150), delegation (151), then duplication or absence (139/140).
 /// Refusal leaves both destinations untouched.
 pub fn write_output(
     proposal: &[u8],

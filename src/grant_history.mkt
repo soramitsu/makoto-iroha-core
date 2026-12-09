@@ -334,7 +334,7 @@ fn role_index(data: &[u8], id: Span, found: &Candidates, arena: &[u8]) -> Option
     None
 }
 
-fn rewrite_role(
+pub fn rewrite_role(
     data: &[u8],
     token: Span,
     h: u64,
@@ -448,9 +448,7 @@ fn rewrite_role(
                 }
             }
         }
-        if !remove && compare(&data, token, &set_bytes, perm) == 1 {
-            stamp = h;
-        }
+        stamp = retained_epoch(stamp, !remove && compare(&data, token, &set_bytes, perm) == 1, h);
         if stamp != 0 {
             let w = put(&set_bytes, perm, &mut out, at);
             at = match w {
@@ -1400,9 +1398,9 @@ pub fn update_permissions(
     }
 }
 
-pub fn direct_instruction(data: &[u8], wrapped: Span) -> Option<AccountGrant> {
-    match account_grant(&data, wrapped) {
-        Some(v) => if v.role { None } else { Some(v) },
+pub fn direct_instruction(data: &[u8], wrapped: Span) -> Option<Grant> {
+    match grant(&data, wrapped) {
+        Some(v) => if v.kind != GrantKind::Direct { None } else { Some(v) },
         None => None,
     }
 }
@@ -1417,7 +1415,7 @@ pub fn membership_verdict(held: bool, assigned: bool, revoke: bool) -> u8 {
     if revoke { 148 } else { 147 }
 }
 
-pub fn account_grant(data: &[u8], wrapped: Span) -> Option<AccountGrant> {
+pub fn grant(data: &[u8], wrapped: Span) -> Option<Grant> {
     let grant = b"\x0biroha.grant";
     let add_type = b"iroha_data_model::isi::GrantBox";
     let mut removed = false;
@@ -1436,17 +1434,24 @@ pub fn account_grant(data: &[u8], wrapped: Span) -> Option<AccountGrant> {
         }
     };
     let mut role = false;
+    let mut amendment = false;
     let body = match variant(&data, raw, 0) {
         Some(v) => v,
-        None => {
-            role = true;
-            match variant(&data, raw, 1) {
-                Some(v) => v,
+        None => match variant(&data, raw, 1) {
+            Some(v) => {
+                role = true;
+                v
+            }
+            None => match variant(&data, raw, 2) {
+                Some(v) => {
+                    amendment = true;
+                    v
+                }
                 None => {
                     return None;
                 }
-            }
-        }
+            },
+        },
     };
     let mut r = reader(&data, body);
     let token = field(&data, &mut r);
@@ -1454,8 +1459,11 @@ pub fn account_grant(data: &[u8], wrapped: Span) -> Option<AccountGrant> {
     if !done(&r) {
         return None;
     }
-    if role {
-        let mut name = reader(&data, token);
+    if !role && order(&data, token, false, &data, token) != Some(1u8) {
+        return None;
+    }
+    if role || amendment {
+        let mut name = reader(&data, if role { token } else { id });
         let raw_id = field(&data, &mut name);
         if !done(&name) {
             return None;
@@ -1470,17 +1478,42 @@ pub fn account_grant(data: &[u8], wrapped: Span) -> Option<AccountGrant> {
                 return None;
             }
         }
-    } else if order(&data, token, false, &data, token) != Some(1u8) {
-        return None;
     }
-    match account_id::ed25519_key_at(&data, id.start, id.end) {
-        Some(k) => Some(AccountGrant {
-            role: role,
+    let kind = if role {
+        GrantKind::Membership
+    } else if amendment {
+        GrantKind::Amendment
+    } else {
+        GrantKind::Direct
+    };
+    let key = if amendment {
+        world_snapshot::value_hash(&data, id.start, id.end)
+    } else {
+        account_id::ed25519_key_at(&data, id.start, id.end)
+    };
+    match key {
+        Some(target) => Some(Grant {
+            kind: kind,
             token: token,
             id: id,
-            target: k,
+            target: target,
             remove: removed,
         }),
         None => None,
     }
+}
+pub fn amendment_verdict(held: bool, allowed: bool, present: bool, remove: bool) -> u8 {
+    if !held {
+        return 150;
+    }
+    if !allowed {
+        return 151;
+    }
+    if present == remove {
+        return 1;
+    }
+    if remove { 140 } else { 139 }
+}
+pub fn retained_epoch(previous: u64, added: bool, height: u64) -> u64 {
+    if added { height } else { previous }
 }

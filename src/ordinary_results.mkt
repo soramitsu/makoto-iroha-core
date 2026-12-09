@@ -1,7 +1,18 @@
+use grant_history::GrantKind;
 use payload::Layout;
 use encoder::Writer;
 use asset_amount_isi::Kind;
 use quantity::Quantity;
+
+fn literal(w: &mut Writer, wire: &mut [u8], bytes: &[u8]) {
+    let mut i: usize = 0;
+    while i < bytes.len()
+        decreases bytes.len() - i
+    {
+        encoder::write_word(&mut w, &mut wire, 1, bytes[i] as u64);
+        i += 1;
+    }
+}
 
 fn word_field(w: &mut Writer, wire: &mut [u8], width: usize, value: u64) {
     encoder::write_length(&mut w, &mut wire, width as u64);
@@ -99,7 +110,7 @@ fn outcome(
             return false;
         }
     } else {
-        if verdict < 131 || verdict > 149 || rejected == 0 || rejected as usize > batch.count {
+        if verdict < 131 || verdict > 151 || rejected == 0 || rejected as usize > batch.count {
             return false;
         }
         let mut cursor = batch;
@@ -125,15 +136,17 @@ fn outcome(
                     return false;
                 }
             } else if (verdict >= 139 && verdict <= 141) || verdict >= 147 {
-                let op = match grant_history::account_grant(&proposal, wrapped) {
+                let op = match grant_history::grant(&proposal, wrapped) {
                     Some(v) => v,
                     None => {
                         return false;
                     }
                 };
-                if op.role != (verdict >= 147)
+                if (op.kind == GrantKind::Membership) != (verdict >= 147 && verdict <= 149)
+                    || (verdict >= 150 && op.kind != GrantKind::Amendment)
+                    || (verdict == 141 && op.kind == GrantKind::Amendment)
                     || (verdict != 141
-                        && verdict != 149
+                        && verdict < 149
                         && op.remove != (verdict == 140 || verdict == 148)) {
                     return false;
                 }
@@ -214,7 +227,7 @@ fn outcome(
         || verdict == 138
         || verdict == 141
         || verdict == 142
-        || verdict == 149 {
+        || verdict >= 149 {
         encoder::write_tag(&mut w, &mut wire, 0); // NotPermitted
         let detail = encoder::begin_field(&mut w, &mut wire);
         if verdict == 132 {
@@ -223,7 +236,10 @@ fn outcome(
         } else if verdict == 149 {
             let message = b"authority cannot grant or revoke a role it does not hold";
             encoder::write_string(&mut w, &mut wire, &message);
-        } else if verdict == 141 {
+        } else if verdict == 150 {
+            let message = b"authority cannot modify a role it does not hold";
+            encoder::write_string(&mut w, &mut wire, &message);
+        } else if verdict == 141 || verdict == 151 {
             let mut token = compact_record::reader(&proposal, id);
             let raw = compact_record::field(&proposal, &mut token);
             let name = match payload::read_string(&proposal, raw.start, raw.end, Layout::Compact) {
@@ -235,19 +251,20 @@ fn outcome(
             if !token.ok || name.end != raw.end {
                 return false;
             }
-            let prefix = b"authority cannot grant or revoke permission `";
+            let prefix = b"authority cannot grant or revoke ";
+            let role = b"role ";
+            let suffix = b"permission `";
+            let extra = if verdict == 151 { role.len() } else { 0 };
             encoder::write_length(
                 &mut w,
                 &mut wire,
-                (prefix.len() + name.end - name.start + 1) as u64,
+                (prefix.len() + extra + suffix.len() + name.end - name.start + 1) as u64,
             );
-            let mut j: usize = 0;
-            while j < prefix.len()
-                decreases prefix.len() - j
-            {
-                encoder::write_word(&mut w, &mut wire, 1, prefix[j] as u64);
-                j += 1;
+            literal(&mut w, &mut wire, &prefix);
+            if verdict == 151 {
+                literal(&mut w, &mut wire, &role);
             }
+            literal(&mut w, &mut wire, &suffix);
             let mut i = name.start;
             while i < name.end
                 decreases name.end - i
@@ -439,9 +456,15 @@ pub fn meter(data: &[u8], wrapped: Span) -> Option<Meter> {
         }
         None => {}
     }
-    match grant_history::account_grant(&data, wrapped) {
+    match grant_history::grant(&data, wrapped) {
         Some(op) => {
-            let kind = if op.role { OperationKind::Membership } else { OperationKind::Permission };
+            let kind = if op.kind == GrantKind::Membership {
+                OperationKind::Membership
+            } else if op.kind == GrantKind::Amendment {
+                OperationKind::RolePermission
+            } else {
+                OperationKind::Permission
+            };
             return Some(Meter { kind: kind, gas: 96, reserved: false });
         }
         None => {}
@@ -477,6 +500,7 @@ fn permits_decision(kind: OperationKind, code: u8) -> bool {
         OperationKind::Register => code == 131 || code == 132,
         OperationKind::Metadata => code >= 133 && code <= 136,
         OperationKind::Permission => code >= 139 && code <= 141,
+        OperationKind::RolePermission => code == 139 || code == 140 || code == 150 || code == 151,
         OperationKind::Membership => code >= 147 && code <= 149,
         OperationKind::Log => false,
         OperationKind::BeaconInstallation => false,
