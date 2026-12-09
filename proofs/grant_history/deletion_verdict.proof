@@ -1,18 +1,18 @@
--- @goal grant_history::deletion_verdict#s2.postcondition.1 sha256:9e8cedc107e8284c204999aa2f166e79a01b0aba26fcc21fe4ee280648b0f36a
+-- @goal grant_history::deletion_verdict#s2.postcondition.1 sha256:0816d419fe5860270f5b072385e33c49ddadfa6c462cda9f05bab889cdf79fe4
 intros <;> subst_vars <;> simp_all <;> omega
 
--- @goal grant_history::deletion_verdict#s2.postcondition.2 sha256:137b6d21cbeb64eaf4f7d8d0e34dadfca0e8bfac57b0abf0b91501149618e402
+-- @goal grant_history::deletion_verdict#s2.postcondition.2 sha256:b2c295edf0ea9e41cb94d2ae2abc4d4de08ad6bf5d4638e7690a8faa1957acf6
 intros <;> subst_vars <;> simp_all <;> omega
 
--- @goal grant_history::deletion_verdict#s2.postcondition.3 sha256:5968a9177a262352ef2f8271bca8e7bc134e562997ee8b09baa4dd40d92beb53
+-- @goal grant_history::deletion_verdict#s2.postcondition.3 sha256:dd3357824dd93c7a896c6082341cd09aff928d50101dc294bd6405a1178f7310
 intros <;> subst_vars <;> simp_all <;> omega
 
--- @goal grant_history::deletion_verdict#s6.postcondition.1 sha256:852a7bf8febfd6da41631b15ae205e3329e7163ff20bb5011019e20431eaca9d
+-- @goal grant_history::deletion_verdict#s6.postcondition.1 sha256:74da432d7d45da9f0d2028e3482dec6a7be028f9b106141e2cc7b895ac42068d
 intros <;> subst_vars <;> simp_all <;> omega
 
--- @goal grant_history::deletion_verdict#s6.postcondition.2 sha256:f1e0bbb559cc5c602f13182299fe333fca6ae17a5e18904c6478b62da40d8368
+-- @goal grant_history::deletion_verdict#s6.postcondition.2 sha256:ffd15f4eba9980c921a6cdbb1e40aa327a40dd2cf8ecfa2452e9fa96aee04996
 intros <;> subst_vars <;> simp_all <;> omega
 
--- @goal grant_history::deletion_verdict#s6.postcondition.3 sha256:2f18b7d03a49707194ece9ff2bc20853d1c56c37d94f0fb150669ca720db52cb
+-- @goal grant_history::deletion_verdict#s6.postcondition.3 sha256:571af4bc0f309fb79e97a8f8c000d0cc082880963ac09d1401593709fb322fd9
 intro manager present
 cases present <;> intros <;> subst_vars <;> simp_all <;> omega

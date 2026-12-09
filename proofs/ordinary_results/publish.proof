@@ -1,46 +1,46 @@
--- @goal ordinary_results::publish#s3.postcondition.1 sha256:a9dd0d617c093517ad86f421347ea42c9ebb08d5e145e0ac535b66b761f67a69
+-- @goal ordinary_results::publish#s3.postcondition.1 sha256:3db70be258eab56626591d67f2ef0c99c17c80b019c4d2ac3e79a0c40a39b22d
 intros
 rfl
 
--- @goal ordinary_results::publish#s8.postcondition.1 sha256:2670dadb8ecb0017d4b0298919fdc0cff304c818f714bd291cc4cde1fd6e60a5
+-- @goal ordinary_results::publish#s8.postcondition.1 sha256:6a132779935dfbab05c423c85b88ca0c55175750730be65abdae059ae7b4e6f9
 intros
 rfl
 
--- @goal ordinary_results::publish#s9.overflow.1 sha256:87b050e02c49132098f85ec18ea852d9394ebceb6beec90bff804caa3dedf81e
+-- @goal ordinary_results::publish#s9.overflow.1 sha256:e42e3fa9311b58cb8227881e1e02185b5159cac86755f767c2e3ba0fde333f64
 intros
 subst_vars
 simp_all <;> omega
 
--- @goal ordinary_results::publish#s14.postcondition.1 sha256:be7a2dbfa1c11a0dbbee4d87ef536b7b6837db60e0be649db6ba243fd4f7b5ba
+-- @goal ordinary_results::publish#s14.postcondition.1 sha256:9570fe995803af2c9944ce8825e226712fa596a5979dfc1cc13ae3e79b086a33
 intros
 rfl
 
--- @goal ordinary_results::publish#s16.termination.1 sha256:4cce486cc1f208d7aa216cb9699f22d63164e257c482b2ee9f64e27e85213669
+-- @goal ordinary_results::publish#s16.termination.1 sha256:92b7c5fcbc773fd0e1d377ebb66f8542488719a85775dc9d395701c7823d6d2e
 intros
 subst_vars
 simp_all <;> omega
 
--- @goal ordinary_results::publish#s18.bounds.1 sha256:d3b5fe29fe0b7c94b52a321ea0c4a205ba70cd8330384fa89fece4ae946e4b4a
+-- @goal ordinary_results::publish#s18.bounds.1 sha256:4cae660b13dfcf57b54baf946494baf74d68a5d6d4b7e3eec683b4db6f034fee
 intros
 subst_vars
 simp_all <;> omega
 
--- @goal ordinary_results::publish#s19.overflow.1 sha256:f2151c4b924c643e31e5a250d59c0d42fb264198d5a4d1def7a3ef0dc55189e4
+-- @goal ordinary_results::publish#s19.overflow.1 sha256:3a5ab1db69b4ece048cf2f7a51f5eaf501ee5d03bf4aa5ff26a0e5b17339944f
 intros
 subst_vars
 simp_all <;> omega
 
--- @goal ordinary_results::publish#s20.bounds.1 sha256:80f5afb34dff90158081ed37ba340cabd10097804ab0d22477d001d35f40e82f
+-- @goal ordinary_results::publish#s20.bounds.1 sha256:6636faf131b14a195a66adeedcb3d1758b5851c13166ff98dfebdaacb56cc2e8
 intros
 subst_vars
 simp_all <;> omega
 
--- @goal ordinary_results::publish#s24.overflow.1 sha256:dcfde45fd574a08b0bb16973e97d7c0858ee7af4f9c1bfc64a1d7d1ab1af4073
+-- @goal ordinary_results::publish#s24.overflow.1 sha256:0565716d334c9bca8dd26eea6587e1cd948b314b7a02ef9a5eb52d443d3dbbb6
 intros
 subst_vars
 simp_all <;> omega
 
--- @goal ordinary_results::publish#s27.postcondition.1 sha256:c01e916bef0934ea93e85fae892b5dbd9765cd9ae1043625def187ca8f892a9d
+-- @goal ordinary_results::publish#s27.postcondition.1 sha256:fee387b1209954e2c2ae288a079aa3ab350d98f08416850b92b20ee02b1d261c
 intros
 subst_vars
 simp_all <;> omega

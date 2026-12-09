@@ -1,11 +1,11 @@
--- @goal fastpq_source::journal_offset#s0.div_zero.1 sha256:2511bdd028ab7101cdac8c0d0d20d4be56fc2b3151876f019e88cade44661f27
+-- @goal fastpq_source::journal_offset#s0.div_zero.1 sha256:23255c0fc52eee997483d82a5e7ed2428f8ab70c67708e5cdc5404567091525e
 intros <;> subst_vars <;> simp_all <;> omega
 
--- @goal fastpq_source::journal_offset#s4.postcondition.1 sha256:4ed3649a5556f68e3034078b90e8cdcd40d8633c360095f0eddec4f3f02a0162
+-- @goal fastpq_source::journal_offset#s4.postcondition.1 sha256:1b74e86a4bcd9f3719fa1584e4be8b946ea885ca85332e22f1ef23757e29736c
 intros <;> subst_vars <;> simp_all <;> omega
 
--- @goal fastpq_source::journal_offset#s5.overflow.1 sha256:00496b313d3d5b8d1f4290e335cb39e90f9ddb3aa7a51e8b87bb2dddbf6090d5
+-- @goal fastpq_source::journal_offset#s5.overflow.1 sha256:08dab9f093016a88ff3d216152083caa99e2f2485458db6efb0ffd68964072f4
 intros <;> subst_vars <;> simp_all <;> omega
 
--- @goal fastpq_source::journal_offset#s7.postcondition.1 sha256:b86688992807e5d1da1440a78cdb6f8f954ff269c2aaea52f9df20cb6f99860c
+-- @goal fastpq_source::journal_offset#s7.postcondition.1 sha256:a741271fb955fb8a433c57221c0fa3633d5e50e3d9d3a72ffb02e1707f7fde5c
 intros <;> subst_vars <;> simp_all <;> omega
