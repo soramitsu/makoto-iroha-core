@@ -1,51 +1,51 @@
--- @goal ordinary_results::alias_denial#s12.overflow.1 sha256:58bcfc8c606a6c41a1c4e264742681d1182d12194c93475126cfe60add24d330
+-- @goal ordinary_results::alias_denial#s12.overflow.1 sha256:fb69aa97f22bb66134cbe4bdf4773f97817bbf398fb5d9fef081508d2dda9fbf
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal ordinary_results::alias_denial#s18.overflow.1 sha256:bfc04289e2f2ebed530b1f2fc66022130a4d06ed9138b75e503e3ccb558745a3
+-- @goal ordinary_results::alias_denial#s18.overflow.1 sha256:70ed96216e99b346f4ebcc5cb58bd81e81dd585003ba0651ddf66750aa7db9ca
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal ordinary_results::alias_denial#s21.overflow.1 sha256:c2224bed7764482504ed99b0c253fed357dbac754b97440b0e4b6a25ce6692e4
+-- @goal ordinary_results::alias_denial#s21.overflow.1 sha256:27b7601c1621b37d95ba1d0f3cc3eea8a034d61c889af62ea5fff03217d68d7b
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal ordinary_results::alias_denial#s22.overflow.1 sha256:40054c389e448d62be0f059c0c63a1e3c0ca2cb361141361c1bb9e60d561b96d
+-- @goal ordinary_results::alias_denial#s22.overflow.1 sha256:c0120f755ba93f68aa6eed999e3539ae56f9ae6adbef3e8ab08f76d7a7e9d6b7
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal ordinary_results::alias_denial#s23.overflow.1 sha256:139a6c6dcf4647a1a22b857b196966a489dce2ff2065a0d29e2651c3ebe7e5ab
+-- @goal ordinary_results::alias_denial#s23.overflow.1 sha256:a2526f530cfdf78dc1d97b8f8c470a629617a55df23a4580ff8a398e1cf6edfa
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal ordinary_results::alias_denial#s26.termination.1 sha256:a0dace269a1a0e22711709b0aa6292eac3adb6e33107ea9ec3511fd405c917e6
+-- @goal ordinary_results::alias_denial#s26.termination.1 sha256:eedee4401f069a2c96363fc41345ce1ec8e8d085e1b664166af139650cdc19f0
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal ordinary_results::alias_denial#s29.bounds.1 sha256:c73baff6f1e703d751609512449a0991f61953541804d9f7589bccd6b6db9bc2
+-- @goal ordinary_results::alias_denial#s29.bounds.1 sha256:2ea5785a57d0e940f18c86a2f57cf88d49ac9610dc3fe43b58cc9d8ceaf61024
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal ordinary_results::alias_denial#s31.overflow.1 sha256:a3238c59dc25ea29dc5e2bc2546a4914d91223bf809e460afa3c717670239d16
+-- @goal ordinary_results::alias_denial#s31.overflow.1 sha256:b361576352d5950c4d57c971648603036188f7d6e9763f97600c9d49fa5dcf94
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal ordinary_results::alias_denial#s34.overflow.1 sha256:e35804d9478b1e2d0168af8f739ab9777ffd59fe8fed8c42fc427e91602572df
+-- @goal ordinary_results::alias_denial#s34.overflow.1 sha256:65ed7b84d5b402bc3221ea9a43b3a911dd3e780d918b2a1c6582698fec550db9
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal ordinary_results::alias_denial#s38.termination.1 sha256:133cd9425c24932baf626d5c8539c48d369526ba672a4cd14187c4cef9fcc956
+-- @goal ordinary_results::alias_denial#s38.termination.1 sha256:c3082b4b30a6248e8d06819d2933998cd9405488a0d7e965e687326fface7241
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal ordinary_results::alias_denial#s41.bounds.1 sha256:b56d6c4d97fa33c990362378487d61c4771039b3f7f4cf61df17b42eb5d725c7
+-- @goal ordinary_results::alias_denial#s41.bounds.1 sha256:6e502c6c59b90450b9a9690f28f10aad1375c1f634df8aa8b7b7f1849f9386f6
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal ordinary_results::alias_denial#s43.overflow.1 sha256:69dbce5fce56d846485f6fb12ff27394c1c6d23e333d9172b2586985ee1822b5
+-- @goal ordinary_results::alias_denial#s43.overflow.1 sha256:a0241a4a7d768081da98ec0b13cf46721d2c6f03aa66f438869f79440770d8a1
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal ordinary_results::alias_denial#s46.overflow.1 sha256:f34aae1a4ce749590aaad3fc2bd5c051a7fc86f1640bdb2d29e9a5320ff788be
+-- @goal ordinary_results::alias_denial#s46.overflow.1 sha256:39adb537b5ff5402898f8a766c8f8b4ce25b1029d4cb1bf9894600ce37033543
 intros
 first | omega | (subst_vars; simp_all <;> omega)
