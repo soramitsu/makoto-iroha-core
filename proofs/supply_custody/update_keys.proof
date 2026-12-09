@@ -1,4 +1,4 @@
--- @goal supply_custody::update_keys#s58.overflow.1 sha256:d88b91a12352a7b406d199a52bdc61f808979d16f57215698e880118140c2cd6
+-- @goal supply_custody::update_keys#s58.overflow.1 sha256:aaebc765f5e95ef7e30f23d50e702cea4761d5f95df3ac74c3ec7d537182212a
 intros
 expose_names
 have a : t21_2 = false := by
@@ -13,7 +13,7 @@ rw [h55] at b
 simp at b
 omega
 
--- @goal supply_custody::update_keys#s60.overflow.1 sha256:c63055805c805214d4f83f4e52d2e122b6c50860115e1e4bdce3630699076f7d
+-- @goal supply_custody::update_keys#s60.overflow.1 sha256:63cb5e3e4d8dee44dc394564801cd38af7354b992ca4a78c1c6889efdea5c761
 intros
 expose_names
 have a : t21_2 = false := by
@@ -31,10 +31,10 @@ have nonzero := (((((h82 a).trans (h80 a)).trans (h78 a d)).trans (h76 a d)).tra
 simp [h73 a d] at nonzero
 omega
 
--- @goal supply_custody::update_keys#s67.termination.1 sha256:52cdd163893fea6e330543c9672a1039805dda4d1754fcfe06d64922b9a28327
+-- @goal supply_custody::update_keys#s67.termination.1 sha256:ee1cc30062de5a42a28a7edfc83134f8e9274fcedf8fa94332ed746c3312b8dd
 intros
 first | omega | (subst_vars; simp_all <;> omega)
 
--- @goal supply_custody::update_keys#s134.overflow.1 sha256:3f28fc60f4c0d47a2efccfc146d33dd2b22fc1e3629054b1c9b87d9c8f91db72
+-- @goal supply_custody::update_keys#s134.overflow.1 sha256:67b42692e96fc27b5e2781f9c6973cda18debd9295ae3819923fab1507f4c1ae
 intros
 first | omega | (subst_vars; simp_all <;> omega)
