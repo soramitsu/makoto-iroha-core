@@ -427,7 +427,7 @@ fn outcome(
                     }
                 };
                 if (verdict == decision_code::TRANSFER_PERMISSION_PAYLOAD
-                    && (op.kind != GrantKind::Amendment
+                    && ((op.kind != GrantKind::Amendment && op.kind != GrantKind::Direct)
                         || grant_history::amendment_diagnostic(&proposal, op.token)
                             != decision_code::TRANSFER_PERMISSION_PAYLOAD))
                     || (op.kind == GrantKind::Membership)
@@ -586,8 +586,22 @@ fn outcome(
             let message = b"granting or revoking CanManageSmartContractCode requires CanGrantSmartContractCodeManagement";
             encoder::write_string(&mut w, &mut wire, &message);
         } else if verdict == decision_code::TRANSFER_PERMISSION_PAYLOAD {
-            let message = b"Permission { name: \"CanTransferAsset\", payload: Json(\"null\") }: Invalid permission payload (Deserialize(ExpectedObjectStart { byte: 0, line: 1, col: 1 }))";
-            encoder::write_string(&mut w, &mut wire, &message);
+            let mut message = [0u8; 4096];
+            let written = grant_history::transfer_payload_text(&proposal, id, &mut message);
+            let n = match written {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+            encoder::write_length(&mut w, &mut wire, n as u64);
+            let mut j: usize = 0;
+            while j < n
+                decreases n - j
+            {
+                encoder::write_word(&mut w, &mut wire, 1, message[j] as u64);
+                j += 1;
+            }
         } else if verdict == decision_code::AMX_APPROVAL_INDIRECT {
             let message = b"AMX debit approval requires a direct owner-issued account permission";
             encoder::write_string(&mut w, &mut wire, &message);
@@ -991,8 +1005,9 @@ fn permits_decision(kind: OperationKind, code: u8) -> bool {
             || code == decision_code::ACCOUNT_RESERVED_METADATA,
         OperationKind::Metadata => code >= decision_code::METADATA_SET_DENIED
             && code <= decision_code::METADATA_KEY_MISSING,
-        OperationKind::Permission => code >= decision_code::PERMISSION_REPEATED
-            && code <= decision_code::PERMISSION_DENIED,
+        OperationKind::Permission => (code >= decision_code::PERMISSION_REPEATED
+            && code <= decision_code::PERMISSION_DENIED)
+            || code == decision_code::TRANSFER_PERMISSION_PAYLOAD,
         OperationKind::RolePermission => code == decision_code::PERMISSION_REPEATED
             || code == decision_code::PERMISSION_MISSING
             || code == decision_code::ROLE_MODIFY_NONMEMBER

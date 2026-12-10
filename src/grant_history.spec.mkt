@@ -276,9 +276,54 @@ pub fn amendment_gate(verified: bool, policy: u8, manager: bool, held: bool) -> 
             && (policy == 1 || (policy == decision_code::CODE_MANAGEMENT_DENIED && manager))
             && held);
 
-/// Return 169 for the Initial CanTransferAsset null-payload diagnostic.
-/// Zero leaves any other unrecognized normalization failure undecided.
+/// Return 169 (TRANSFER_PERMISSION_PAYLOAD) when the Initial executor's Norito
+/// JSON decoder refuses a CanTransferAsset payload in a way this module decides
+/// and transfer_payload_text can write. Zero leaves any other normalization
+/// failure undecided. A role amendment and a direct grant or revocation use it.
 pub fn amendment_diagnostic(data: &[u8], token: Span) -> u8;
+
+/// The CanTransferAsset payload refusals of the Initial executor, which runs
+/// `norito::json::from_str::<CanTransferAsset>` before any authority check and
+/// commits NotPermitted("{permission:?}: Invalid permission payload ({err:?})")
+/// with `err` = Deserialize(e):
+/// - PAYLOAD_NOT_OBJECT: a payload that is not an object,
+///   ExpectedObjectStart { byte: 0, line: 1, col: 1 }.
+/// - PAYLOAD_MISSING_ASSET: an object without an asset member (other members
+///   are skipped), MissingField { field: "asset" }.
+/// - PAYLOAD_NOT_STRING: an asset value that is not a string,
+///   UnexpectedCharacter { found: Char(c), byte: at, line: 1, col: at + 1 },
+///   where at is the byte offset of the value; canonical JSON has one line.
+/// - PAYLOAD_LITERAL: an unescaped asset string that AssetId's literal parser
+///   refuses, Message(text). The whole literal is trimmed of Unicode
+///   White_Space first; then it must be non-empty, split by '#' into two or
+///   three parts, carry a definition that is non-empty, without surrounding
+///   White_Space or ':', valid Base58 into at most 21 bytes (a leading '1'
+///   adds a zero byte), exactly 21 bytes long, version 1, with the BLAKE3
+///   checksum and a UUIDv4, and an optional third part `dataspace:` followed
+///   by a u64 as Rust's u64::from_str reads it (one optional '+').
+///   `message` indexes those texts in that order (0 to 12).
+/// - PAYLOAD_ACCOUNT: an otherwise valid literal with an empty account,
+///   WithPos { msg: "invalid I105 account identifier", byte: 0, line: 1, col: 1 }.
+/// Any other payload, including an escaped asset string and an account that
+/// only Rust's I105 decoder can judge, returns None and stays undecided.
+pub const PAYLOAD_NOT_OBJECT: u8 = 0;
+pub const PAYLOAD_MISSING_ASSET: u8 = 1;
+pub const PAYLOAD_NOT_STRING: u8 = 2;
+pub const PAYLOAD_LITERAL: u8 = 3;
+pub const PAYLOAD_ACCOUNT: u8 = 4;
+#[derive(Copy)]
+pub struct PayloadFailure {
+    pub kind: u8,
+    pub found: u8,
+    pub at: usize,
+    pub message: u8,
+}
+pub fn transfer_payload_failure(data: &[u8], json: Span) -> Option<PayloadFailure>;
+/// Write Rust's complete NotPermitted text for a decided refusal of the token's
+/// payload. Permission's Debug writes the JSON text as Rust's str Debug does;
+/// a character outside printable ASCII, U+00A0 to U+00FF, U+FF61 to U+FF9F,
+/// U+30F0 and U+30F1 (checked against Rust) is not written and returns None.
+pub fn transfer_payload_text(data: &[u8], token: Span, out: &mut [u8]) -> Option<usize>;
 
 /// Count the two stored copies of the UTF-8 bytes. Saturate above the
 /// inclusive per-role bound even on a machine-word overflow.

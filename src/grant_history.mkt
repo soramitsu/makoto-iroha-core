@@ -2586,12 +2586,630 @@ pub fn amendment_diagnostic(data: &[u8], token: Span) -> u8 {
         }
     };
     let transfer = b"CanTransferAsset";
-    let null = b"null";
-    if same(&data, name, &transfer) && same(&data, json, &null) {
-        decision_code::TRANSFER_PERMISSION_PAYLOAD
-    } else {
-        0u8
+    let failed = match transfer_payload_failure(&data, json) {
+        Some(_) => true,
+        None => false,
+    };
+    if !same(&data, name, &transfer) || !failed {
+        return 0;
     }
+    // Decide the refusal only when its exact text can be written.
+    let mut text = [0u8; 4096];
+    let written = transfer_payload_text(&data, token, &mut text);
+    if written == None {
+        return 0;
+    }
+    decision_code::TRANSFER_PERMISSION_PAYLOAD
+}
+
+// The Initial executor decodes a CanTransferAsset payload with Norito JSON
+// before any authority check, for a role amendment and a direct grant or
+// revocation alike. A failure commits NotPermitted("{permission:?}: Invalid
+// permission payload ({err:?})"). These are the failures this module decides;
+// every other payload is left to the typed projection or refused.
+
+// Length of the Unicode White_Space character (Rust str::trim) that starts at at.
+fn space_at(data: &[u8], at: usize, end: usize) -> usize {
+    if at >= end || end > data.len() {
+        return 0;
+    }
+    let b = data[at];
+    if b == 32 || (b >= 9 && b <= 13) {
+        return 1;
+    }
+    if b == 194 && end - at >= 2 && (data[at + 1] == 133 || data[at + 1] == 160) {
+        return 2;
+    }
+    if end - at >= 3 {
+        let c = data[at + 1];
+        let d = data[at + 2];
+        if (b == 225 && c == 154 && d == 128)
+            || (b == 226
+                && c == 128
+                && ((d >= 128 && d <= 138) || d == 168 || d == 169 || d == 175))
+            || (b == 226 && c == 129 && d == 159)
+            || (b == 227 && c == 128 && d == 128) {
+            return 3;
+        }
+    }
+    0
+}
+
+// Length of the White_Space character that ends at end, in valid UTF-8.
+fn space_before(data: &[u8], start: usize, end: usize) -> usize {
+    if start >= end || end > data.len() {
+        return 0;
+    }
+    if space_at(&data, end - 1, end) == 1 {
+        return 1;
+    }
+    if end - start >= 2 && space_at(&data, end - 2, end) == 2 {
+        return 2;
+    }
+    if end - start >= 3 && space_at(&data, end - 3, end) == 3 {
+        return 3;
+    }
+    0
+}
+
+fn trim_start(data: &[u8], start: usize, end: usize) -> usize {
+    let mut at = start;
+    while at < end
+        decreases end - at
+    {
+        let n = space_at(&data, at, end);
+        if n == 0 {
+            return at;
+        }
+        at += n;
+    }
+    at
+}
+
+fn trim_end(data: &[u8], start: usize, end: usize) -> usize {
+    let mut at = end;
+    while at > start
+        decreases at - start
+    {
+        let n = space_before(&data, start, at);
+        if n == 0 {
+            return at;
+        }
+        at -= n;
+    }
+    at
+}
+
+fn find_byte(data: &[u8], start: usize, end: usize, value: u8) -> usize {
+    let mut at = start;
+    while at < end
+        decreases end - at
+    {
+        if data[at] == value {
+            return at;
+        }
+        at += 1;
+    }
+    end
+}
+
+fn base58_digit(c: u8) -> u8 {
+    let alphabet = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+    let mut i: usize = 0;
+    while i < 58
+        decreases 58 - i
+    {
+        if alphabet[i] == c {
+            return i as u8;
+        }
+        i += 1;
+    }
+    255
+}
+
+// AssetDefinitionId::parse_address_literal: the index of its refusal message,
+// or 255 for a valid definition.
+fn definition_fault(data: &[u8], start: usize, end: usize) -> u8 {
+    if start >= end {
+        return 3;
+    }
+    if space_at(&data, start, end) != 0 || space_before(&data, start, end) != 0 {
+        return 4;
+    }
+    if find_byte(&data, start, end, 58) != end {
+        return 5;
+    }
+    // Rust's decoder accumulates little-endian into 21 bytes and appends one
+    // zero byte per leading '1'. An invalid digit or overflow is one refusal.
+    let mut buf = [0u8; 21];
+    let mut len: usize = 0;
+    let mut at = start;
+    while at < end
+        decreases end - at
+    {
+        let v = base58_digit(data[at]);
+        if v == 255 {
+            return 6;
+        }
+        let mut carry = v as u32;
+        let mut j: usize = 0;
+        while j < len
+            decreases len - j
+        {
+            carry += buf[j] as u32 * 58;
+            buf[j] = (carry & 255) as u8;
+            carry = carry >> 8;
+            j += 1;
+        }
+        while carry > 0
+            decreases carry
+        {
+            if len == 21 {
+                return 6;
+            }
+            buf[len] = (carry & 255) as u8;
+            len += 1;
+            carry = carry >> 8;
+        }
+        at += 1;
+    }
+    let mut k = start;
+    while k < end && data[k] == 49
+        decreases end - k
+    {
+        if len == 21 {
+            return 6;
+        }
+        buf[len] = 0;
+        len += 1;
+        k += 1;
+    }
+    if len != 21 {
+        return 7;
+    }
+    let mut address = [0u8; 21];
+    let mut i: usize = 0;
+    while i < 21
+        decreases 21 - i
+    {
+        address[i] = buf[20 - i];
+        i += 1;
+    }
+    if address[0] != 1 {
+        return 8;
+    }
+    let digest = match blake3::hash(&address, 17) {
+        Some(v) => v,
+        None => {
+            return 9;
+        }
+    };
+    if address[17] != digest[0]
+        || address[18] != digest[1]
+        || address[19] != digest[2]
+        || address[20] != digest[3] {
+        return 9;
+    }
+    if address[7] >> 4 != 4 || (address[9] & 192) != 128 {
+        return 10;
+    }
+    255
+}
+
+// The optional `dataspace:<u64>` balance scope, parsed as Rust's u64::from_str.
+fn scope_fault(data: &[u8], start: usize, end: usize) -> u8 {
+    let prefix = b"dataspace:";
+    if end - start < prefix.len() || !same(&data, Span { start: start, end: start + 10 }, &prefix) {
+        return 11;
+    }
+    let mut at = start + 10;
+    if at < end && data[at] == 43 {
+        at += 1;
+    }
+    if at == end {
+        return 12;
+    }
+    let mut value: u64 = 0;
+    while at < end
+        decreases end - at
+    {
+        let c = data[at];
+        if c < 48 || c > 57 {
+            return 12;
+        }
+        let d = (c - 48) as u64;
+        if value > (u64::MAX - d) / 10 {
+            return 12;
+        }
+        value = value * 10 + d;
+        at += 1;
+    }
+    255
+}
+
+// AssetId's JSON decoder on the raw text of an unescaped string member.
+fn literal_failure(data: &[u8], start: usize, end: usize) -> Option<PayloadFailure> {
+    let s = trim_start(&data, start, end);
+    let e = trim_end(&data, s, end);
+    let mut message: u8 = 255;
+    let first = find_byte(&data, s, e, 35);
+    let second = if first < e { find_byte(&data, first + 1, e, 35) } else { e };
+    if s == e {
+        message = 0;
+    } else if first == e {
+        message = 1;
+    } else if second < e && find_byte(&data, second + 1, e, 35) < e {
+        message = 2;
+    } else {
+        message = definition_fault(&data, s, first);
+        if message == 255 && second < e {
+            message = scope_fault(&data, second + 1, e);
+        }
+    }
+    if message != 255 {
+        return Some(PayloadFailure { kind: PAYLOAD_LITERAL, found: 0, at: 0, message: message });
+    }
+    // Only an empty account is known to fail Rust's I105 decoder for every
+    // build. A valid literal, and any other account, is not decided here.
+    if first + 1 == second {
+        return Some(PayloadFailure { kind: PAYLOAD_ACCOUNT, found: 0, at: 0, message: 0 });
+    }
+    None
+}
+
+pub fn transfer_payload_failure(data: &[u8], json: Span) -> Option<PayloadFailure> {
+    if json.start >= json.end || json.end > data.len() {
+        return None;
+    }
+    if data[json.start] != 123 {
+        return Some(PayloadFailure { kind: PAYLOAD_NOT_OBJECT, found: 0, at: 0, message: 0 });
+    }
+    if json.end - json.start < 2 || data[json.end - 1] != 125 {
+        return None;
+    }
+    let key = b"\"asset\"";
+    let end = json.end - 1;
+    let mut previous = Span { start: 0, end: 0 };
+    let mut at = json.start + 1;
+    while at < end
+        decreases end - at
+    {
+        let stop = escaped_end(&data, at, end);
+        if stop <= at || stop >= end || data[stop] != 58 {
+            return None;
+        }
+        let name = Span { start: at, end: stop };
+        if at != json.start + 1 && !ascending(&data, previous, name) {
+            return None;
+        }
+        previous = name;
+        let value = stop + 1;
+        let next = value_end(&data, value, end, 32);
+        if next <= value {
+            return None;
+        }
+        if same(&data, name, &key) {
+            if data[value] != 34 {
+                return Some(PayloadFailure {
+                    kind: PAYLOAD_NOT_STRING,
+                    found: data[value],
+                    at: value - json.start,
+                    message: 0,
+                });
+            }
+            if quoted_end(&data, value, end) != next {
+                return None;
+            }
+            return literal_failure(&data, value + 1, next - 1);
+        }
+        at = next;
+        if at < end {
+            if data[at] != 44 || at + 1 == end {
+                return None;
+            }
+            at += 1;
+        }
+    }
+    Some(PayloadFailure { kind: PAYLOAD_MISSING_ASSET, found: 0, at: 0, message: 0 })
+}
+
+fn put_text(out: &mut [u8], at: usize, text: &[u8]) -> Option<usize> {
+    if at > out.len() || text.len() > out.len() - at {
+        return None;
+    }
+    let mut i: usize = 0;
+    while i < text.len()
+        decreases text.len() - i
+    {
+        out[at + i] = text[i];
+        i += 1;
+    }
+    Some(at + text.len())
+}
+
+fn put_number(out: &mut [u8], at: usize, value: usize) -> Option<usize> {
+    let mut width: usize = 1;
+    let mut rest = value / 10;
+    while rest > 0
+        decreases rest
+    {
+        width += 1;
+        rest = rest / 10;
+    }
+    if at > out.len() || width > out.len() - at {
+        return None;
+    }
+    let mut i = width;
+    let mut v = value;
+    while i > 0
+        decreases i
+    {
+        i -= 1;
+        out[at + i] = 48 + (v % 10) as u8;
+        v = v / 10;
+    }
+    Some(at + width)
+}
+
+// Rust's str Debug body for a canonical JSON text. Non-ASCII characters
+// outside the checked Latin-1, halfwidth katakana and I105 sets are refused.
+fn put_debug(data: &[u8], json: Span, out: &mut [u8], at: usize) -> Option<usize> {
+    let mut o = at;
+    let mut i = json.start;
+    while i < json.end
+        decreases json.end - i
+    {
+        let c = data[i];
+        let rest = json.end - i;
+        let mut n: usize = 0;
+        if c == 34 || c == 92 {
+            if o >= out.len() || out.len() - o < 2 {
+                return None;
+            }
+            out[o] = 92;
+            out[o + 1] = c;
+            o += 2;
+            i += 1;
+        } else if c >= 32 && c < 127 {
+            n = 1;
+        } else if c == 194 && rest >= 2 && (data[i + 1] == 160 || data[i + 1] == 173) {
+            let escaped = if data[i + 1] == 160 { b"\\u{a0}" } else { b"\\u{ad}" };
+            let written_1 = put_text(&mut out, o, &escaped);
+            o = match written_1 {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            i += 2;
+        } else if (c == 194 && rest >= 2 && data[i + 1] >= 161 && data[i + 1] <= 191)
+            || (c == 195 && rest >= 2 && data[i + 1] >= 128 && data[i + 1] <= 191) {
+            n = 2;
+        } else if rest >= 3
+            && ((c == 239
+                && ((data[i + 1] == 189 && data[i + 2] >= 161 && data[i + 2] <= 191)
+                    || (data[i + 1] == 190 && data[i + 2] >= 128 && data[i + 2] <= 159)))
+                || (c == 227 && data[i + 1] == 131 && (data[i + 2] == 176 || data[i + 2] == 177))) {
+            n = 3;
+        } else {
+            return None;
+        }
+        if n > 0 {
+            let written_2 = copy(&data, Span { start: i, end: i + n }, &mut out, o);
+            o = match written_2 {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            i += n;
+        }
+    }
+    Some(o)
+}
+
+fn put_literal_message(out: &mut [u8], at: usize, index: u8) -> Option<usize> {
+    if index == 0 {
+        let m = b"Asset balance bucket literal must not be empty";
+        return put_text(&mut out, at, &m);
+    }
+    if index == 1 {
+        let m = b"Asset balance bucket literal must include an account id";
+        return put_text(&mut out, at, &m);
+    }
+    if index == 2 {
+        let m = b"Asset balance bucket literal must use `<base58-asset-definition-id>#<i105-account-id>` with optional `#dataspace:<id>` suffix; canonical asset-definition ids are Base58";
+        return put_text(&mut out, at, &m);
+    }
+    if index == 3 {
+        let m = b"Asset Definition ID must not be empty";
+        return put_text(&mut out, at, &m);
+    }
+    if index == 4 {
+        let m = b"Asset Definition ID must not contain surrounding whitespace";
+        return put_text(&mut out, at, &m);
+    }
+    if index == 5 {
+        let m = b"Asset Definition ID must use unprefixed Base58 format";
+        return put_text(&mut out, at, &m);
+    }
+    if index == 6 {
+        let m = b"Asset Definition ID must be valid Base58";
+        return put_text(&mut out, at, &m);
+    }
+    if index == 7 {
+        let m = b"Asset Definition ID must contain exactly 21 decoded bytes";
+        return put_text(&mut out, at, &m);
+    }
+    if index == 8 {
+        let m = b"Asset Definition ID version is not supported";
+        return put_text(&mut out, at, &m);
+    }
+    if index == 9 {
+        let m = b"Asset Definition ID checksum is invalid";
+        return put_text(&mut out, at, &m);
+    }
+    if index == 10 {
+        let m = b"Asset Definition ID must encode UUIDv4 bytes";
+        return put_text(&mut out, at, &m);
+    }
+    if index == 11 {
+        let m = b"Asset ID scope must use `dataspace:<id>` when present";
+        return put_text(&mut out, at, &m);
+    }
+    if index == 12 {
+        let m = b"Asset ID dataspace scope must be a u64";
+        return put_text(&mut out, at, &m);
+    }
+    None
+}
+
+fn put_error(out: &mut [u8], o: usize, failure: PayloadFailure) -> Option<usize> {
+    if failure.kind == PAYLOAD_NOT_OBJECT {
+        let m = b"ExpectedObjectStart { byte: 0, line: 1, col: 1 }";
+        return put_text(&mut out, o, &m);
+    }
+    if failure.kind == PAYLOAD_MISSING_ASSET {
+        let m = b"MissingField { field: \"asset\" }";
+        return put_text(&mut out, o, &m);
+    }
+    if failure.kind == PAYLOAD_LITERAL {
+        let open = b"Message(\"";
+        let close = b"\")";
+        let written_3 = put_text(&mut out, o, &open);
+        let p = match written_3 {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let written_4 = put_literal_message(&mut out, p, failure.message);
+        let q = match written_4 {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        return put_text(&mut out, q, &close);
+    }
+    if failure.kind == PAYLOAD_ACCOUNT {
+        let m = b"WithPos { msg: \"invalid I105 account identifier\", byte: 0, line: 1, col: 1 }";
+        return put_text(&mut out, o, &m);
+    }
+    // The value starts with an ASCII character other than a quote, which
+    // Rust's char Debug writes as it is.
+    if failure.kind != PAYLOAD_NOT_STRING
+        || failure.found == 39
+        || failure.found == 92
+        || failure.found < 32
+        || failure.found > 126 {
+        return None;
+    }
+    let open = b"UnexpectedCharacter { found: Char('";
+    let found = [failure.found];
+    let byte = b"'), byte: ";
+    let col = b", line: 1, col: ";
+    let close = b" }";
+    let written_5 = put_text(&mut out, o, &open);
+    let mut p = match written_5 {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let written_6 = put_text(&mut out, p, &found);
+    p = match written_6 {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let written_7 = put_text(&mut out, p, &byte);
+    p = match written_7 {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let written_8 = put_number(&mut out, p, failure.at);
+    p = match written_8 {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let written_9 = put_text(&mut out, p, &col);
+    p = match written_9 {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let written_10 = put_number(&mut out, p, failure.at + 1);
+    p = match written_10 {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    put_text(&mut out, p, &close)
+}
+
+pub fn transfer_payload_text(data: &[u8], token: Span, out: &mut [u8]) -> Option<usize> {
+    let name = match permission_name(&data, token) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let json = match permission_json(&data, token) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let transfer = b"CanTransferAsset";
+    if !same(&data, name, &transfer) {
+        return None;
+    }
+    let failure = match transfer_payload_failure(&data, json) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let head = b"Permission { name: \"CanTransferAsset\", payload: Json(\"";
+    let written_11 = put_text(&mut out, 0, &head);
+    let mut o = match written_11 {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let written_12 = put_debug(&data, json, &mut out, o);
+    o = match written_12 {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let middle = b"\") }: Invalid permission payload (Deserialize(";
+    let written_13 = put_text(&mut out, o, &middle);
+    o = match written_13 {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let written = put_error(&mut out, o, failure);
+    o = match written {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let close = b"))";
+    put_text(&mut out, o, &close)
 }
 
 pub fn role_charge(used: usize, fixed: usize, bytes: usize) -> usize {
@@ -2681,6 +3299,65 @@ fn projects(json: &[u8]) -> bool {
         Some(v) => v.end == expected.end && compare(&out, v, &want, expected) == 1,
         None => false,
     }
+}
+fn payload_writes(json: &[u8], expected: &[u8]) -> bool {
+    let mut token = [0u8; 160];
+    let span = transfer_token(&json, &mut token);
+    let mut out = [0u8; 1024];
+    let code = amendment_diagnostic(&token, span);
+    let written = transfer_payload_text(&token, span, &mut out);
+    match written {
+        Some(n) => code == decision_code::TRANSFER_PERMISSION_PAYLOAD
+            && n == expected.len()
+            && compare(&out, Span { start: 0, end: n }, &expected, Span { start: 0, end: n }) == 1,
+        None => false,
+    }
+}
+fn payload_undecided(json: &[u8]) -> bool {
+    let mut token = [0u8; 160];
+    let span = transfer_token(&json, &mut token);
+    let mut out = [0u8; 1024];
+    let written = transfer_payload_text(&token, span, &mut out);
+    amendment_diagnostic(&token, span) == 0 && written == None
+}
+#[test]
+fn transfer_payload_refusals_write_the_initial_executors_texts() {
+    // Expected texts printed by Rust's CanTransferAsset::try_from
+    // (conformance/transfer_payload). The crates that decide them are the
+    // same at the pinned reference c108684daf and at scalable-role-state.
+    let null = b"null";
+    let null_text = b"Permission { name: \x22CanTransferAsset\x22, payload: Json(\x22null\x22) }: Invalid permission payload (Deserialize(ExpectedObjectStart { byte: 0, line: 1, col: 1 }))";
+    let number = b"{\x22a\x22:\x22\xc3\xa9\x22,\x22asset\x22:5}";
+    let number_text = b"Permission { name: \x22CanTransferAsset\x22, payload: Json(\x22{\x5c\x22a\x5c\x22:\x5c\x22\xc3\xa9\x5c\x22,\x5c\x22asset\x5c\x22:5}\x22) }: Invalid permission payload (Deserialize(UnexpectedCharacter { found: Char('5'), byte: 18, line: 1, col: 19 }))";
+    let empty = b"{}";
+    let empty_text = b"Permission { name: \x22CanTransferAsset\x22, payload: Json(\x22{}\x22) }: Invalid permission payload (Deserialize(MissingField { field: \x22asset\x22 }))";
+    let bare = b"{\x22asset\x22:\x22x\x22}";
+    let bare_text = b"Permission { name: \x22CanTransferAsset\x22, payload: Json(\x22{\x5c\x22asset\x5c\x22:\x5c\x22x\x5c\x22}\x22) }: Invalid permission payload (Deserialize(Message(\x22Asset balance bucket literal must include an account id\x22)))";
+    let nobody = b"{\x22asset\x22:\x224duzSgjwqUaRgefhy4TQdnpTCMkF#\x22}";
+    let nobody_text = b"Permission { name: \x22CanTransferAsset\x22, payload: Json(\x22{\x5c\x22asset\x5c\x22:\x5c\x224duzSgjwqUaRgefhy4TQdnpTCMkF#\x5c\x22}\x22) }: Invalid permission payload (Deserialize(WithPos { msg: \x22invalid I105 account identifier\x22, byte: 0, line: 1, col: 1 }))";
+    let padded = b"{\x22asset\x22:\x22 4duzSgjwqUaRgefhy4TQdnpTCMkF #x\x22}";
+    let padded_text = b"Permission { name: \x22CanTransferAsset\x22, payload: Json(\x22{\x5c\x22asset\x5c\x22:\x5c\x22 4duzSgjwqUaRgefhy4TQdnpTCMkF #x\x5c\x22}\x22) }: Invalid permission payload (Deserialize(Message(\x22Asset Definition ID must not contain surrounding whitespace\x22)))";
+    let scope = b"{\x22asset\x22:\x224duzSgjwqUaRgefhy4TQdnpTCMkF#x#dataspace:+\x22}";
+    let scope_text = b"Permission { name: \x22CanTransferAsset\x22, payload: Json(\x22{\x5c\x22asset\x5c\x22:\x5c\x224duzSgjwqUaRgefhy4TQdnpTCMkF#x#dataspace:+\x5c\x22}\x22) }: Invalid permission payload (Deserialize(Message(\x22Asset ID dataspace scope must be a u64\x22)))";
+    let quoted = b"{\x22Z\x22:\x22\x5c\x22\x5c\x5c\x22,\x22asset\x22:[1]}";
+    let quoted_text = b"Permission { name: \x22CanTransferAsset\x22, payload: Json(\x22{\x5c\x22Z\x5c\x22:\x5c\x22\x5c\x5c\x5c\x22\x5c\x5c\x5c\x5c\x5c\x22,\x5c\x22asset\x5c\x22:[1]}\x22) }: Invalid permission payload (Deserialize(UnexpectedCharacter { found: Char('['), byte: 20, line: 1, col: 21 }))";
+    // Rust refuses the account with WithPos, but only its I105 decoder can
+    // judge a non-empty account; an escaped asset and DEL stay undecided too.
+    let account = b"{\x22asset\x22:\x224duzSgjwqUaRgefhy4TQdnpTCMkF#x\x22}";
+    let escaped = b"{\x22asset\x22:\x22\x5cu0001\x22}";
+    let delete = b"{\x22a\x22:\x22\x7f\x22}";
+    let a = payload_writes(&null, &null_text);
+    let b = payload_writes(&number, &number_text);
+    let c = payload_writes(&empty, &empty_text);
+    let d = payload_writes(&bare, &bare_text);
+    let e = payload_writes(&nobody, &nobody_text);
+    let f = payload_writes(&padded, &padded_text);
+    let g = payload_writes(&scope, &scope_text);
+    let h = payload_writes(&quoted, &quoted_text);
+    let i = payload_undecided(&account);
+    let j = payload_undecided(&escaped);
+    let k = payload_undecided(&delete);
+    assert a && b && c && d && e && f && g && h && i && j && k;
 }
 #[test]
 fn transfer_projection_walks_canonical_escapes_in_extras() {

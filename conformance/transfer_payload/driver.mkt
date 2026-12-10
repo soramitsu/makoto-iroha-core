@@ -1,0 +1,137 @@
+use payload::Span;
+use payload::Layout;
+
+fn byte() -> u8
+    uses io
+{
+    match read_byte() {
+        Some(v) => v,
+        None => {
+            assert false;
+            return 0;
+        }
+    }
+}
+
+fn word() -> u32
+    uses io
+{
+    let mut n: u32 = 0;
+    let mut i: u32 = 0;
+    while i < 4
+        decreases 4 - i
+    {
+        let b = byte();
+        n |= (b as u32) << (i * 8);
+        i += 1;
+    }
+    n
+}
+
+// Permission { name: "CanTransferAsset", payload: Json(text) } in the
+// compact layout of a signed instruction.
+fn token(json: &[u8], n: usize, out: &mut [u8]) -> Option<Span> {
+    let name = b"CanTransferAsset";
+    let written_1 = payload::write_length(&mut out, 0, Layout::Compact, 17);
+    let mut at = match written_1 {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let written_2 = payload::write_length(&mut out, at, Layout::Compact, 16);
+    at = match written_2 {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut i: usize = 0;
+    while i < 16
+        decreases 16 - i
+    {
+        out[at + i] = name[i];
+        i += 1;
+    }
+    at += 16;
+    let text = n as u64 + payload::length_size(Layout::Compact, n as u64) as u64;
+    let field = text + payload::length_size(Layout::Compact, text) as u64;
+    let sizes = [field, text, n as u64];
+    let mut k: usize = 0;
+    while k < 3
+        decreases 3 - k
+    {
+        let written_3 = payload::write_length(&mut out, at, Layout::Compact, sizes[k]);
+        at = match written_3 {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        k += 1;
+    }
+    if at > out.len() || n > out.len() - at {
+        return None;
+    }
+    let mut j: usize = 0;
+    while j < n
+        decreases n - j
+    {
+        out[at + j] = json[j];
+        j += 1;
+    }
+    Some(Span { start: 0, end: at + n })
+}
+
+fn main() -> u8
+    uses io
+{
+    let mut cases: usize = 0;
+    while cases < 100000
+        decreases 100000 - cases
+    {
+        let n = word();
+        if n == 4294967295 {
+            return 0;
+        }
+        if n > 8192 {
+            return 1;
+        }
+        let mut json = [0u8; 8192];
+        let mut i: usize = 0;
+        while i < n as usize
+            decreases n as usize - i
+        {
+            json[i] = byte();
+            i += 1;
+        }
+        let mut wire = [0u8; 8300];
+        let written_4 = token(&json, n as usize, &mut wire);
+        let span = match written_4 {
+            Some(v) => v,
+            None => {
+                return 2;
+            }
+        };
+        let mut text = [0u8; 4096];
+        let written = grant_history::transfer_payload_text(&wire, span, &mut text);
+        match written {
+            Some(written) => {
+                let mut j: usize = 0;
+                while j < written
+                    decreases written - j
+                {
+                    print_uint(text[j] as u64);
+                    print_str(" ");
+                    j += 1;
+                }
+            }
+            None => {
+                print_str("-");
+            }
+        }
+        println();
+        cases += 1;
+    }
+    3
+}

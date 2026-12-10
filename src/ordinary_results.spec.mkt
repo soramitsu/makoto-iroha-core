@@ -92,7 +92,9 @@ pub fn write_receipt(
 /// Initial rejects post-genesis code management delegation (165), missing code
 /// management authority (166), direct-only AMX approvals (167) and recognized
 /// normalization failures (169) before role possession (150), token delegation
-/// (151) and duplication or absence (139/140).
+/// (151) and duplication or absence (139/140). A direct grant or revocation of a
+/// CanTransferAsset whose payload Rust refuses also commits 169 before any
+/// authority check; its text is grant_history::transfer_payload_text.
 /// Refusal leaves both destinations untouched.
 pub fn write_output(
     proposal: &[u8],
