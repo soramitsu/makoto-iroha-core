@@ -35,6 +35,21 @@ fn value_stream() -> blake2::Stream {
     h
 }
 
+pub fn value_begin() -> blake2::Stream {
+    value_stream()
+}
+pub fn value_feed(h: &mut blake2::Stream, data: &[u8], start: usize, end: usize) -> bool {
+    if start > end || end > data.len() {
+        return false;
+    }
+    feed(&mut h, &data, start, end);
+    true
+}
+pub fn value_end(h: &blake2::Stream, length: u64) -> [u8; 32] {
+    let mut s = h;
+    word(&mut s, length);
+    finish(&s)
+}
 pub fn value_hash(data: &[u8], start: usize, end: usize) -> Option<[u8; 32]> {
     if start > end || end > data.len() {
         return None;
@@ -811,6 +826,24 @@ pub fn updated_root(
         return None;
     }
     Some(world_root(schema, rows - removed + inserted, &lanes))
+}
+
+#[test]
+fn streamed_value_hash_equals_the_whole_value_hash() {
+    let data = b"\x02\x00\x00\x00\x00\x00\x00\x00\x03abc\x02de";
+    let whole = value_hash(&data, 0, data.len());
+    let mut h = value_begin();
+    let a = value_feed(&mut h, &data, 0, 5);
+    let b = value_feed(&mut h, &data, 5, data.len());
+    let reversed = value_feed(&mut h, &data, 4, 3);
+    let beyond = value_feed(&mut h, &data, 0, data.len() + 1);
+    let refused = reversed || beyond;
+    let streamed = value_end(&h, data.len() as u64);
+    assert a && b && !refused && whole == Some(streamed);
+    let empty = value_begin();
+    let nothing = value_hash(&data, 3, 3);
+    let ended = value_end(&empty, 0);
+    assert nothing == Some(ended);
 }
 
 #[test]

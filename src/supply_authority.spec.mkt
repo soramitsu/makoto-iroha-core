@@ -43,6 +43,15 @@ pub fn roles_original(
     size: usize,
 ) -> bool;
 
+/// Make the World row claim of an account's direct set from its value hash, computed
+/// by the caller over the canonical encoding. None claims an absent row (an empty set).
+pub fn permission_value_row(
+    claims: &mut [u8],
+    index: usize,
+    signer: [u8; 32],
+    value: Option<[u8; 32]>,
+) -> bool;
+
 /// Make the exact World row claim of a locally maintained canonical direct set. An
 /// eight-byte zero count identifies an absent row after its last grant is revoked.
 pub fn permission_row(

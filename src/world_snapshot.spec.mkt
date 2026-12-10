@@ -1,6 +1,12 @@
 use payload::Span;
 /// Hash the native bare Norito value bytes, including the World semantic-value domain and length.
 pub fn value_hash(data: &[u8], start: usize, end: usize) -> Option<[u8; 32]>;
+/// Stream the same value hash over a value that is not held in one buffer: begin, feed
+/// the bytes in order, then end with their total length. Equal bytes give value_hash.
+pub fn value_begin() -> blake2::Stream;
+/// Feed data[start..end]. Refuse an invalid span without changing the stream.
+pub fn value_feed(h: &mut blake2::Stream, data: &[u8], start: usize, end: usize) -> bool;
+pub fn value_end(h: &blake2::Stream, length: u64) -> [u8; 32];
 /// Write a table claim at index into a caller-owned buffer (96 bytes per claim).
 /// A value requests exact membership, and None requests proven absence.
 /// The caller selects a table whose identity and semantics it knows under the pinned schema.

@@ -124,6 +124,22 @@ pub fn role(
 }
 
 #[test]
+fn a_direct_set_claim_from_its_value_hash_equals_the_claim_from_its_bytes() {
+    let set = b"\x01\x00\x00\x00\x00\x00\x00\x00\x03abc";
+    let mut bytes = [0u8; 96];
+    let mut digest = [0u8; 96];
+    let signer = [9u8; 32];
+    let a = permission_row(&mut bytes, 0, signer, &set, Span { start: 0, end: set.len() });
+    let value = world_snapshot::value_hash(&set, 0, set.len());
+    let b = permission_value_row(&mut digest, 0, signer, value);
+    assert a && b && bytes == digest;
+    let empty = [0u8; 8];
+    let c = permission_row(&mut bytes, 0, signer, &empty, Span { start: 0, end: 8 });
+    let d = permission_value_row(&mut digest, 0, signer, None);
+    assert c && d && bytes == digest;
+}
+
+#[test]
 fn incomplete_grant_and_role_cannot_touch_output() {
     let empty = b"";
     let target = Target { kind: Kind::Mint, definition: [0u8; 16], holder: [0u8; 32], chain: 753 };
@@ -239,6 +255,21 @@ pub fn roles_original(
     world_snapshot::verify(&world, used, asset_rows::baseline_schema(), root, &claims, n + 1)
 }
 
+pub fn permission_value_row(
+    claims: &mut [u8],
+    index: usize,
+    signer: [u8; 32],
+    value: Option<[u8; 32]>,
+) -> bool {
+    let key = match signer_key(signer) {
+        Some(k) => k,
+        None => {
+            return false;
+        }
+    };
+    let table = b"world.account_permissions";
+    world_snapshot::claim(&mut claims, index, &table, key, value)
+}
 pub fn permission_row(
     claims: &mut [u8],
     index: usize,
