@@ -218,8 +218,11 @@ pub fn seed_denial(data: &[u8], token: Span) -> Option<u8>;
 pub fn seed_name(data: &[u8], op: Lifecycle, verdict: u8) -> Option<Span>;
 
 /// Project the typed CanTransferAsset payload to its single asset member.
-/// Supported extras are canonical flat strings without escapes, integers,
-/// booleans and null. Refuse other JSON shapes.
+/// Rust's typed decode ignores every other member, so extras may be canonical
+/// strings with the writer's escapes (\" \\ \b \f \n \r \t and lowercase
+/// \u00XX for the other controls), integers, booleans, null, arrays and objects,
+/// with escaped keys ascending by decoded text. The asset member itself must be
+/// a string without escapes. Refuse other JSON shapes.
 /// The caller validates the resulting Global holding and network discriminator.
 /// The Json document admits at most 1048576 UTF-8 bytes and depth 33,
 /// including the root. Extra transfer members follow those limits before
@@ -229,8 +232,8 @@ pub fn normalize_permission(data: &[u8], token: Span, out: &mut [u8]) -> Option<
 /// Initial normalizes before checking possession. The built-in table distinguishes
 /// unconstrained names, null units, governance selectors, exact ASCII domain
 /// and FHE scopes, deployment strings and uppercase provider/gateway digests.
-/// Only a transfer is projected to its typed Global asset. The string projector
-/// accepts sorted flat objects with unescaped strings and simple scalar extras.
+/// Only a transfer is projected to its typed Global asset, as normalize_permission
+/// describes.
 /// Return None for unknown names, unsupported spellings, contract entrypoint
 /// or instance authority, and restricted read revokes with a possible SNS override.
 /// The returned bytes authorize the edit. Duplicate checks, World and events use
