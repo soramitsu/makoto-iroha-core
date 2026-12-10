@@ -1647,23 +1647,46 @@ fn reason_end(
     encoder::seal(&w, &mut out, &schema)
 }
 
-// Whether ours[40..end] occurs contiguously in Rust's output.
+// Whether ours[40..end] is a whole field of Rust's committed output: the
+// field's Compact length followed by exactly these bytes. The written bytes are
+// the transaction's Result (the Err flag and the rejection reason), which Rust
+// commits as one length-delimited field, so a match is byte-for-byte equality
+// with Rust's committed rejection, not a coincidental substring.
 fn occurs_in(rust: &[u8], ours: &[u8; 512], end: usize) -> bool {
-    if end <= 40 || end - 40 > rust.len() {
+    if end <= 40 || end > ours.len() {
         return false;
     }
     let n = end - 40;
+    let mut field = [0u8; 522];
+    let prefixed = payload::write_length(&mut field, 0, Layout::Compact, n as u64);
+    let p = match prefixed {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if p + n > field.len() || p + n > rust.len() {
+        return false;
+    }
+    let mut i = 0usize;
+    while i < n
+        decreases n - i
+    {
+        field[p + i] = ours[40 + i];
+        i += 1;
+    }
+    let size = p + n;
     let mut at = 0usize;
-    while at + n <= rust.len()
+    while at + size <= rust.len()
         decreases rust.len() - at
     {
         let mut k = 0usize;
-        while k < n && rust[at + k] == ours[40 + k]
-            decreases n - k
+        while k < size && rust[at + k] == field[k]
+            decreases size - k
         {
             k += 1;
         }
-        if k == n {
+        if k == size {
             return true;
         }
         at += 1;
