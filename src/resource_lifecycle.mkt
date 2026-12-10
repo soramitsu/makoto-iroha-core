@@ -166,12 +166,13 @@ pub fn account(data: &[u8], wrapped: Span) -> Option<Registration> {
 
 pub fn permits(kind: ResourceKind, verdict: u8) -> bool {
     match kind {
-        ResourceKind::RegisterDomain => verdict == 185,
-        ResourceKind::RemoveDomain => verdict == 186 || verdict == 187,
-        ResourceKind::RemoveAccount => verdict == 186
-            || verdict == 157
-            || verdict == 188
-            || verdict == 189,
+        ResourceKind::RegisterDomain => verdict == decision_code::DOMAIN_REGISTRATION_GENESIS_ONLY,
+        ResourceKind::RemoveDomain => verdict == decision_code::RESOURCE_REMOVAL_DENIED
+            || verdict == decision_code::DOMAIN_MISSING,
+        ResourceKind::RemoveAccount => verdict == decision_code::RESOURCE_REMOVAL_DENIED
+            || verdict == decision_code::ACCOUNT_MISSING
+            || verdict == decision_code::ACCOUNT_OWNS_DEFINITION
+            || verdict == decision_code::ACCOUNT_IS_FEE_SINK,
     }
 }
 
@@ -392,22 +393,28 @@ pub fn associated(
 
 pub fn removal(domain: bool, present: bool, allowed: Option<bool>) -> Option<u8> {
     if domain && !present {
-        return Some(187u8);
+        return Some(decision_code::DOMAIN_MISSING);
     }
     match allowed {
         None => None,
-        Some(v) => if !v { Some(186u8) } else if !present { Some(157u8) } else { Some(1u8) },
+        Some(v) => if !v {
+            Some(decision_code::RESOURCE_REMOVAL_DENIED)
+        } else if !present {
+            Some(decision_code::ACCOUNT_MISSING)
+        } else {
+            Some(1u8)
+        },
     }
 }
 
 #[test]
 fn removal_preserves_lookup_order() {
     let unknown_domain = removal(true, false, None);
-    assert unknown_domain == Some(187u8);
+    assert unknown_domain == Some(decision_code::DOMAIN_MISSING);
     let denied_account = removal(false, false, Some(false));
-    assert denied_account == Some(186u8);
+    assert denied_account == Some(decision_code::RESOURCE_REMOVAL_DENIED);
     let missing_account = removal(false, false, Some(true));
-    assert missing_account == Some(157u8);
+    assert missing_account == Some(decision_code::ACCOUNT_MISSING);
     let unknown_authority = removal(true, true, None);
     assert unknown_authority == None;
     let allowed_account = removal(false, true, Some(true));

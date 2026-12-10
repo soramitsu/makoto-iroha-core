@@ -102,10 +102,10 @@ pub fn grant(data: &[u8], wrapped: Span) -> Option<Grant>;
 /// must independently establish delegation rights over every contained permission.
 /// Applying a grant to an existing member repeats. Revoking a missing assignment fails.
 pub fn membership_verdict(held: bool, assigned: bool, revoke: bool) -> u8
-    ensures !held ==> result == 149
+    ensures !held ==> result == decision_code::ROLE_GRANT_NONMEMBER
     ensures held && assigned == revoke ==> result == 1
-    ensures held && assigned && !revoke ==> result == 147
-    ensures held && !assigned && revoke ==> result == 148;
+    ensures held && assigned && !revoke ==> result == decision_code::ROLE_GRANT_REPEATED
+    ensures held && !assigned && revoke ==> result == decision_code::ROLE_MISSING;
 
 /// Initial reconstructs a new Role from its normalized permissions, ignoring
 /// supplied epoch hints. Sort and collapse identical normalized permissions,
@@ -133,11 +133,11 @@ pub fn role_entries(data: &[u8], row: Span, out: &mut [u8], at: usize) -> Option
 /// the authority over the token using the same rules as a direct grant. Only
 /// then does the current role determine duplicate or absent permission errors.
 pub fn amendment_verdict(held: bool, allowed: bool, present: bool, remove: bool) -> u8
-    ensures !held ==> result == 150
-    ensures held && !allowed ==> result == 151
+    ensures !held ==> result == decision_code::ROLE_MODIFY_NONMEMBER
+    ensures held && !allowed ==> result == decision_code::ROLE_PERMISSION_DENIED
     ensures held && allowed && present == remove ==> result == 1
-    ensures held && allowed && present && !remove ==> result == 139
-    ensures held && allowed && !present && remove ==> result == 140;
+    ensures held && allowed && present && !remove ==> result == decision_code::PERMISSION_REPEATED
+    ensures held && allowed && !present && remove ==> result == decision_code::PERMISSION_MISSING;
 
 /// The new token takes the current block height. Surviving permissions keep
 /// their original epochs, including when another token was removed and reissued.
@@ -192,18 +192,19 @@ pub fn registration_verdict(
     present: bool,
     owner: bool,
 ) -> u8
-    ensures reserved ==> result == 155
+    ensures reserved ==> result == decision_code::ROLE_RESERVED_NAME
     ensures !reserved && seed != 1 ==> result == seed
-    ensures !reserved && seed == 1 && !manager ==> result == 153
-    ensures !reserved && seed == 1 && manager && present ==> result == 152
-    ensures !reserved && seed == 1 && manager && !present && !owner ==> result == 157
+    ensures !reserved && seed == 1 && !manager ==> result == decision_code::ROLE_REGISTER_DENIED
+    ensures !reserved && seed == 1 && manager && present ==> result == decision_code::ROLE_REPEATED
+    ensures !reserved && seed == 1 && manager && !present && !owner
+        ==> result == decision_code::ACCOUNT_MISSING
     ensures (result == 1) == (!reserved && seed == 1 && manager && !present && owner);
 
 /// Removal checks CanManageRoles before existence. Assignment to the role
 /// being removed is neither necessary nor sufficient.
 pub fn deletion_verdict(manager: bool, present: bool) -> u8
-    ensures !manager ==> result == 154
-    ensures manager && !present ==> result == 148
+    ensures !manager ==> result == decision_code::ROLE_UNREGISTER_DENIED
+    ensures manager && !present ==> result == decision_code::ROLE_MISSING
     ensures (result == 1) == (manager && present);
 
 /// Initial accepts the unit CanManageRoles token directly or through a role.
@@ -252,14 +253,25 @@ pub fn amendment_policy(data: &[u8], token: Span) -> u8;
 pub fn amendment_gate(verified: bool, policy: u8, manager: bool, held: bool) -> Option<u8>
     ensures (result == None)
         == (!verified
-            || (policy != 1 && policy != 165 && policy != 166 && policy != 167 && policy != 169))
+            || (policy != 1
+                && policy != decision_code::CODE_MANAGEMENT_GENESIS_ONLY
+                && policy != decision_code::CODE_MANAGEMENT_DENIED
+                && policy != decision_code::AMX_APPROVAL_INDIRECT
+                && policy != decision_code::TRANSFER_PERMISSION_PAYLOAD))
     ensures verified
-        && (policy == 165 || policy == 167 || policy == 169 || (policy == 166 && !manager))
+        && (policy == decision_code::CODE_MANAGEMENT_GENESIS_ONLY
+            || policy == decision_code::AMX_APPROVAL_INDIRECT
+            || policy == decision_code::TRANSFER_PERMISSION_PAYLOAD
+            || (policy == decision_code::CODE_MANAGEMENT_DENIED && !manager))
         ==> result == Some(policy)
-    ensures (result == Some(150u8))
-        == (verified && (policy == 1 || (policy == 166 && manager)) && !held)
+    ensures (result == Some(decision_code::ROLE_MODIFY_NONMEMBER))
+        == (verified
+            && (policy == 1 || (policy == decision_code::CODE_MANAGEMENT_DENIED && manager))
+            && !held)
     ensures (result == Some(1u8))
-        == (verified && (policy == 1 || (policy == 166 && manager)) && held);
+        == (verified
+            && (policy == 1 || (policy == decision_code::CODE_MANAGEMENT_DENIED && manager))
+            && held);
 
 /// Return 169 for the Initial CanTransferAsset null-payload diagnostic.
 /// Zero leaves any other unrecognized normalization failure undecided.

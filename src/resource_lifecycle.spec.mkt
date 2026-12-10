@@ -41,8 +41,10 @@ pub fn associated(
 /// ownership is a key comparison, so absence is disclosed only to an
 /// authorized signer. An undecided lookup cannot authorize a write.
 pub fn removal(domain: bool, present: bool, allowed: Option<bool>) -> Option<u8>
-    ensures (result == Some(187u8)) == (domain && !present)
-    ensures (result == Some(186u8)) == ((!domain || present) && allowed == Some(false))
-    ensures (result == Some(157u8)) == (!domain && !present && allowed == Some(true))
+    ensures (result == Some(decision_code::DOMAIN_MISSING)) == (domain && !present)
+    ensures (result == Some(decision_code::RESOURCE_REMOVAL_DENIED))
+        == ((!domain || present) && allowed == Some(false))
+    ensures (result == Some(decision_code::ACCOUNT_MISSING))
+        == (!domain && !present && allowed == Some(true))
     ensures (result == Some(1u8)) == (present && allowed == Some(true))
     ensures (result == None) == ((!domain || present) && allowed == None);
