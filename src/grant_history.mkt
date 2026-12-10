@@ -2951,8 +2951,11 @@ fn put_number(out: &mut [u8], at: usize, value: usize) -> Option<usize> {
     Some(at + width)
 }
 
-// Rust's str Debug body for a canonical JSON text. Non-ASCII characters
-// outside the checked Latin-1, halfwidth katakana and I105 sets are refused.
+// The str Debug body of a canonical JSON text under the stable rejection text
+// rule (specs/stable_rejection_text.md in the Rust branch): printable ASCII as
+// itself, `"` and `\` escaped, tab, line feed, carriage return and NUL as
+// \t, \n, \r and \0, and every other character as \u{h} with lowercase
+// hexadecimal digits and no leading zeros. Invalid UTF-8 is refused.
 fn put_debug(data: &[u8], json: Span, out: &mut [u8], at: usize) -> Option<usize> {
     let mut o = at;
     let mut i = json.start;
@@ -2960,52 +2963,140 @@ fn put_debug(data: &[u8], json: Span, out: &mut [u8], at: usize) -> Option<usize
         decreases json.end - i
     {
         let c = data[i];
-        let rest = json.end - i;
-        let mut n: usize = 0;
         if c == 34 || c == 92 {
-            if o >= out.len() || out.len() - o < 2 {
-                return None;
-            }
-            out[o] = 92;
-            out[o + 1] = c;
-            o += 2;
+            let pair = [92u8, c];
+            let written = put_text(&mut out, o, &pair);
+            o = match written {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
             i += 1;
         } else if c >= 32 && c < 127 {
-            n = 1;
-        } else if c == 194 && rest >= 2 && (data[i + 1] == 160 || data[i + 1] == 173) {
-            let escaped = if data[i + 1] == 160 { b"\\u{a0}" } else { b"\\u{ad}" };
-            let written_1 = put_text(&mut out, o, &escaped);
-            o = match written_1 {
+            if o >= out.len() {
+                return None;
+            }
+            out[o] = c;
+            o += 1;
+            i += 1;
+        } else if c == 9 || c == 10 || c == 13 || c == 0 {
+            let letter = if c == 9 {
+                116u8
+            } else if c == 10 {
+                110u8
+            } else if c == 13 {
+                114u8
+            } else {
+                48u8
+            };
+            let pair = [92u8, letter];
+            let written = put_text(&mut out, o, &pair);
+            o = match written {
                 Some(v) => v,
                 None => {
                     return None;
                 }
             };
-            i += 2;
-        } else if (c == 194 && rest >= 2 && data[i + 1] >= 161 && data[i + 1] <= 191)
-            || (c == 195 && rest >= 2 && data[i + 1] >= 128 && data[i + 1] <= 191) {
-            n = 2;
-        } else if rest >= 3
-            && ((c == 239
-                && ((data[i + 1] == 189 && data[i + 2] >= 161 && data[i + 2] <= 191)
-                    || (data[i + 1] == 190 && data[i + 2] >= 128 && data[i + 2] <= 159)))
-                || (c == 227 && data[i + 1] == 131 && (data[i + 2] == 176 || data[i + 2] == 177))) {
-            n = 3;
+            i += 1;
         } else {
-            return None;
-        }
-        if n > 0 {
-            let written_2 = copy(&data, Span { start: i, end: i + n }, &mut out, o);
-            o = match written_2 {
+            let decoded = scalar_at(&data, i, json.end);
+            let packed = match decoded {
                 Some(v) => v,
                 None => {
                     return None;
                 }
             };
-            i += n;
+            let width = (packed % 8) as usize;
+            let written = put_unicode_escape(&mut out, o, (packed / 8) as u32);
+            o = match written {
+                Some(v) => v,
+                None => {
+                    return None;
+                }
+            };
+            i += width;
         }
     }
     Some(o)
+}
+
+// The scalar value times eight plus the width of the UTF-8 character at
+// data[i..end]. ASCII bytes decode as themselves; overlong forms, surrogates
+// and values above U+10FFFF are refused.
+fn scalar_at(data: &[u8], i: usize, end: usize) -> Option<u64> {
+    let c = data[i] as u32;
+    let rest = end - i;
+    if c < 128 {
+        return Some(c as u64 * 8 + 1);
+    }
+    let width: usize = if c >= 194 && c <= 223 {
+        2
+    } else if c >= 224 && c <= 239 {
+        3
+    } else if c >= 240 && c <= 244 {
+        4
+    } else {
+        return None;
+    };
+    if rest < width {
+        return None;
+    }
+    let mut value = if width == 2 { c & 31 } else if width == 3 { c & 15 } else { c & 7 };
+    let mut k: usize = 1;
+    while k < width
+        decreases width - k
+    {
+        let next = data[i + k] as u32;
+        if next < 128 || next > 191 {
+            return None;
+        }
+        value = value * 64 + (next & 63);
+        k += 1;
+    }
+    let shortest = if width == 3 {
+        value >= 2048
+    } else if width == 4 {
+        value >= 65536
+    } else {
+        true
+    };
+    if !shortest || (value >= 55296 && value <= 57343) || value > 1114111 {
+        return None;
+    }
+    Some(value as u64 * 8 + width as u64)
+}
+
+// \u{h}: lowercase hexadecimal digits of value without leading zeros.
+fn put_unicode_escape(out: &mut [u8], at: usize, value: u32) -> Option<usize> {
+    let mut digits = [0u8; 8];
+    let mut n: usize = 0;
+    let mut v = value;
+    let mut more = true;
+    while more && n < 8
+        decreases 8 - n
+    {
+        let d = (v % 16) as u8;
+        digits[n] = if d < 10 { 48 + d } else { 87 + d };
+        n += 1;
+        v = v / 16;
+        more = v > 0;
+    }
+    if more || at > out.len() || out.len() - at < n + 4 {
+        return None;
+    }
+    out[at] = 92;
+    out[at + 1] = 117;
+    out[at + 2] = 123;
+    let mut j: usize = 0;
+    while j < n
+        decreases n - j
+    {
+        out[at + 3 + j] = digits[n - 1 - j];
+        j += 1;
+    }
+    out[at + 3 + n] = 125;
+    Some(at + 4 + n)
 }
 
 fn put_literal_message(out: &mut [u8], at: usize, index: u8) -> Option<usize> {
@@ -3323,12 +3414,13 @@ fn payload_undecided(json: &[u8]) -> bool {
 #[test]
 fn transfer_payload_refusals_write_the_initial_executors_texts() {
     // Expected texts printed by Rust's CanTransferAsset::try_from
-    // (conformance/transfer_payload). The crates that decide them are the
-    // same at the pinned reference c108684daf and at scalable-role-state.
+    // (conformance/transfer_payload) under the stable rejection text rule of
+    // scalable-role-state, which writes every non-ASCII character as \u{h}.
+    // The pinned reference c108684daf writes printable non-ASCII text raw.
     let null = b"null";
     let null_text = b"Permission { name: \x22CanTransferAsset\x22, payload: Json(\x22null\x22) }: Invalid permission payload (Deserialize(ExpectedObjectStart { byte: 0, line: 1, col: 1 }))";
     let number = b"{\x22a\x22:\x22\xc3\xa9\x22,\x22asset\x22:5}";
-    let number_text = b"Permission { name: \x22CanTransferAsset\x22, payload: Json(\x22{\x5c\x22a\x5c\x22:\x5c\x22\xc3\xa9\x5c\x22,\x5c\x22asset\x5c\x22:5}\x22) }: Invalid permission payload (Deserialize(UnexpectedCharacter { found: Char('5'), byte: 18, line: 1, col: 19 }))";
+    let number_text = b"Permission { name: \x22CanTransferAsset\x22, payload: Json(\x22{\x5c\x22a\x5c\x22:\x5c\x22\x5cu{e9}\x5c\x22,\x5c\x22asset\x5c\x22:5}\x22) }: Invalid permission payload (Deserialize(UnexpectedCharacter { found: Char('5'), byte: 18, line: 1, col: 19 }))";
     let empty = b"{}";
     let empty_text = b"Permission { name: \x22CanTransferAsset\x22, payload: Json(\x22{}\x22) }: Invalid permission payload (Deserialize(MissingField { field: \x22asset\x22 }))";
     let bare = b"{\x22asset\x22:\x22x\x22}";
@@ -3341,11 +3433,14 @@ fn transfer_payload_refusals_write_the_initial_executors_texts() {
     let scope_text = b"Permission { name: \x22CanTransferAsset\x22, payload: Json(\x22{\x5c\x22asset\x5c\x22:\x5c\x224duzSgjwqUaRgefhy4TQdnpTCMkF#x#dataspace:+\x5c\x22}\x22) }: Invalid permission payload (Deserialize(Message(\x22Asset ID dataspace scope must be a u64\x22)))";
     let quoted = b"{\x22Z\x22:\x22\x5c\x22\x5c\x5c\x22,\x22asset\x22:[1]}";
     let quoted_text = b"Permission { name: \x22CanTransferAsset\x22, payload: Json(\x22{\x5c\x22Z\x5c\x22:\x5c\x22\x5c\x5c\x5c\x22\x5c\x5c\x5c\x5c\x5c\x22,\x5c\x22asset\x5c\x22:[1]}\x22) }: Invalid permission payload (Deserialize(UnexpectedCharacter { found: Char('['), byte: 20, line: 1, col: 21 }))";
+    // Characters whose Debug form differs between Rust 1.95 and 1.99.1
+    // (U+FF9E and U+3164) and DEL are written as \u{h}.
+    let changed = b"{\x22a\x22:\x22\xef\xbe\x9e\xe3\x85\xa4\x7f\x22,\x22asset\x22:5}";
+    let changed_text = b"Permission { name: \x22CanTransferAsset\x22, payload: Json(\x22{\x5c\x22a\x5c\x22:\x5c\x22\x5cu{ff9e}\x5cu{3164}\x5cu{7f}\x5c\x22,\x5c\x22asset\x5c\x22:5}\x22) }: Invalid permission payload (Deserialize(UnexpectedCharacter { found: Char('5'), byte: 23, line: 1, col: 24 }))";
     // Rust refuses the account with WithPos, but only its I105 decoder can
-    // judge a non-empty account; an escaped asset and DEL stay undecided too.
+    // judge a non-empty account; an escaped asset stays undecided too.
     let account = b"{\x22asset\x22:\x224duzSgjwqUaRgefhy4TQdnpTCMkF#x\x22}";
     let escaped = b"{\x22asset\x22:\x22\x5cu0001\x22}";
-    let delete = b"{\x22a\x22:\x22\x7f\x22}";
     let a = payload_writes(&null, &null_text);
     let b = payload_writes(&number, &number_text);
     let c = payload_writes(&empty, &empty_text);
@@ -3356,7 +3451,7 @@ fn transfer_payload_refusals_write_the_initial_executors_texts() {
     let h = payload_writes(&quoted, &quoted_text);
     let i = payload_undecided(&account);
     let j = payload_undecided(&escaped);
-    let k = payload_undecided(&delete);
+    let k = payload_writes(&changed, &changed_text);
     assert a && b && c && d && e && f && g && h && i && j && k;
 }
 #[test]

@@ -84,6 +84,13 @@ def corpus():
         payloads.append('{"a":' + string(chr(c)) + "}")
     for c in list(range(0xFF61, 0xFFA0)) + [0x30F0, 0x30F1, 0x30F2, 0x0301, 0x200B, 0x3000, 0x7F, 0x100]:
         payloads.append('{"a":' + string(chr(c)) + "}")
+    # The characters whose Rust Debug form differs between Rust 1.95 and 1.99.1,
+    # and samples from every UTF-8 width, in a refused payload and beside an
+    # undecodable asset.
+    for c in (0x115F, 0x1160, 0x3164, 0xFF9E, 0xFF9F, 0xFFA0, 0x80, 0x7FF, 0x800, 0xFFFD, 0x10000, 0x1F600,
+              0x10FFFF):
+        payloads.append('{"a":' + string(chr(c)) + "}")
+        payloads.append('{"a":' + string("x" + chr(c)) + ',"asset":5}')
     payloads.append('{"a":"' + "x" * 3000 + '"}')
     payloads.append('{"a":"' + "x" * 1900 + '"}')
     return payloads

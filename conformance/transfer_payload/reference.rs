@@ -23,8 +23,27 @@ fn main() {
             }
             Err(err) => println!(
                 "ERR\t{raw}\t{canonical}\t{}",
-                format!("{permission:?}: Invalid permission payload ({err:?})")
+                format!(
+                    "{}: Invalid permission payload ({})",
+                    ascii(&format!("{permission:?}")),
+                    ascii(&format!("{err:?}"))
+                )
             ),
         }
     }
+}
+
+/// The stable rejection text rule of scalable-role-state (iroha_core
+/// `stable_debug::Ascii`): Debug output with every non-ASCII character as
+/// `\u{h}`, lowercase hexadecimal without leading zeros.
+fn ascii(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        if c.is_ascii() {
+            out.push(c);
+        } else {
+            out.push_str(&format!("\\u{{{:x}}}", u32::from(c)));
+        }
+    }
+    out
 }
