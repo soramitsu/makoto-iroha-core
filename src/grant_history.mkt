@@ -1568,12 +1568,12 @@ pub fn direct_instruction(data: &[u8], wrapped: Span) -> Option<Grant> {
 
 pub fn membership_verdict(held: bool, assigned: bool, revoke: bool) -> u8 {
     if !held {
-        return 149;
+        return decision_code::ROLE_GRANT_NONMEMBER;
     }
     if assigned == revoke {
         return 1;
     }
-    if revoke { 148 } else { 147 }
+    if revoke { decision_code::ROLE_MISSING } else { decision_code::ROLE_GRANT_REPEATED }
 }
 
 pub fn grant(data: &[u8], wrapped: Span) -> Option<Grant> {
@@ -1665,15 +1665,15 @@ pub fn grant(data: &[u8], wrapped: Span) -> Option<Grant> {
 }
 pub fn amendment_verdict(held: bool, allowed: bool, present: bool, remove: bool) -> u8 {
     if !held {
-        return 150;
+        return decision_code::ROLE_MODIFY_NONMEMBER;
     }
     if !allowed {
-        return 151;
+        return decision_code::ROLE_PERMISSION_DENIED;
     }
     if present == remove {
         return 1;
     }
-    if remove { 140 } else { 139 }
+    if remove { decision_code::PERMISSION_MISSING } else { decision_code::PERMISSION_REPEATED }
 }
 pub fn retained_epoch(previous: u64, added: bool, height: u64) -> u64 {
     if added { height } else { previous }
@@ -1797,27 +1797,27 @@ pub fn registration_verdict(
     owner: bool,
 ) -> u8 {
     if reserved {
-        return 155;
+        return decision_code::ROLE_RESERVED_NAME;
     }
     if seed != 1 {
         return seed;
     }
     if !manager {
-        return 153;
+        return decision_code::ROLE_REGISTER_DENIED;
     }
     if present {
-        return 152;
+        return decision_code::ROLE_REPEATED;
     }
     if !owner {
-        return 157;
+        return decision_code::ACCOUNT_MISSING;
     }
     1
 }
 pub fn deletion_verdict(manager: bool, present: bool) -> u8 {
     if !manager {
-        return 154;
+        return decision_code::ROLE_UNREGISTER_DENIED;
     }
-    if present { 1u8 } else { 148 }
+    if present { 1u8 } else { decision_code::ROLE_MISSING }
 }
 fn permission_name(data: &[u8], token: Span) -> Option<Span> {
     let mut r = reader(&data, token);
@@ -1898,28 +1898,28 @@ pub fn seed_denial(data: &[u8], token: Span) -> Option<u8> {
     let burn = b"CanBurnAsset";
     let burns = b"CanBurnAssetWithDefinition";
     if same(&data, name, &metadata) {
-        return Some(156u8);
+        return Some(decision_code::SEED_ACCOUNT_METADATA);
     }
     if same(&data, name, &manage) {
-        return Some(158u8);
+        return Some(decision_code::SEED_MANAGE_ROLES);
     }
     if same(&data, name, &transfer) {
-        return Some(159u8);
+        return Some(decision_code::SEED_TRANSFER_ASSET);
     }
     if same(&data, name, &transfers) {
-        return Some(160u8);
+        return Some(decision_code::SEED_TRANSFER_DEFINITION);
     }
     if same(&data, name, &mint) {
-        return Some(161u8);
+        return Some(decision_code::SEED_MINT_TO_ACCOUNT);
     }
     if same(&data, name, &mints) {
-        return Some(162u8);
+        return Some(decision_code::SEED_MINT_DEFINITION);
     }
     if same(&data, name, &burn) {
-        return Some(163u8);
+        return Some(decision_code::SEED_BURN_ASSET);
     }
     if same(&data, name, &burns) {
-        return Some(164u8);
+        return Some(decision_code::SEED_BURN_DEFINITION);
     }
     None
 }
@@ -2486,13 +2486,13 @@ pub fn amendment_policy(data: &[u8], token: Span) -> u8 {
     let manage = b"CanManageSmartContractCode";
     let prepare = b"CanPrepareAmx";
     if same(&data, name, &grant) {
-        return 165;
+        return decision_code::CODE_MANAGEMENT_GENESIS_ONLY;
     }
     if same(&data, name, &manage) {
-        return 166;
+        return decision_code::CODE_MANAGEMENT_DENIED;
     }
     if same(&data, name, &prepare) {
-        return 167;
+        return decision_code::AMX_APPROVAL_INDIRECT;
     }
     1
 }
@@ -2500,13 +2500,16 @@ pub fn amendment_gate(verified: bool, policy: u8, manager: bool, held: bool) -> 
     if !verified {
         return None;
     }
-    if policy == 165 || policy == 167 || policy == 169 || (policy == 166 && !manager) {
+    if policy == decision_code::CODE_MANAGEMENT_GENESIS_ONLY
+        || policy == decision_code::AMX_APPROVAL_INDIRECT
+        || policy == decision_code::TRANSFER_PERMISSION_PAYLOAD
+        || (policy == decision_code::CODE_MANAGEMENT_DENIED && !manager) {
         return Some(policy);
     }
-    if policy != 1 && policy != 166 {
+    if policy != 1 && policy != decision_code::CODE_MANAGEMENT_DENIED {
         return None;
     }
-    if held { Some(1u8) } else { Some(150u8) }
+    if held { Some(1u8) } else { Some(decision_code::ROLE_MODIFY_NONMEMBER) }
 }
 
 pub fn amendment_diagnostic(data: &[u8], token: Span) -> u8 {
@@ -2524,7 +2527,11 @@ pub fn amendment_diagnostic(data: &[u8], token: Span) -> u8 {
     };
     let transfer = b"CanTransferAsset";
     let null = b"null";
-    if same(&data, name, &transfer) && same(&data, json, &null) { 169u8 } else { 0u8 }
+    if same(&data, name, &transfer) && same(&data, json, &null) {
+        decision_code::TRANSFER_PERMISSION_PAYLOAD
+    } else {
+        0u8
+    }
 }
 
 pub fn role_charge(used: usize, fixed: usize, bytes: usize) -> usize {

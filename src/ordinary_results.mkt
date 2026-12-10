@@ -302,13 +302,15 @@ fn outcome(
     failure_data: Failure,
 ) -> bool {
     let rejected = failure_data.index;
-    if verdict == 180 || verdict == 182 || verdict == 183 {
+    if verdict == decision_code::CALL_OUT_OF_GAS
+        || verdict == decision_code::CALL_PERMISSION_DENIED
+        || verdict == decision_code::CALL_TRAPPED {
         if rejected != 0 || transfer_input::measured_verdict(batch) != Some(verdict) {
             return false;
         }
         return invocation_failure(&mut w, &mut wire, batch.fault);
     }
-    if verdict == 1 {
+    if verdict == decision_code::APPLIED {
         if rejected != 0 {
             return false;
         }
@@ -318,7 +320,7 @@ fn outcome(
     }
     let mut id = Span { start: 0, end: 0 };
     let mut missing_holding = [0u8; 118];
-    if verdict == 181 {
+    if verdict == decision_code::DEPLOYMENT_ALIAS_DENIED {
         if rejected != 3 || batch.count != 3 {
             return false;
         }
@@ -328,17 +330,18 @@ fn outcome(
         if rejected != 1 || batch.count != 3 {
             return false;
         }
-    } else if verdict == 0 || verdict == 130 {
+    } else if verdict == decision_code::OVERDRAWN || verdict == decision_code::FEE_CUSTODY_SHORT {
         if rejected != 0 {
             return false;
         }
     } else {
-        if verdict < 131
-            || (verdict > 167
-                && verdict != 169
-                && verdict != 191
-                && verdict != 184
-                && (verdict < 185 || verdict > 189))
+        if verdict < decision_code::ACCOUNT_REPEATED
+            || (verdict > decision_code::AMX_APPROVAL_INDIRECT
+                && verdict != decision_code::TRANSFER_PERMISSION_PAYLOAD
+                && verdict != decision_code::ROLE_PERMISSION_LIMIT
+                && verdict != decision_code::ACCOUNT_ROLE_LIMIT
+                && (verdict < decision_code::DOMAIN_REGISTRATION_GENESIS_ONLY
+                    || verdict > decision_code::ACCOUNT_IS_FEE_SINK))
             || rejected == 0
             || rejected as usize > batch.count {
             return false;
@@ -365,8 +368,10 @@ fn outcome(
                 if earlier.reserved {
                     return false;
                 }
-            } else if (verdict >= 185 && verdict <= 189)
-                || (verdict == 157 && resource_lifecycle::decode(&proposal, wrapped) != None) {
+            } else if (verdict >= decision_code::DOMAIN_REGISTRATION_GENESIS_ONLY
+                && verdict <= decision_code::ACCOUNT_IS_FEE_SINK)
+                || (verdict == decision_code::ACCOUNT_MISSING
+                    && resource_lifecycle::decode(&proposal, wrapped) != None) {
                 let op = match resource_lifecycle::decode(&proposal, wrapped) {
                     Some(v) => v,
                     None => {
@@ -377,8 +382,11 @@ fn outcome(
                     return false;
                 }
                 id = op.id;
-            } else if (verdict >= 152 && verdict <= 164)
-                || ((verdict == 148 || verdict == 191 || verdict == 184)
+            } else if (verdict >= decision_code::ROLE_REPEATED
+                && verdict <= decision_code::SEED_BURN_DEFINITION)
+                || ((verdict == decision_code::ROLE_MISSING
+                    || verdict == decision_code::ROLE_PERMISSION_LIMIT
+                    || verdict == decision_code::ACCOUNT_ROLE_LIMIT)
                     && grant_history::lifecycle(&proposal, wrapped) != None) {
                 let op = match grant_history::lifecycle(&proposal, wrapped) {
                     Some(v) => v,
@@ -386,12 +394,16 @@ fn outcome(
                         return false;
                     }
                 };
-                if op.remove != (verdict == 148 || verdict == 154)
-                    || op.reserved != (verdict == 155) {
+                if op.remove
+                    != (verdict == decision_code::ROLE_MISSING
+                        || verdict == decision_code::ROLE_UNREGISTER_DENIED)
+                    || op.reserved != (verdict == decision_code::ROLE_RESERVED_NAME) {
                     return false;
                 }
-                id = if verdict == 157 { op.owner } else { op.id };
-                if verdict == 156 || (verdict >= 158 && verdict <= 164) {
+                id = if verdict == decision_code::ACCOUNT_MISSING { op.owner } else { op.id };
+                if verdict == decision_code::SEED_ACCOUNT_METADATA
+                    || (verdict >= decision_code::SEED_MANAGE_ROLES
+                        && verdict <= decision_code::SEED_BURN_DEFINITION) {
                     id = match grant_history::seed_name(&proposal, op, verdict) {
                         Some(v) => v,
                         None => {
@@ -399,47 +411,67 @@ fn outcome(
                         }
                     };
                 }
-            } else if (verdict >= 139 && verdict <= 141)
-                || (verdict >= 147 && verdict <= 151)
-                || (verdict >= 165 && verdict <= 167)
-                || verdict == 169
-                || verdict == 191
-                || verdict == 184 {
+            } else if (verdict >= decision_code::PERMISSION_REPEATED
+                && verdict <= decision_code::PERMISSION_DENIED)
+                || (verdict >= decision_code::ROLE_GRANT_REPEATED
+                    && verdict <= decision_code::ROLE_PERMISSION_DENIED)
+                || (verdict >= decision_code::CODE_MANAGEMENT_GENESIS_ONLY
+                    && verdict <= decision_code::AMX_APPROVAL_INDIRECT)
+                || verdict == decision_code::TRANSFER_PERMISSION_PAYLOAD
+                || verdict == decision_code::ROLE_PERMISSION_LIMIT
+                || verdict == decision_code::ACCOUNT_ROLE_LIMIT {
                 let op = match grant_history::grant(&proposal, wrapped) {
                     Some(v) => v,
                     None => {
                         return false;
                     }
                 };
-                if (verdict == 169
+                if (verdict == decision_code::TRANSFER_PERMISSION_PAYLOAD
                     && (op.kind != GrantKind::Amendment
-                        || grant_history::amendment_diagnostic(&proposal, op.token) != 169))
+                        || grant_history::amendment_diagnostic(&proposal, op.token)
+                            != decision_code::TRANSFER_PERMISSION_PAYLOAD))
                     || (op.kind == GrantKind::Membership)
-                        != ((verdict >= 147 && verdict <= 149) || verdict == 184)
-                    || (verdict == 191 && op.kind != GrantKind::Amendment)
-                    || ((verdict == 191 || verdict == 184) && op.remove)
-                    || (((verdict >= 150 && verdict <= 151) || (verdict >= 165 && verdict <= 167))
+                        != ((verdict >= decision_code::ROLE_GRANT_REPEATED
+                            && verdict <= decision_code::ROLE_GRANT_NONMEMBER)
+                            || verdict == decision_code::ACCOUNT_ROLE_LIMIT)
+                    || (verdict == decision_code::ROLE_PERMISSION_LIMIT
                         && op.kind != GrantKind::Amendment)
-                    || (verdict == 141 && op.kind == GrantKind::Amendment)
-                    || (verdict != 141
-                        && verdict < 149
-                        && op.remove != (verdict == 140 || verdict == 148)) {
+                    || ((verdict == decision_code::ROLE_PERMISSION_LIMIT
+                        || verdict == decision_code::ACCOUNT_ROLE_LIMIT)
+                        && op.remove)
+                    || (((verdict >= decision_code::ROLE_MODIFY_NONMEMBER
+                        && verdict <= decision_code::ROLE_PERMISSION_DENIED)
+                        || (verdict >= decision_code::CODE_MANAGEMENT_GENESIS_ONLY
+                            && verdict <= decision_code::AMX_APPROVAL_INDIRECT))
+                        && op.kind != GrantKind::Amendment)
+                    || (verdict == decision_code::PERMISSION_DENIED
+                        && op.kind == GrantKind::Amendment)
+                    || (verdict != decision_code::PERMISSION_DENIED
+                        && verdict < decision_code::ROLE_GRANT_NONMEMBER
+                        && op.remove
+                            != (verdict == decision_code::PERMISSION_MISSING
+                                || verdict == decision_code::ROLE_MISSING)) {
                     return false;
                 }
                 id = op.token;
-            } else if verdict == 137 || verdict == 138 || (verdict >= 142 && verdict <= 146) {
+            } else if verdict == decision_code::MINT_DENIED
+                || verdict == decision_code::BURN_DENIED
+                || (verdict >= decision_code::TRANSFER_FOREIGN
+                    && verdict <= decision_code::MINT_EXHAUSTED) {
                 let leg = match asset_amount_isi::decode(&proposal, wrapped) {
                     Some(v) => v,
                     None => {
                         return false;
                     }
                 };
-                if verdict == 143 || verdict == 144 {
+                if verdict == decision_code::TRANSFER_ZERO
+                    || verdict == decision_code::TRANSFER_SOURCE_MISSING {
                     if leg.kind != Kind::Transfer
-                        || (leg.amount == quantity::zero()) != (verdict == 143) {
+                        || (leg.amount == quantity::zero())
+                            != (verdict == decision_code::TRANSFER_ZERO) {
                         return false;
                     }
-                    if verdict == 144 {
+                    if verdict == decision_code::TRANSFER_SOURCE_MISSING {
                         missing_holding = match asset_rows::global_asset_id(
                             leg.asset.definition,
                             leg.asset.holder,
@@ -451,26 +483,27 @@ fn outcome(
                         };
                     }
                 }
-                if verdict >= 145
+                if verdict >= decision_code::MINT_ZERO
                     && (leg.kind != Kind::Mint
-                        || (leg.amount == quantity::zero()) != (verdict == 145)) {
+                        || (leg.amount == quantity::zero())
+                            != (verdict == decision_code::MINT_ZERO)) {
                     return false;
                 }
-                if (verdict == 142
+                if (verdict == decision_code::TRANSFER_FOREIGN
                     && (leg.kind != Kind::Transfer || leg.asset.holder == batch.authority))
-                    || (verdict == 137 && leg.kind != Kind::Mint)
-                    || (verdict == 138
+                    || (verdict == decision_code::MINT_DENIED && leg.kind != Kind::Mint)
+                    || (verdict == decision_code::BURN_DENIED
                         && (leg.kind != Kind::Burn || leg.asset.holder == batch.authority)) {
                     return false;
                 }
-            } else if verdict <= 132 {
+            } else if verdict <= decision_code::ACCOUNT_RESERVED_METADATA {
                 let op = match resource_lifecycle::account(&proposal, wrapped) {
                     Some(v) => v,
                     None => {
                         return false;
                     }
                 };
-                if op.restricted != (verdict == 132) {
+                if op.restricted != (verdict == decision_code::ACCOUNT_RESERVED_METADATA) {
                     return false;
                 }
                 id = op.id;
@@ -481,10 +514,12 @@ fn outcome(
                         return false;
                     }
                 };
-                if (verdict == 133 && (op.target == batch.authority || op.remove))
-                    || (verdict == 135 && (op.target == batch.authority || !op.remove))
-                    || (verdict == 136 && (!op.remove || op.native))
-                    || (verdict == 134 && !op.native) {
+                if (verdict == decision_code::METADATA_SET_DENIED
+                    && (op.target == batch.authority || op.remove))
+                    || (verdict == decision_code::METADATA_REMOVE_DENIED
+                        && (op.target == batch.authority || !op.remove))
+                    || (verdict == decision_code::METADATA_KEY_MISSING && (!op.remove || op.native))
+                    || (verdict == decision_code::METADATA_NATIVE_KEY && !op.native) {
                     return false;
                 }
                 id = op.name;
@@ -496,38 +531,43 @@ fn outcome(
     let reason = encoder::begin_field(&mut w, &mut wire);
     encoder::write_tag(&mut w, &mut wire, 2); // Validation
     let validation = encoder::begin_field(&mut w, &mut wire);
-    if verdict == 132
-        || verdict == 133
-        || verdict == 135
-        || verdict == 137
-        || verdict == 138
-        || verdict == 141
-        || verdict == 142
-        || verdict == 169
-        || verdict == 185
-        || verdict == 186
-        || (verdict >= 149 && verdict <= 167 && verdict != 152 && verdict != 157) {
+    if verdict == decision_code::ACCOUNT_RESERVED_METADATA
+        || verdict == decision_code::METADATA_SET_DENIED
+        || verdict == decision_code::METADATA_REMOVE_DENIED
+        || verdict == decision_code::MINT_DENIED
+        || verdict == decision_code::BURN_DENIED
+        || verdict == decision_code::PERMISSION_DENIED
+        || verdict == decision_code::TRANSFER_FOREIGN
+        || verdict == decision_code::TRANSFER_PERMISSION_PAYLOAD
+        || verdict == decision_code::DOMAIN_REGISTRATION_GENESIS_ONLY
+        || verdict == decision_code::RESOURCE_REMOVAL_DENIED
+        || (verdict >= decision_code::ROLE_GRANT_NONMEMBER
+            && verdict <= decision_code::AMX_APPROVAL_INDIRECT
+            && verdict != decision_code::ROLE_REPEATED
+            && verdict != decision_code::ACCOUNT_MISSING) {
         encoder::write_tag(&mut w, &mut wire, 0); // NotPermitted
         let detail = encoder::begin_field(&mut w, &mut wire);
-        if verdict == 185 {
+        if verdict == decision_code::DOMAIN_REGISTRATION_GENESIS_ONLY {
             let message = b"raw domain registration is reserved for genesis; use EnsureAlias";
             encoder::write_string(&mut w, &mut wire, &message);
-        } else if verdict == 186 {
+        } else if verdict == decision_code::RESOURCE_REMOVAL_DENIED {
             let message = b"authority cannot remove this resource";
             encoder::write_string(&mut w, &mut wire, &message);
-        } else if verdict == 132 {
+        } else if verdict == decision_code::ACCOUNT_RESERVED_METADATA {
             let message = b"account registration cannot seed reserved native metadata";
             encoder::write_string(&mut w, &mut wire, &message);
-        } else if verdict == 153 {
+        } else if verdict == decision_code::ROLE_REGISTER_DENIED {
             let message = b"Can't register role";
             encoder::write_string(&mut w, &mut wire, &message);
-        } else if verdict == 154 {
+        } else if verdict == decision_code::ROLE_UNREGISTER_DENIED {
             let message = b"Can't unregister role";
             encoder::write_string(&mut w, &mut wire, &message);
-        } else if verdict == 155 {
+        } else if verdict == decision_code::ROLE_RESERVED_NAME {
             let message = b"reserved multisig role names may not be registered";
             encoder::write_string(&mut w, &mut wire, &message);
-        } else if verdict == 156 || (verdict >= 158 && verdict <= 164) {
+        } else if verdict == decision_code::SEED_ACCOUNT_METADATA
+            || (verdict >= decision_code::SEED_MANAGE_ROLES
+                && verdict <= decision_code::SEED_BURN_DEFINITION) {
             let prefix = b"Can't seed role with permission `";
             encoder::write_length(&mut w, &mut wire, (prefix.len() + id.end - id.start + 1) as u64);
             literal(&mut w, &mut wire, &prefix);
@@ -539,25 +579,26 @@ fn outcome(
                 j += 1;
             }
             encoder::write_word(&mut w, &mut wire, 1, 96);
-        } else if verdict == 165 {
+        } else if verdict == decision_code::CODE_MANAGEMENT_GENESIS_ONLY {
             let message = b"CanGrantSmartContractCodeManagement is only granted or revoked in genesis";
             encoder::write_string(&mut w, &mut wire, &message);
-        } else if verdict == 166 {
+        } else if verdict == decision_code::CODE_MANAGEMENT_DENIED {
             let message = b"granting or revoking CanManageSmartContractCode requires CanGrantSmartContractCodeManagement";
             encoder::write_string(&mut w, &mut wire, &message);
-        } else if verdict == 169 {
+        } else if verdict == decision_code::TRANSFER_PERMISSION_PAYLOAD {
             let message = b"Permission { name: \"CanTransferAsset\", payload: Json(\"null\") }: Invalid permission payload (Deserialize(ExpectedObjectStart { byte: 0, line: 1, col: 1 }))";
             encoder::write_string(&mut w, &mut wire, &message);
-        } else if verdict == 167 {
+        } else if verdict == decision_code::AMX_APPROVAL_INDIRECT {
             let message = b"AMX debit approval requires a direct owner-issued account permission";
             encoder::write_string(&mut w, &mut wire, &message);
-        } else if verdict == 149 {
+        } else if verdict == decision_code::ROLE_GRANT_NONMEMBER {
             let message = b"authority cannot grant or revoke a role it does not hold";
             encoder::write_string(&mut w, &mut wire, &message);
-        } else if verdict == 150 {
+        } else if verdict == decision_code::ROLE_MODIFY_NONMEMBER {
             let message = b"authority cannot modify a role it does not hold";
             encoder::write_string(&mut w, &mut wire, &message);
-        } else if verdict == 141 || verdict == 151 {
+        } else if verdict == decision_code::PERMISSION_DENIED
+            || verdict == decision_code::ROLE_PERMISSION_DENIED {
             let mut token = compact_record::reader(&proposal, id);
             let raw = compact_record::field(&proposal, &mut token);
             let name = match payload::read_string(&proposal, raw.start, raw.end, Layout::Compact) {
@@ -572,14 +613,18 @@ fn outcome(
             let prefix = b"authority cannot grant or revoke ";
             let role = b"role ";
             let suffix = b"permission `";
-            let extra = if verdict == 151 { role.len() } else { 0 };
+            let extra = if verdict == decision_code::ROLE_PERMISSION_DENIED {
+                role.len()
+            } else {
+                0
+            };
             encoder::write_length(
                 &mut w,
                 &mut wire,
                 (prefix.len() + extra + suffix.len() + name.end - name.start + 1) as u64,
             );
             literal(&mut w, &mut wire, &prefix);
-            if verdict == 151 {
+            if verdict == decision_code::ROLE_PERMISSION_DENIED {
                 literal(&mut w, &mut wire, &role);
             }
             literal(&mut w, &mut wire, &suffix);
@@ -591,16 +636,16 @@ fn outcome(
                 i += 1;
             }
             encoder::write_word(&mut w, &mut wire, 1, 96);
-        } else if verdict == 142 {
+        } else if verdict == decision_code::TRANSFER_FOREIGN {
             let message = b"Can't transfer asset: source asset owner must sign the transaction";
             encoder::write_string(&mut w, &mut wire, &message);
-        } else if verdict == 137 {
+        } else if verdict == decision_code::MINT_DENIED {
             let message = b"Can't mint an asset without owning its definition or an exact mint permission";
             encoder::write_string(&mut w, &mut wire, &message);
-        } else if verdict == 138 {
+        } else if verdict == decision_code::BURN_DENIED {
             let message = b"authority cannot burn this resource";
             encoder::write_string(&mut w, &mut wire, &message);
-        } else if verdict == 135 {
+        } else if verdict == decision_code::METADATA_REMOVE_DENIED {
             let message = b"authority cannot remove this metadata";
             encoder::write_string(&mut w, &mut wire, &message);
         } else {
@@ -611,25 +656,34 @@ fn outcome(
     } else {
         encoder::write_tag(&mut w, &mut wire, 2); // InstructionFailed
         let instruction = encoder::begin_field(&mut w, &mut wire);
-        if verdict == 0 {
+        if verdict == decision_code::OVERDRAWN {
             encoder::write_tag(&mut w, &mut wire, 6); // InstructionExecutionError::Math
             word_field(&mut w, &mut wire, 4, 1); // MathError::NotEnoughQuantity
-        } else if verdict == 131 || verdict == 139 || verdict == 147 || verdict == 152 {
+        } else if verdict == decision_code::ACCOUNT_REPEATED
+            || verdict == decision_code::PERMISSION_REPEATED
+            || verdict == decision_code::ROLE_GRANT_REPEATED
+            || verdict == decision_code::ROLE_REPEATED {
             encoder::write_tag(&mut w, &mut wire, 4); // Repetition
             let repeated = encoder::begin_field(&mut w, &mut wire);
             word_field(
                 &mut w,
                 &mut wire,
                 4,
-                if verdict == 131 || verdict == 152 { 3u64 } else { 8u64 },
+                if verdict == decision_code::ACCOUNT_REPEATED
+                    || verdict == decision_code::ROLE_REPEATED {
+                    3u64
+                } else {
+                    8u64
+                },
             );
             let target = encoder::begin_field(&mut w, &mut wire);
             encoder::write_tag(
                 &mut w,
                 &mut wire,
-                if verdict == 139 {
+                if verdict == decision_code::PERMISSION_REPEATED {
                     10u32
-                } else if verdict == 147 || verdict == 152 {
+                } else if verdict == decision_code::ROLE_GRANT_REPEATED
+                    || verdict == decision_code::ROLE_REPEATED {
                     9u32
                 } else {
                     1u32
@@ -645,10 +699,10 @@ fn outcome(
             }
             encoder::finish_field(&mut w, &mut wire, target);
             encoder::finish_field(&mut w, &mut wire, repeated);
-        } else if verdict == 146 {
+        } else if verdict == decision_code::MINT_EXHAUSTED {
             encoder::write_tag(&mut w, &mut wire, 5); // InstructionExecutionError::Mintability
             word_field(&mut w, &mut wire, 4, 0); // MintUnmintable
-        } else if verdict == 144 {
+        } else if verdict == decision_code::TRANSFER_SOURCE_MISSING {
             encoder::write_tag(&mut w, &mut wire, 3); // InstructionExecutionError::Find
             let detail = encoder::begin_field(&mut w, &mut wire);
             encoder::write_tag(&mut w, &mut wire, 0); // FindError::Asset(Box<AssetId>)
@@ -656,23 +710,23 @@ fn outcome(
             encoder::write_field(&mut w, &mut wire, &missing_holding);
             encoder::finish_field(&mut w, &mut wire, boxed);
             encoder::finish_field(&mut w, &mut wire, detail);
-        } else if verdict == 136
-            || verdict == 140
-            || verdict == 148
-            || verdict == 157
-            || verdict == 187 {
+        } else if verdict == decision_code::METADATA_KEY_MISSING
+            || verdict == decision_code::PERMISSION_MISSING
+            || verdict == decision_code::ROLE_MISSING
+            || verdict == decision_code::ACCOUNT_MISSING
+            || verdict == decision_code::DOMAIN_MISSING {
             encoder::write_tag(&mut w, &mut wire, 3); // InstructionExecutionError::Find
             let detail = encoder::begin_field(&mut w, &mut wire);
             encoder::write_tag(
                 &mut w,
                 &mut wire,
-                if verdict == 140 {
+                if verdict == decision_code::PERMISSION_MISSING {
                     12u32
-                } else if verdict == 148 {
+                } else if verdict == decision_code::ROLE_MISSING {
                     11u32
-                } else if verdict == 187 {
+                } else if verdict == decision_code::DOMAIN_MISSING {
                     5u32
-                } else if verdict == 157 {
+                } else if verdict == decision_code::ACCOUNT_MISSING {
                     4u32
                 } else {
                     6u32
@@ -680,7 +734,7 @@ fn outcome(
             );
             // Find::Permission carries Box<Permission>. Its bare encoding wraps the token once.
             let size = (id.end - id.start) as u64;
-            if verdict == 140 {
+            if verdict == decision_code::PERMISSION_MISSING {
                 encoder::write_length(
                     &mut w,
                     &mut wire,
@@ -710,7 +764,7 @@ fn outcome(
         } else {
             encoder::write_tag(&mut w, &mut wire, 10); // InvariantViolation
             let detail = encoder::begin_field(&mut w, &mut wire);
-            if verdict == 181 {
+            if verdict == decision_code::DEPLOYMENT_ALIAS_DENIED {
                 let written = alias_denial(&mut w, &mut wire, &proposal, batch.denied_alias);
                 if !written {
                     return false;
@@ -720,13 +774,14 @@ fn outcome(
                 if !written {
                     return false;
                 }
-            } else if verdict == 145 {
+            } else if verdict == decision_code::MINT_ZERO {
                 let message = b"asset mint amount must be non-zero";
                 encoder::write_string(&mut w, &mut wire, &message);
-            } else if verdict == 143 {
+            } else if verdict == decision_code::TRANSFER_ZERO {
                 let message = b"asset transfer amount must be non-zero";
                 encoder::write_string(&mut w, &mut wire, &message);
-            } else if verdict == 188 || verdict == 189 {
+            } else if verdict == decision_code::ACCOUNT_OWNS_DEFINITION
+                || verdict == decision_code::ACCOUNT_IS_FEE_SINK {
                 let account = match account_id::ed25519_key_at(&proposal, id.start, id.end) {
                     Some(v) => v,
                     None => {
@@ -756,13 +811,13 @@ fn outcome(
                     encoder::write_word(&mut w, &mut wire, 1, text[at] as u64);
                     at += 1;
                 }
-            } else if verdict == 191 {
+            } else if verdict == decision_code::ROLE_PERMISSION_LIMIT {
                 let message = b"role permission limit exceeded";
                 encoder::write_string(&mut w, &mut wire, &message);
-            } else if verdict == 184 {
+            } else if verdict == decision_code::ACCOUNT_ROLE_LIMIT {
                 let message = b"account role limit exceeded";
                 encoder::write_string(&mut w, &mut wire, &message);
-            } else if verdict == 130 {
+            } else if verdict == decision_code::FEE_CUSTODY_SHORT {
                 let message = b"insufficient fee custody balance";
                 encoder::write_string(&mut w, &mut wire, &message);
             } else {
@@ -919,25 +974,43 @@ pub fn add_gas(total: u64, cost: u64) -> Option<u64> {
 
 fn permits_decision(kind: OperationKind, code: u8) -> bool {
     match kind {
-        OperationKind::Transfer => code == 0 || code == 130 || (code >= 142 && code <= 144),
-        OperationKind::Mint => code == 137 || code == 130 || code == 145 || code == 146,
-        OperationKind::Burn => code == 138 || code == 130,
-        OperationKind::Resource => code == 157 || (code >= 185 && code <= 189),
-        OperationKind::Register => code == 131 || code == 132,
-        OperationKind::Metadata => code >= 133 && code <= 136,
-        OperationKind::Permission => code >= 139 && code <= 141,
-        OperationKind::RolePermission => code == 139
-            || code == 140
-            || code == 150
-            || code == 151
-            || (code >= 165 && code <= 167)
-            || code == 169
-            || code == 191,
-        OperationKind::RegisterRole => (code >= 152 && code <= 164 && code != 154)
-            || code == 191
-            || code == 184,
-        OperationKind::UnregisterRole => code == 148 || code == 154,
-        OperationKind::Membership => (code >= 147 && code <= 149) || code == 184,
+        OperationKind::Transfer => code == decision_code::OVERDRAWN
+            || code == decision_code::FEE_CUSTODY_SHORT
+            || (code >= decision_code::TRANSFER_FOREIGN
+                && code <= decision_code::TRANSFER_SOURCE_MISSING),
+        OperationKind::Mint => code == decision_code::MINT_DENIED
+            || code == decision_code::FEE_CUSTODY_SHORT
+            || code == decision_code::MINT_ZERO
+            || code == decision_code::MINT_EXHAUSTED,
+        OperationKind::Burn => code == decision_code::BURN_DENIED
+            || code == decision_code::FEE_CUSTODY_SHORT,
+        OperationKind::Resource => code == decision_code::ACCOUNT_MISSING
+            || (code >= decision_code::DOMAIN_REGISTRATION_GENESIS_ONLY
+                && code <= decision_code::ACCOUNT_IS_FEE_SINK),
+        OperationKind::Register => code == decision_code::ACCOUNT_REPEATED
+            || code == decision_code::ACCOUNT_RESERVED_METADATA,
+        OperationKind::Metadata => code >= decision_code::METADATA_SET_DENIED
+            && code <= decision_code::METADATA_KEY_MISSING,
+        OperationKind::Permission => code >= decision_code::PERMISSION_REPEATED
+            && code <= decision_code::PERMISSION_DENIED,
+        OperationKind::RolePermission => code == decision_code::PERMISSION_REPEATED
+            || code == decision_code::PERMISSION_MISSING
+            || code == decision_code::ROLE_MODIFY_NONMEMBER
+            || code == decision_code::ROLE_PERMISSION_DENIED
+            || (code >= decision_code::CODE_MANAGEMENT_GENESIS_ONLY
+                && code <= decision_code::AMX_APPROVAL_INDIRECT)
+            || code == decision_code::TRANSFER_PERMISSION_PAYLOAD
+            || code == decision_code::ROLE_PERMISSION_LIMIT,
+        OperationKind::RegisterRole => (code >= decision_code::ROLE_REPEATED
+            && code <= decision_code::SEED_BURN_DEFINITION
+            && code != decision_code::ROLE_UNREGISTER_DENIED)
+            || code == decision_code::ROLE_PERMISSION_LIMIT
+            || code == decision_code::ACCOUNT_ROLE_LIMIT,
+        OperationKind::UnregisterRole => code == decision_code::ROLE_MISSING
+            || code == decision_code::ROLE_UNREGISTER_DENIED,
+        OperationKind::Membership => (code >= decision_code::ROLE_GRANT_REPEATED
+            && code <= decision_code::ROLE_GRANT_NONMEMBER)
+            || code == decision_code::ACCOUNT_ROLE_LIMIT,
         OperationKind::Log => false,
         OperationKind::BeaconInstallation => false,
     }

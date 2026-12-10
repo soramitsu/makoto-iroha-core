@@ -42,7 +42,8 @@ pub fn materialize_total(
 pub fn settle_verdict(business: u8, admission_funded: bool, overlay_funded: bool) -> Option<u8>
     ensures !admission_funded ==> result == None
     ensures admission_funded && overlay_funded ==> result == Some(business)
-    ensures admission_funded && !overlay_funded && business == 1 ==> result == Some(130u8)
+    ensures admission_funded && !overlay_funded && business == 1
+        ==> result == Some(decision_code::FEE_CUSTODY_SHORT)
     ensures !overlay_funded && business != 1 ==> result == None
     ensures result == Some(1u8) ==> admission_funded && overlay_funded && business == 1;
 

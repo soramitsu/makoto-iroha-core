@@ -313,5 +313,5 @@ pub fn settle_verdict(business: u8, admission_funded: bool, overlay_funded: bool
     if overlay_funded {
         return Some(business);
     }
-    if business == 1 { Some(130u8) } else { None }
+    if business == 1 { Some(decision_code::FEE_CUSTODY_SHORT) } else { None }
 }

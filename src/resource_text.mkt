@@ -179,12 +179,12 @@ pub fn denial(
     if end > out.len() || i105_account::ed25519_key(&out, start, end, chain as u16) != Some(key) {
         return None;
     }
-    if verdict == 189 {
+    if verdict == decision_code::ACCOUNT_IS_FEE_SINK {
         let suffix = b": it is the committed root fee sink in the original parameter cut";
         let size = append(&mut out, end, &suffix);
         return if size > out.len() { None } else { Some(size) };
     }
-    if verdict != 188 {
+    if verdict != decision_code::ACCOUNT_OWNS_DEFINITION {
         return None;
     }
     let id = append(&mut out, end, &owns);

@@ -637,7 +637,7 @@ pub fn removal(data: &[u8], used: usize, chain: u16, key: [u8; 32]) -> Option<u8
         }
     };
     if sink == key {
-        return Some(189u8);
+        return Some(decision_code::ACCOUNT_IS_FEE_SINK);
     }
     if orig.exemptions || !free(&data, Some(orig.vault), chain, key) {
         return None;
