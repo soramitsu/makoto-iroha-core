@@ -168,8 +168,9 @@ pub struct BusinessAsset {
 }
 
 /// One to 32 ordered Global movements. Ordinary queues use one recipient
-/// (the payer for pure supply changes). Routed queues are transfer-only
-/// and keep the credited owner and both opening holdings per instruction.
+/// (the payer for pure supply changes). Rust ledger-cross interleaves
+/// supply and transfer instructions. A routed leg retains its source
+/// balance and either the credit opening or that asset's supply opening.
 /// A route can select an additional independent definition. Its ID and
 /// incarnation remain zero when absent. The deployed subject's bare
 /// AccountId authorizes every movement. Keep the full coefficient and
@@ -186,6 +187,10 @@ pub struct ContractTransfer {
     kinds: [u8; 32],
     pub additional_asset: [u8; 16],
     pub additional_incarnation: [u8; 32],
+    pub primary_supply_before: quantity::Quantity,
+    pub primary_supply_after: quantity::Quantity,
+    pub additional_supply_before: quantity::Quantity,
+    pub additional_supply_after: quantity::Quantity,
     route_keys: [u8; 1024],
     route_openings: [u8; 4096],
     route_scales: [u32; 64],
@@ -218,13 +223,25 @@ pub fn push_route(
 ) -> bool
     ensures !result ==> effect == old(effect)
     ensures result ==> effect.count as int == old(effect).count as int + 1 && effect.count <= 32;
+/// Retain the exact mint or burn ordinal. Supply changes emit no transfer
+/// transcript and must change both the payer and the selected total equally.
+pub fn push_route_supply(
+    effect: &mut ContractTransfer,
+    operation: MovementKind,
+    amount: quantity::Quantity,
+    additional: bool,
+    balance: quantity::Quantity,
+    supply: quantity::Quantity,
+) -> bool
+    ensures !result ==> effect == old(effect)
+    ensures result ==> effect.count as int == old(effect).count as int + 1 && effect.count <= 32;
 pub fn routed(effect: &ContractTransfer) -> bool;
 pub fn route_recipient(effect: &ContractTransfer, index: usize) -> Option<[u8; 32]>;
 pub fn route_additional(effect: &ContractTransfer, index: usize) -> bool;
 /// Verify the complete route before hashing. Every debit continues the
 /// payer's balance on that definition. Each repeated recipient starts at
 /// the last credit to that same holding. Check the primary payer's actual
-/// endpoints and the direct fee against the unchanged supplies. A route
+/// endpoints, both supply chains and the separate fee burn. A route
 /// spending only the additional definition has equal primary endpoints,
 /// including when the primary is charged the automatic fee afterward.
 pub fn valid_routes(
@@ -234,7 +251,7 @@ pub fn valid_routes(
     facts: Facts,
     shared: bool,
 ) -> bool;
-/// Recover one transfer delta, including the intermediate debit for a
+/// Recover one supply change or transfer delta, including the intermediate debit for a
 /// self-transfer. Call valid_routes before publishing any leg.
 pub fn route_step(
     effect: &ContractTransfer,
