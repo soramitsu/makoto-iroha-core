@@ -155,29 +155,66 @@ pub enum MovementKind {
     Burn,
 }
 
-/// One to 32 ordered Global effects of the same kind. Transfers go from
-/// a signing payer to one recipient. Mints and burns operate on the
-/// payer's own holding. The deployed subject's bare AccountId authorizes
-/// every operation. Keep the full 512-bit coefficient and decimal scale
-/// of each signed quantity.
+/// An independently authenticated Global business definition when fees
+/// use a different currency. The endpoints cover all business changes.
+#[derive(Copy)]
+pub struct BusinessAsset {
+    pub asset: [u8; 16],
+    pub incarnation: [u8; 32],
+    pub supply_before: quantity::Quantity,
+    pub supply_after: quantity::Quantity,
+}
+
+/// One to 32 ordered Global operations on the signing payer's holding.
+/// All transfers pay the same recipient. If there are no transfers the
+/// recipient must be the payer. The deployed subject's bare AccountId
+/// authorizes each instruction. Keep the full 512-bit coefficient and
+/// decimal scale of every signed quantity.
 #[derive(Copy)]
 pub struct ContractTransfer {
+    /// Default kind for push_transfer. Each appended kind is retained.
     pub kind: MovementKind,
     pub subject: [u8; 58],
     pub recipient: [u8; 32],
     pub count: usize,
     pub magnitudes: [u8; 2048],
     pub scales: [u32; 32],
+    kinds: [u8; 32],
 }
 
-/// Empty queues start in transfer mode. Choose the movement kind before
-/// adding quantities and keep it fixed until publication.
 pub fn empty_transfers() -> ContractTransfer
     ensures result.count == 0 && result.kind == MovementKind::Transfer;
 pub fn push_transfer(effect: &mut ContractTransfer, amount: quantity::Quantity) -> bool
     ensures !result ==> effect == old(effect)
     ensures result ==> effect.count as int == old(effect).count as int + 1 && effect.count <= 32;
+/// Append exactly one ordered operation. Reject zero, invalid quantities or overflow.
+pub fn push_movement(
+    effect: &mut ContractTransfer,
+    kind: MovementKind,
+    amount: quantity::Quantity,
+) -> bool
+    ensures !result ==> effect == old(effect)
+    ensures result ==> effect.count as int == old(effect).count as int + 1 && effect.count <= 32;
+pub fn movement_kind(effect: &ContractTransfer, index: usize) -> Option<MovementKind>;
+pub fn has_transfers(effect: &ContractTransfer) -> bool;
 pub fn transfer_amount(effect: &ContractTransfer, index: usize) -> Option<quantity::Quantity>;
+
+/// Advance through a mixed queue in execution order, starting with leg = facts.
+/// The source and destination in facts span all business operations until the
+/// direct fee. If they alias, both pairs have the same physical endpoints.
+/// In leg, a self-transfer exposes the intermediate debit as source_after and
+/// restores the holding as destination_after. Mint and burn affect the source
+/// and never emit a transfer transcript. The last operation must reach both
+/// endpoints and, for a shared currency, the exact fee opening.
+pub fn movement_step(
+    effect: &ContractTransfer,
+    payer: [u8; 32],
+    index: usize,
+    facts: Facts,
+    shared: bool,
+    leg: &mut Facts,
+) -> Option<quantity::Quantity>
+    ensures result == None ==> leg == old(leg);
 
 /// Transfers only. Expand the authenticated endpoints into the next ledger
 /// delta. Start with leg = facts and advance in queue order. For a
@@ -205,6 +242,26 @@ pub fn transfer_step(
 /// the subject binding and direct permission before supplying movement.
 pub fn current_call_frame(
     movement: Option<ContractTransfer>,
+    proposal: &[u8],
+    used: usize,
+    source: Entry,
+    asset: [u8; 16],
+    incarnation: [u8; 32],
+    payer: [u8; 32],
+    amount: quantity::Quantity,
+    facts: Facts,
+    time_ms: u64,
+    permission_root: [u8; 32],
+    out: &mut [u8],
+) -> Option<usize>;
+
+/// As current_call_frame, with the physical holding endpoints specified
+/// by movement_step. None selects the fee currency. A distinct definition
+/// has independently authenticated supply and incarnation. A failed call
+/// retains only the payer's direct fee, leaving business supply unchanged.
+pub fn current_asset_frame(
+    movement: Option<ContractTransfer>,
+    business: Option<BusinessAsset>,
     proposal: &[u8],
     used: usize,
     source: Entry,

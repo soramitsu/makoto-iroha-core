@@ -830,7 +830,7 @@ fn signed_fee(
                 || batch.fee_asset != asset
                 || !quantity::at_most(amount, batch.fee_limit)
                 || (transfer_input::deployment(&data, batch) == None
-                    && transfer_input::transfer_grant(&data, batch) == None) {
+                    && transfer_input::asset_grants(&data, batch) == None) {
                 return false;
             }
             let mut signed = compact_record::reader(&data, envelope);
@@ -856,10 +856,21 @@ pub fn empty_transfers() -> ContractTransfer {
         count: 0,
         magnitudes: [0u8; 2048],
         scales: [0u32; 32],
+        kinds: [0u8; 32],
     }
 }
 
 pub fn push_transfer(effect: &mut ContractTransfer, amount: quantity::Quantity) -> bool {
+    let kind = effect.kind;
+    let saved = push_movement(&mut effect, kind, amount);
+    saved
+}
+
+pub fn push_movement(
+    effect: &mut ContractTransfer,
+    kind: MovementKind,
+    amount: quantity::Quantity,
+) -> bool {
     if effect.count >= effect.scales.len()
         || !quantity::valid(amount)
         || amount == quantity::zero() {
@@ -873,8 +884,41 @@ pub fn push_transfer(effect: &mut ContractTransfer, amount: quantity::Quantity) 
         i += 1;
     }
     effect.scales[effect.count] = amount.scale;
+    effect.kinds[effect.count] = match kind {
+        MovementKind::Transfer => 1u8,
+        MovementKind::Mint => 2u8,
+        MovementKind::Burn => 3u8,
+    };
     effect.count += 1;
     true
+}
+
+pub fn movement_kind(effect: &ContractTransfer, index: usize) -> Option<MovementKind> {
+    if index >= effect.count || effect.count > effect.kinds.len() {
+        return None;
+    }
+    match effect.kinds[index] {
+        1 => Some(MovementKind::Transfer),
+        2 => Some(MovementKind::Mint),
+        3 => Some(MovementKind::Burn),
+        _ => None,
+    }
+}
+
+pub fn has_transfers(effect: &ContractTransfer) -> bool {
+    if effect.count > effect.kinds.len() {
+        return false;
+    }
+    let mut i = 0usize;
+    while i < effect.count
+        decreases effect.count - i
+    {
+        if effect.kinds[i] == 1 {
+            return true;
+        }
+        i += 1;
+    }
+    false
 }
 
 pub fn transfer_amount(effect: &ContractTransfer, index: usize) -> Option<quantity::Quantity> {
@@ -893,16 +937,20 @@ pub fn transfer_amount(effect: &ContractTransfer, index: usize) -> Option<quanti
     if quantity::valid(q) && q != quantity::zero() { Some(q) } else { None }
 }
 
-pub fn transfer_step(
+pub fn movement_step(
     effect: &ContractTransfer,
     payer: [u8; 32],
     index: usize,
     facts: Facts,
+    shared: bool,
     leg: &mut Facts,
 ) -> Option<quantity::Quantity> {
-    if effect.kind != MovementKind::Transfer {
-        return None;
-    }
+    let kind = match movement_kind(&effect, index) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
     let amount = match transfer_amount(&effect, index) {
         Some(v) => v,
         None => {
@@ -910,6 +958,9 @@ pub fn transfer_step(
         }
     };
     let same = payer == effect.recipient;
+    if same && facts.source_before != facts.destination_before {
+        return None;
+    }
     let from = if index == 0 {
         facts.source_before
     } else if same {
@@ -918,50 +969,103 @@ pub fn transfer_step(
         leg.source_after
     };
     let to = if index == 0 { facts.destination_before } else { leg.destination_after };
-    // The executor already checked the definition's scale. The source
-    // journal still verifies each debit and credit at full precision.
-    let changed = match asset_balance::transfer(Some(from), Some(to), amount, same, 28) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
+    let mut step: Facts = leg;
+    step.source_before = from;
+    if kind == MovementKind::Transfer {
+        // The executor has already authenticated the definition's scale.
+        let changed = match asset_balance::transfer(Some(from), Some(to), amount, same, 28) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        step.source_after = changed.debited;
+        step.destination_before = changed.credit_before;
+        step.destination_after = changed.destination;
+    } else {
+        let change = if kind == MovementKind::Mint {
+            quantity::checked_add(from, amount)
+        } else {
+            quantity::checked_sub(from, amount)
+        };
+        step.source_after = match change {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        step.destination_before = to;
+        step.destination_after = if same { step.source_after } else { to };
+    }
+    let ending = if same { step.destination_after } else { step.source_after };
     if index + 1 == effect.count
-        && (changed.debited != facts.source_after
-            || changed.destination != facts.destination_after
-            || (same && changed.credit_before != facts.destination_before)
-            || changed.source != facts.fee_before) {
+        && (ending != facts.source_after
+            || step.destination_after != facts.destination_after
+            || (shared && ending != facts.fee_before)) {
         return None;
     }
-    leg.source_before = from;
-    leg.source_after = changed.debited;
-    leg.destination_before = changed.credit_before;
-    leg.destination_after = changed.destination;
+    leg = step;
     Some(amount)
 }
 
-fn current_transfers(
+pub fn transfer_step(
+    effect: &ContractTransfer,
+    payer: [u8; 32],
+    index: usize,
+    facts: Facts,
+    leg: &mut Facts,
+) -> Option<quantity::Quantity> {
+    if movement_kind(&effect, index) != Some(MovementKind::Transfer) {
+        return None;
+    }
+    let same = payer == effect.recipient;
+    let mut physical = facts;
+    if same {
+        physical.source_after = facts.destination_after;
+        physical.destination_before = facts.source_before;
+    }
+    let mut step: Facts = leg;
+    let next = movement_step(&effect, payer, index, physical, true, &mut step);
+    if next == None
+        || (same
+            && index + 1 == effect.count
+            && (step.source_after != facts.source_after
+                || step.destination_before != facts.destination_before)) {
+        return None;
+    }
+    leg = step;
+    next
+}
+
+fn current_movements(
     journal: &mut Journal,
-    asset: [u8; 16],
-    incarnation: [u8; 32],
+    business: BusinessAsset,
+    shared: bool,
     payer: [u8; 32],
     effect: &ContractTransfer,
     facts: Facts,
     out: &mut [u8],
 ) -> bool {
-    if effect.count == 0 || effect.count > 32 {
+    if effect.count == 0
+        || effect.count > effect.scales.len()
+        || (business.incarnation[31] & 1) == 0
+        || (effect.recipient != payer && !has_transfers(&effect)) {
         return false;
     }
-    let source = match asset_rows::current_global_asset_id(asset, payer) {
+    let source = match asset_rows::current_global_asset_id(business.asset, payer) {
         Some(v) => v,
         None => {
             return false;
         }
     };
-    let destination = match asset_rows::current_global_asset_id(asset, effect.recipient) {
-        Some(v) => v,
-        None => {
-            return false;
+    let destination = if effect.recipient == payer {
+        source
+    } else {
+        match asset_rows::current_global_asset_id(business.asset, effect.recipient) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
         }
     };
     let mut from = [0u8; 58];
@@ -975,19 +1079,51 @@ fn current_transfers(
         i += 1;
     }
     let authority_hash = authority(&effect.subject);
+    let mut total = business.supply_before;
     let mut leg = facts;
     let mut i = 0usize;
     while i < effect.count
         decreases effect.count - i
     {
-        let next = transfer_step(&effect, payer, i, facts, &mut leg);
+        let next = movement_step(&effect, payer, i, facts, shared, &mut leg);
         let q = match next {
             Some(v) => v,
             None => {
                 return false;
             }
         };
-        let binding = match transfer_context(&effect.subject, &source, &destination, q) {
+        let kind = match movement_kind(&effect, i) {
+            Some(v) => match v {
+                MovementKind::Transfer => Kind::Transfer,
+                MovementKind::Mint => Kind::Mint,
+                MovementKind::Burn => Kind::Burn,
+            },
+            None => {
+                return false;
+            }
+        };
+        let mut before = leg.destination_before;
+        let mut after = leg.destination_after;
+        let context = if kind == Kind::Transfer {
+            transfer_context(&effect.subject, &source, &destination, q)
+        } else {
+            let mint = kind == Kind::Mint;
+            let changed = if mint {
+                quantity::checked_add(total, q)
+            } else {
+                quantity::checked_sub(total, q)
+            };
+            before = total;
+            total = match changed {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+            after = total;
+            supply_context(&effect.subject, &source, q, mint, false)
+        };
+        let binding = match context {
             Some(v) => v,
             None => {
                 return false;
@@ -995,8 +1131,8 @@ fn current_transfers(
         };
         let made = encode_effect(
             &mut journal,
-            asset,
-            incarnation,
+            business.asset,
+            business.incarnation,
             authority_hash,
             binding,
             &from,
@@ -1004,9 +1140,9 @@ fn current_transfers(
             q,
             leg.source_before,
             leg.source_after,
-            leg.destination_before,
-            leg.destination_after,
-            Kind::Transfer,
+            before,
+            after,
+            kind,
             &mut out,
         );
         if made == None {
@@ -1014,63 +1150,7 @@ fn current_transfers(
         }
         i += 1;
     }
-    true
-}
-
-fn current_supplies(
-    journal: &mut Journal,
-    asset: [u8; 16],
-    incarnation: [u8; 32],
-    payer: [u8; 32],
-    effect: &ContractTransfer,
-    facts: Facts,
-    preburn: quantity::Quantity,
-    out: &mut [u8],
-) -> bool {
-    if effect.count == 0
-        || effect.count > effect.scales.len()
-        || effect.recipient != payer
-        || effect.kind == MovementKind::Transfer {
-        return false;
-    }
-    let mint = effect.kind == MovementKind::Mint;
-    let mut balance = facts.source_before;
-    let mut total = facts.supply_before;
-    let mut i = 0usize;
-    while i < effect.count
-        decreases effect.count - i
-    {
-        let q = match transfer_amount(&effect, i) {
-            Some(v) => v,
-            None => {
-                return false;
-            }
-        };
-        let change = match supply_step(balance, total, q, mint) {
-            Some(v) => v,
-            None => {
-                return false;
-            }
-        };
-        let made = append_current_supply(
-            &mut journal,
-            asset,
-            incarnation,
-            payer,
-            Some(effect.subject),
-            q,
-            change,
-            mint,
-            &mut out,
-        );
-        if made == None {
-            return false;
-        }
-        balance = change.balance_after;
-        total = change.supply_after;
-        i += 1;
-    }
-    balance == facts.fee_before && total == preburn
+    total == business.supply_after
 }
 
 pub fn current_fee_frame(
@@ -1117,6 +1197,68 @@ pub fn current_call_frame(
     permission_root: [u8; 32],
     out: &mut [u8],
 ) -> Option<usize> {
+    // Normalize the original same-currency transfer and supply facts.
+    let mut physical = facts;
+    match movement {
+        Some(effect) => {
+            if effect.recipient == payer {
+                if has_transfers(&effect) {
+                    if effect.count == 0 {
+                        return None;
+                    }
+                    let last = match transfer_amount(&effect, effect.count - 1) {
+                        Some(v) => v,
+                        None => {
+                            return None;
+                        }
+                    };
+                    if quantity::checked_sub(facts.destination_after, last)
+                        != Some(facts.source_after)
+                        || facts.destination_before != facts.source_after {
+                        return None;
+                    }
+                } else {
+                    physical.destination_after = facts.fee_before;
+                }
+                physical.source_after = facts.fee_before;
+                physical.destination_before = facts.source_before;
+            }
+        }
+        None => {}
+    }
+    let n = current_asset_frame(
+        movement,
+        None,
+        &proposal,
+        used,
+        source,
+        asset,
+        incarnation,
+        payer,
+        amount,
+        physical,
+        time_ms,
+        permission_root,
+        &mut out,
+    );
+    n
+}
+
+pub fn current_asset_frame(
+    movement: Option<ContractTransfer>,
+    business: Option<BusinessAsset>,
+    proposal: &[u8],
+    used: usize,
+    source: Entry,
+    asset: [u8; 16],
+    incarnation: [u8; 32],
+    payer: [u8; 32],
+    amount: quantity::Quantity,
+    facts: Facts,
+    time_ms: u64,
+    permission_root: [u8; 32],
+    out: &mut [u8],
+) -> Option<usize> {
     if !valid(source) || out.len() < 164 || !quantity::valid(amount) || amount == quantity::zero() {
         return None;
     }
@@ -1147,7 +1289,16 @@ pub fn current_call_frame(
             return None;
         }
     };
-    let journal = match call_journal(movement, source, asset, incarnation, payer, amount, facts) {
+    let journal = match call_journal(
+        movement,
+        business,
+        source,
+        asset,
+        incarnation,
+        payer,
+        amount,
+        facts,
+    ) {
         Some(v) => v,
         None => {
             return None;
@@ -1164,6 +1315,7 @@ pub fn current_call_frame(
 
 fn call_journal(
     movement: Option<ContractTransfer>,
+    business: Option<BusinessAsset>,
     source: Entry,
     asset: [u8; 16],
     incarnation: [u8; 32],
@@ -1174,10 +1326,19 @@ fn call_journal(
     let mut journal = begin(source);
     let mut frame = [0u8; 1024];
     let mut charge = facts;
+    match business {
+        Some(other) => {
+            if other.asset == asset
+                || (other.incarnation[31] & 1) == 0
+                || (movement == None && other.supply_before != other.supply_after) {
+                return None;
+            }
+        }
+        None => {}
+    }
     match movement {
         Some(effect) => {
-            let subject = account_commitment::read(&effect.subject, 0, 58, Layout::Compact);
-            let id = match subject {
+            let id = match account_commitment::read(&effect.subject, 0, 58, Layout::Compact) {
                 Some(v) => v,
                 None => {
                     return None;
@@ -1186,42 +1347,37 @@ fn call_journal(
             if id[0] != 20 {
                 return None;
             }
-            if effect.kind == MovementKind::Transfer {
-                let made = current_transfers(
-                    &mut journal,
-                    asset,
-                    incarnation,
-                    payer,
-                    &effect,
-                    facts,
-                    &mut frame,
-                );
-                if !made {
-                    return None;
-                }
-            } else {
-                // Recover the boundary between the contract's supply
-                // changes and the caller's fee, then verify each delta.
-                let total = match quantity::checked_add(facts.supply_after, amount) {
-                    Some(v) => v,
-                    None => {
-                        return None;
+            let selected = match business {
+                Some(distinct) => distinct,
+                None => {
+                    // A shared asset's closing supply already includes the
+                    // direct fee. Recover the total after all business legs.
+                    let total = match quantity::checked_add(facts.supply_after, amount) {
+                        Some(v) => v,
+                        None => {
+                            return None;
+                        }
+                    };
+                    charge.supply_before = total;
+                    BusinessAsset {
+                        asset: asset,
+                        incarnation: incarnation,
+                        supply_before: facts.supply_before,
+                        supply_after: total,
                     }
-                };
-                let made = current_supplies(
-                    &mut journal,
-                    asset,
-                    incarnation,
-                    payer,
-                    &effect,
-                    facts,
-                    total,
-                    &mut frame,
-                );
-                if !made {
-                    return None;
                 }
-                charge.supply_before = total;
+            };
+            let made = current_movements(
+                &mut journal,
+                selected,
+                business == None,
+                payer,
+                &effect,
+                facts,
+                &mut frame,
+            );
+            if !made {
+                return None;
             }
         }
         None => {}
@@ -1697,6 +1853,7 @@ fn the_contract_authorizes_the_debit_while_the_caller_owns_it() {
         let b = push_transfer(&mut queue, if order == 0 { second } else { q });
         let recorded = call_journal(
             Some(queue),
+            None,
             entry,
             definition,
             incarnation,
@@ -1744,43 +1901,43 @@ fn supply_checks_the_business_delta_and_the_fee_separately() {
         // The mint outweighs the fee, so supply increases across the call.
         let facts = Facts {
             source_before: quantity::from_u64(100),
-            source_after: quantity::zero(),
-            destination_before: quantity::zero(),
-            destination_after: quantity::zero(),
+            source_after: quantity::from_u64(if i == 0 { 130 } else { 70 }),
+            destination_before: quantity::from_u64(100),
+            destination_after: quantity::from_u64(if i == 0 { 130 } else { 70 }),
             fee_before: quantity::from_u64(if i == 0 { 130 } else { 70 }),
             fee_after: quantity::from_u64(if i == 0 { 123 } else { 63 }),
             supply_before: quantity::from_u64(1100),
             supply_after: quantity::from_u64(if i == 0 { 1123 } else { 1063 }),
         };
-        let made = call_journal(Some(op), entry, asset, epoch, payer, fee, facts);
+        let made = call_journal(Some(op), None, entry, asset, epoch, payer, fee, facts);
         let ok = match made {
             Some(journal) => journal.count == 2,
             None => false,
         };
         let mut leg = facts;
         let transfer = transfer_step(&op, payer, 0, facts, &mut leg);
-        let fee_only = call_journal(None, entry, asset, epoch, payer, fee, facts);
+        let fee_only = call_journal(None, None, entry, asset, epoch, payer, fee, facts);
         assert ok && transfer == None && leg == facts && fee_only == None;
         let mut bad = facts;
         bad.supply_after = quantity::from_u64(1093);
-        let stale = call_journal(Some(op), entry, asset, epoch, payer, fee, bad);
+        let stale = call_journal(Some(op), None, entry, asset, epoch, payer, fee, bad);
         bad = facts;
         bad.source_before = quantity::from_u64(101);
-        let opening = call_journal(Some(op), entry, asset, epoch, payer, fee, bad);
+        let opening = call_journal(Some(op), None, entry, asset, epoch, payer, fee, bad);
         bad = facts;
         bad.fee_after = facts.fee_before;
-        let missing = call_journal(Some(op), entry, asset, epoch, payer, fee, bad);
+        let missing = call_journal(Some(op), None, entry, asset, epoch, payer, fee, bad);
         assert stale == None && opening == None && missing == None;
         let mut invalid = op;
         invalid.count = 2;
-        let extra = call_journal(Some(invalid), entry, asset, epoch, payer, fee, facts);
+        let extra = call_journal(Some(invalid), None, entry, asset, epoch, payer, fee, facts);
         invalid = op;
         invalid.recipient[0] ^= 1;
-        let wrong = call_journal(Some(invalid), entry, asset, epoch, payer, fee, facts);
+        let wrong = call_journal(Some(invalid), None, entry, asset, epoch, payer, fee, facts);
         invalid = op;
         invalid.subject[8] = 4;
         invalid.subject[9] = 1;
-        let signer = call_journal(Some(invalid), entry, asset, epoch, payer, fee, facts);
+        let signer = call_journal(Some(invalid), None, entry, asset, epoch, payer, fee, facts);
         assert extra == None && wrong == None && signer == None;
         i += 1;
     }
@@ -1809,9 +1966,9 @@ fn each_supply_instruction_opens_at_the_previous_effect_and_precedes_the_fee() {
         op.kind = if i == 0 { MovementKind::Mint } else { MovementKind::Burn };
         let facts = Facts {
             source_before: quantity::from_u64(100),
-            source_after: quantity::zero(),
-            destination_before: quantity::zero(),
-            destination_after: quantity::zero(),
+            source_after: quantity::from_u64(if i == 0 { 147 } else { 53 }),
+            destination_before: quantity::from_u64(100),
+            destination_after: quantity::from_u64(if i == 0 { 147 } else { 53 }),
             fee_before: quantity::from_u64(if i == 0 { 147 } else { 53 }),
             fee_after: quantity::from_u64(if i == 0 { 140 } else { 46 }),
             supply_before: quantity::from_u64(1100),
@@ -1825,7 +1982,16 @@ fn each_supply_instruction_opens_at_the_previous_effect_and_precedes_the_fee() {
             op.count = 0;
             let a = push_transfer(&mut op, quantity::from_u64(if order == 0 { 30 } else { 17 }));
             let b = push_transfer(&mut op, quantity::from_u64(if order == 0 { 17 } else { 30 }));
-            let actual = match call_journal(Some(op), entry, asset, epoch, payer, fee, facts) {
+            let actual = match call_journal(
+                Some(op),
+                None,
+                entry,
+                asset,
+                epoch,
+                payer,
+                fee,
+                facts,
+            ) {
                 Some(v) => {
                     assert v.count == 3;
                     effects(v)
@@ -1839,14 +2005,14 @@ fn each_supply_instruction_opens_at_the_previous_effect_and_precedes_the_fee() {
         // A single combined amount has the same endpoint but a different journal.
         op.count = 0;
         let kept = push_transfer(&mut op, quantity::from_u64(47));
-        let combined = match call_journal(Some(op), entry, asset, epoch, payer, fee, facts) {
+        let combined = match call_journal(Some(op), None, entry, asset, epoch, payer, fee, facts) {
             Some(v) => effects(v),
             None => None,
         };
         assert kept && combined != None && combined != first;
 
         op.count = 33;
-        let over = call_journal(Some(op), entry, asset, epoch, payer, fee, facts);
+        let over = call_journal(Some(op), None, entry, asset, epoch, payer, fee, facts);
         assert over == None;
         i += 1;
     }
@@ -2050,9 +2216,9 @@ fn rust_contract_supply_and_caller_burn_commit_two_distinct_authorities() {
         let after_fee = before_fee - fee;
         let facts = Facts {
             source_before: quantity::from_u64(999177),
-            source_after: quantity::zero(),
-            destination_before: quantity::zero(),
-            destination_after: quantity::zero(),
+            source_after: quantity::from_u64(before_fee),
+            destination_before: quantity::from_u64(999177),
+            destination_after: quantity::from_u64(before_fee),
             fee_before: quantity::from_u64(before_fee),
             fee_after: quantity::from_u64(after_fee),
             supply_before: quantity::from_u64(1000177),
@@ -2072,7 +2238,16 @@ fn rust_contract_supply_and_caller_burn_commit_two_distinct_authorities() {
             assert second;
         }
         let charge = quantity::from_u64(fee);
-        let journal = match call_journal(Some(op), entry, asset, epoch, payer, charge, facts) {
+        let journal = match call_journal(
+            Some(op),
+            None,
+            entry,
+            asset,
+            epoch,
+            payer,
+            charge,
+            facts,
+        ) {
             Some(v) => v,
             None => {
                 assert false;
@@ -2083,7 +2258,16 @@ fn rust_contract_supply_and_caller_burn_commit_two_distinct_authorities() {
         assert kept && journal.count as usize == op.count + 1 && actual == Some(expected);
         if i == 0 {
             op.subject[57] ^= 2;
-            let other = match call_journal(Some(op), entry, asset, epoch, payer, charge, facts) {
+            let other = match call_journal(
+                Some(op),
+                None,
+                entry,
+                asset,
+                epoch,
+                payer,
+                charge,
+                facts,
+            ) {
                 Some(v) => effects(v),
                 None => None,
             };
@@ -2091,4 +2275,201 @@ fn rust_contract_supply_and_caller_burn_commit_two_distinct_authorities() {
         }
         i += 1;
     }
+}
+
+#[test]
+fn a_mint_can_fund_a_later_debit_but_not_an_earlier_one() {
+    let owner = [11u8; 32];
+    let mut op = empty_transfers();
+    op.recipient = [13u8; 32];
+    let thirty = quantity::from_u64(30);
+    let paid = quantity::from_u64(1017);
+    let nine = quantity::from_u64(9);
+    let a = push_movement(&mut op, MovementKind::Mint, thirty);
+    let b = push_movement(&mut op, MovementKind::Transfer, paid);
+    let c = push_movement(&mut op, MovementKind::Burn, nine);
+    let has = has_transfers(&op);
+    let first = movement_kind(&op, 0);
+    let last = movement_kind(&op, 2);
+    let tail = movement_kind(&op, 3);
+    assert a
+        && b
+        && c
+        && has
+        && first == Some(MovementKind::Mint)
+        && last == Some(MovementKind::Burn)
+        && tail == None;
+    let facts = Facts {
+        source_before: quantity::from_u64(1000),
+        source_after: quantity::from_u64(4),
+        destination_before: quantity::from_u64(17),
+        destination_after: quantity::from_u64(1034),
+        fee_before: quantity::from_u64(100),
+        fee_after: quantity::from_u64(93),
+        supply_before: quantity::from_u64(700),
+        supply_after: quantity::from_u64(693),
+    };
+    let mut leg = facts;
+    let minted = movement_step(&op, owner, 0, facts, false, &mut leg);
+    let sent = movement_step(&op, owner, 1, facts, false, &mut leg);
+    let funded = quantity::from_u64(1030);
+    let remaining = quantity::from_u64(13);
+    assert minted == Some(thirty)
+        && sent == Some(paid)
+        && leg.source_before == funded
+        && leg.source_after == remaining
+        && leg.destination_after == facts.destination_after;
+    let debited = leg;
+    let wrong = movement_step(&op, owner, 2, facts, true, &mut leg);
+    assert wrong == None && leg == debited;
+    let burned = movement_step(&op, owner, 2, facts, false, &mut leg);
+    assert burned == Some(nine)
+        && leg.source_before == remaining
+        && leg.source_after == facts.source_after
+        && leg.destination_after == facts.destination_after;
+    let mut reversed = empty_transfers();
+    reversed.recipient = op.recipient;
+    let d = push_movement(&mut reversed, MovementKind::Burn, nine);
+    let e = push_movement(&mut reversed, MovementKind::Transfer, paid);
+    let f = push_movement(&mut reversed, MovementKind::Mint, thirty);
+    leg = facts;
+    let earlier = movement_step(&reversed, owner, 0, facts, false, &mut leg);
+    let before = leg;
+    let short = movement_step(&reversed, owner, 1, facts, false, &mut leg);
+    assert d && e && f && earlier == Some(nine) && short == None && leg == before;
+}
+
+#[test]
+fn self_transfer_restores_the_post_mint_balance_before_the_next_burn() {
+    let owner = [11u8; 32];
+    let mut op = empty_transfers();
+    op.recipient = owner;
+    let a = push_movement(&mut op, MovementKind::Mint, quantity::from_u64(30));
+    let b = push_movement(&mut op, MovementKind::Transfer, quantity::from_u64(17));
+    let c = push_movement(&mut op, MovementKind::Burn, quantity::from_u64(9));
+    let from = quantity::from_u64(10);
+    let to = quantity::from_u64(31);
+    let facts = Facts {
+        source_before: from,
+        source_after: to,
+        destination_before: from,
+        destination_after: to,
+        fee_before: to,
+        fee_after: quantity::from_u64(24),
+        supply_before: quantity::from_u64(700),
+        supply_after: quantity::from_u64(714),
+    };
+    let mut leg = facts;
+    let minted = movement_step(&op, owner, 0, facts, true, &mut leg);
+    let sent = movement_step(&op, owner, 1, facts, true, &mut leg);
+    let funded = quantity::from_u64(40);
+    let net = quantity::from_u64(23);
+    assert a
+        && b
+        && c
+        && minted != None
+        && sent != None
+        && leg.source_before == funded
+        && leg.source_after == net
+        && leg.destination_before == net
+        && leg.destination_after == funded;
+    let burned = movement_step(&op, owner, 2, facts, true, &mut leg);
+    assert burned != None
+        && leg.source_before == funded
+        && leg.source_after == to
+        && leg.destination_after == to;
+}
+
+#[test]
+fn supply_and_fee_endpoints_belong_to_separate_currencies() {
+    // Rust ledger-other, height 4. Only the payer and recipient are shared.
+    let entry = Entry {
+        network: b"\x0c\x91o\xf5\xa7\x82f\xd0m`L\x01\xba\x8ao\x1a\x0e\x13\xd4\x97nC>\xf4\xc0\x15\xfe\xf6;\xe9\xa2\x8f",
+        height: 4,
+        lane_incarnation: b"\x80QL4\xd1\x8bg\xcc\xcd*\x19\x8e\xdb$\x18(T\xee.;*\x9drO\xd4\xfc\xd5\x81\xc9\xbe\xceu",
+        input: b"\x93\xdb\x22:\x060\x97u\x01JT\xfd\xda\xa0\xeb\x01X\xb3U\xe8\xe5\x85?\xc8v|7\xa6\xe5\xda\x9ce",
+    };
+    let payer = b"\x19\x7fk#\xe1l\x852\xc6\xab\xc88\xfa\xcd^\xa7\x89\xbe\x0cv\xb2\x92\x034\x03\x9b\xfa\x8b=6\x8da";
+    let fee_asset = b"\x87Z\x0d\xfbY\x98Ag\x92\xb1n0\x82\x957-";
+    let fee_epoch = b"\xadto5\x229\x99\xc3\xc0\x7f\x84}!\x82\xe8|\x91:\x0ct\x18\xda\x89\xffkk\xbdV\x98>,\x17";
+    let fee = quantity::from_u64(1145);
+    let mut op = empty_transfers();
+    op.subject = b"2\x00\x00\x00\x00\x00\x00\x00\x14\x00\x0a2hA\xcc\xed\xb3\x9f\xbay\x9a/\xc5\x80\x99\x03\x91\xa1\x1a\xa0\xc8\x89LQ?GV~\xd2\xff:U,\x12\x8duq\xd0\xc0\xf8\x83\xa6\x8496}a\x02";
+    op.recipient = b"E\x08\xa0z\xa9Ap\x7f>\xb2\xdb\x94\xc8\x89z\x80\xb2\xc1\x19tv\xb6\xde!:\xc2s\xdf}\x86\xc4\xff";
+    let a = push_movement(&mut op, MovementKind::Mint, quantity::from_u64(30));
+    let b = push_movement(&mut op, MovementKind::Transfer, quantity::from_u64(17));
+    let c = push_movement(&mut op, MovementKind::Burn, quantity::from_u64(9));
+    let facts = Facts {
+        source_before: quantity::from_u64(1000),
+        source_after: quantity::from_u64(1004),
+        destination_before: quantity::from_u64(100),
+        destination_after: quantity::from_u64(117),
+        fee_before: quantity::from_u64(998983),
+        fee_after: quantity::from_u64(997838),
+        supply_before: quantity::from_u64(999983),
+        supply_after: quantity::from_u64(998838),
+    };
+    let mut other = BusinessAsset {
+        asset: fee_asset,
+        incarnation: b"\xd10\xdf\x14\xcdA5\xad\xc6\xec\x9d2L\x0e\xe3\xb0\x12\xc7\xb0s0\xf5\x0f\x8e\xc9P\xbd\x81\x1e\x06\x17\x1f",
+        supply_before: quantity::from_u64(1100),
+        supply_after: quantity::from_u64(1121),
+    };
+    let alias = call_journal(Some(op), Some(other), entry, fee_asset, fee_epoch, payer, fee, facts);
+    other.asset = b"\x05\x05\x05\x05\x05\x05@\x05\x80\x05\x05\x05\x05\x05\x05\x05";
+    let combined = call_journal(Some(op), None, entry, fee_asset, fee_epoch, payer, fee, facts);
+    let absent = call_journal(None, Some(other), entry, fee_asset, fee_epoch, payer, fee, facts);
+    let ok = match call_journal(
+        Some(op),
+        Some(other),
+        entry,
+        fee_asset,
+        fee_epoch,
+        payer,
+        fee,
+        facts,
+    ) {
+        Some(journal) => journal.count == 4
+            && effects(journal)
+                == Some(b"9\x01I\xb8Q\x1c\xa61h\xd3\x5c\x8d\xd7l\x1a0~\xac\x9e\xef-i!\xbb\xe2G\xd4\xfe\x93\xf3\x0e3"),
+        None => false,
+    };
+    assert a && b && c && ok && alias == None && combined == None && absent == None;
+    let mut invalid = facts;
+    invalid.supply_after = quantity::from_u64(998859);
+    let inflated = call_journal(
+        Some(op),
+        Some(other),
+        entry,
+        fee_asset,
+        fee_epoch,
+        payer,
+        fee,
+        invalid,
+    );
+    other.supply_after = other.supply_before;
+    let unchanged = call_journal(
+        Some(op),
+        Some(other),
+        entry,
+        fee_asset,
+        fee_epoch,
+        payer,
+        fee,
+        facts,
+    );
+    let restored = match call_journal(
+        None,
+        Some(other),
+        entry,
+        fee_asset,
+        fee_epoch,
+        payer,
+        fee,
+        facts,
+    ) {
+        Some(journal) => journal.count == 1,
+        None => false,
+    };
+    assert inflated == None && unchanged == None && restored;
 }
