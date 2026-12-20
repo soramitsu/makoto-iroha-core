@@ -346,6 +346,14 @@ pub fn balance_claim(
     placed
 }
 
+pub fn current_global_asset_id(id: [u8; 16], key: [u8; 32]) -> Option<[u8; 97]> {
+    let mut holder = [0u8; 97];
+    holder[0] = 58;
+    let account = current_account(&mut holder, 1, key);
+    let asset = global_tail(&mut holder, 59, id);
+    if account && asset { Some(holder) } else { None }
+}
+
 pub fn current_balance_claim(
     claims: &mut [u8],
     index: usize,
@@ -353,13 +361,12 @@ pub fn current_balance_claim(
     key: [u8; 32],
     balance: Option<Quantity>,
 ) -> bool {
-    let mut holder = [0u8; 97];
-    holder[0] = 58;
-    let account = current_account(&mut holder, 1, key);
-    let asset = global_tail(&mut holder, 59, id);
-    if !account || !asset {
-        return false;
-    }
+    let holder = match current_global_asset_id(id, key) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
     let placed = write_balance(&mut claims, index, &holder, balance);
     placed
 }

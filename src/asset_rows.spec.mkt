@@ -77,3 +77,7 @@ pub fn initial_executor(claims: &mut [u8], index: usize) -> bool;
 
 /// Encode the canonical bare Global AssetId for an Ed25519 account and asset definition.
 pub fn global_asset_id(id: [u8; 16], key: [u8; 32]) -> Option<[u8; 118]>;
+
+/// Canonical current Global AssetId shared by World rows and bare asset events.
+/// The holder field contains the Compact committed Ed25519 AccountId.
+pub fn current_global_asset_id(id: [u8; 16], key: [u8; 32]) -> Option<[u8; 97]>;

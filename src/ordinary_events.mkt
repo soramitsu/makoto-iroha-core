@@ -575,6 +575,16 @@ fn transfer(tree: &mut Frontier, leg: asset_amount_isi::Instruction, created: bo
             return false;
         }
     };
+    transfer_events(&mut tree, leg, created, &source, &destination)
+}
+
+fn transfer_events(
+    tree: &mut Frontier,
+    leg: asset_amount_isi::Instruction,
+    created: bool,
+    source: &[u8],
+    destination: &[u8],
+) -> bool {
     let empty = [0u8; 0];
     if created {
         if leg.asset.holder == leg.recipient {
@@ -613,6 +623,18 @@ fn supply_change(
             return false;
         }
     };
+    supply_events(&mut tree, asset, &holder, charge, total, mint, created)
+}
+
+fn supply_events(
+    tree: &mut Frontier,
+    asset: [u8; 16],
+    holder: &[u8],
+    charge: Quantity,
+    total: Quantity,
+    mint: bool,
+    created: bool,
+) -> bool {
     let mut id = [0u8; 32];
     let size = payload::write_array(&mut id, 0, Layout::Compact, &asset);
     if size != Some(32usize) {
@@ -639,6 +661,69 @@ fn supply_change(
     let direction = if mint { ADDED } else { REMOVED };
     let changed = data_event(&mut tree, ASSET, direction, &holder, &empty, charge);
     supply && changed
+}
+
+pub fn current_asset(
+    tree: &mut Frontier,
+    leg: asset_amount_isi::Instruction,
+    total: Quantity,
+    created: bool,
+) -> Option<u64> {
+    if leg.amount == quantity::zero() || !quantity::valid(leg.amount) || !quantity::valid(total) {
+        return None;
+    }
+    let id = leg.asset.definition;
+    let holder = match asset_rows::current_global_asset_id(id, leg.asset.holder) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut staged: Frontier = tree;
+    let mut count = 2u64;
+    if leg.kind == Kind::Transfer {
+        let destination = match asset_rows::current_global_asset_id(id, leg.recipient) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let moved = transfer_events(&mut staged, leg, created, &holder, &destination);
+        if !moved {
+            return None;
+        }
+        count = 3;
+    } else {
+        let mint = leg.kind == Kind::Mint;
+        if leg.recipient != leg.asset.holder || (mint && !quantity::at_most(leg.amount, total)) {
+            return None;
+        }
+        let changed = supply_events(&mut staged, id, &holder, leg.amount, total, mint, created);
+        if !changed {
+            return None;
+        }
+    }
+    tree = staged;
+    Some(if created { count + 1 } else { count })
+}
+
+pub fn current_fee(
+    tree: &mut Frontier,
+    asset: [u8; 16],
+    payer: [u8; 32],
+    charge: Quantity,
+    total: Quantity,
+) -> Option<u64> {
+    if charge == quantity::zero() {
+        return Some(0u64);
+    }
+    let burn = asset_amount_isi::Instruction {
+        kind: Kind::Burn,
+        asset: transfer_input::Bucket { holder: payer, definition: asset },
+        amount: charge,
+        recipient: payer,
+    };
+    current_asset(&mut tree, burn, total, false)
 }
 
 // Rust derives event routing from the definition's owning_domain, independently
@@ -1323,6 +1408,83 @@ pub fn finish_events(
         event_count = emitted + 1;
     }
     final_root
+}
+
+#[test]
+fn current_burn_and_fee_match_the_rust_instruction_event_root() {
+    // makoto_world_execution burn at Rust a1fce15b31. The initial supply is
+    // 11000, then a burn of 10 and a direct fee burn of 153 share the asset.
+    let payer = b"\x19\x7f\x6b\x23\xe1\x6c\x85\x32\xc6\xab\xc8\x38\xfa\xcd\x5e\xa7\x89\xbe\x0c\x76\xb2\x92\x03\x34\x03\x9b\xfa\x8b\x3d\x36\x8d\x61";
+    let id = b"\x05\x05\x05\x05\x05\x05\x40\x05\x80\x05\x05\x05\x05\x05\x05\x05";
+    let mut leg = asset_amount_isi::Instruction {
+        kind: Kind::Burn,
+        asset: transfer_input::Bucket { holder: payer, definition: id },
+        amount: quantity::from_u64(10),
+        recipient: payer,
+    };
+    let mut tree = iroha_merkle::empty();
+    let total = quantity::from_u64(10990);
+    let burn = current_asset(&mut tree, leg, total, false);
+    let post = quantity::from_u64(10837);
+    let fee = current_fee(&mut tree, id, payer, quantity::from_u64(153), post);
+    let expected = b"\x16\x07\x23\x02\x13\xc8\xe6\xa2\xbf\x52\xba\x4e\x8e\xde\x12\xb9\x92\x5f\xab\xcc\x32\x6d\xae\xc4\x5f\xba\xa4\xf5\x82\xbc\x09\x53";
+    let actual = iroha_merkle::root(&tree);
+    assert burn == Some(2u64) && fee == Some(2u64) && actual == Some(expected);
+    let saved = tree;
+    let creates = current_asset(&mut tree, leg, post, true);
+    leg.kind = Kind::Mint;
+    leg.amount = quantity::zero();
+    let zero_mint = current_asset(&mut tree, leg, post, false);
+    let free = current_fee(&mut tree, id, payer, quantity::zero(), post);
+    let bad_id = current_fee(&mut tree, [0u8; 16], payer, quantity::from_u64(1), post);
+    assert creates == None
+        && zero_mint == None
+        && free == Some(0u64)
+        && bad_id == None
+        && tree == saved;
+}
+
+#[test]
+fn current_created_recipient_matches_rust_distinct_transfer_and_mint() {
+    // Rust distinct_transfer_all and distinct_mint each open the same secondary
+    // holding. The fee currency is unchanged until the direct fee is burned.
+    let payer = b"\x19\x7f\x6b\x23\xe1\x6c\x85\x32\xc6\xab\xc8\x38\xfa\xcd\x5e\xa7\x89\xbe\x0c\x76\xb2\x92\x03\x34\x03\x9b\xfa\x8b\x3d\x36\x8d\x61";
+    let recipient = b"\x45\x08\xa0\x7a\xa9\x41\x70\x7f\x3e\xb2\xdb\x94\xc8\x89\x7a\x80\xb2\xc1\x19\x74\x76\xb6\xde\x21\x3a\xc2\x73\xdf\x7d\x86\xc4\xff";
+    let fee_id = b"\x05\x05\x05\x05\x05\x05\x40\x05\x80\x05\x05\x05\x05\x05\x05\x05";
+    let id = b"\x05\x05\x05\x05\x05\x05\x40\x05\x80\x05\x05\x05\x05\x05\x05\x06";
+    let mut leg = asset_amount_isi::Instruction {
+        kind: Kind::Transfer,
+        asset: transfer_input::Bucket { holder: payer, definition: id },
+        amount: quantity::from_u64(1000),
+        recipient: recipient,
+    };
+    let mut tree = iroha_merkle::empty();
+    let moved = current_asset(&mut tree, leg, leg.amount, true);
+    let charged = current_fee(
+        &mut tree,
+        fee_id,
+        payer,
+        quantity::from_u64(183),
+        quantity::from_u64(10817),
+    );
+    let target = b"\x8a\xbc\x64\xf2\x93\x24\xcb\x4d\x3e\x7d\xaf\xee\x37\x2c\x6b\xd8\xcc\x98\xd2\x31\x8e\x58\x73\x77\x07\xd3\x15\xf7\xe1\x19\x8d\x53";
+    let transfer_root = iroha_merkle::root(&tree);
+    assert moved == Some(4u64) && charged == Some(2u64) && transfer_root == Some(target);
+    tree = iroha_merkle::empty();
+    leg.kind = Kind::Mint;
+    leg.asset.holder = recipient;
+    leg.amount = quantity::from_u64(50);
+    let minted = current_asset(&mut tree, leg, quantity::from_u64(1050), true);
+    let paid = current_fee(
+        &mut tree,
+        fee_id,
+        payer,
+        quantity::from_u64(153),
+        quantity::from_u64(10847),
+    );
+    let expected = b"\xbc\x4d\xa1\x10\x37\x9c\xbb\x37\xe0\xda\xa1\xa0\x33\x0e\x1c\xeb\x92\x97\x68\xd6\xea\x3a\x55\x56\x94\x17\x59\x70\x6a\x64\x1e\x89";
+    let mint_root = iroha_merkle::root(&tree);
+    assert minted == Some(3u64) && paid == Some(2u64) && mint_root == Some(expected);
 }
 
 #[test]

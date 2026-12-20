@@ -1,3 +1,30 @@
+/// Append the ordered bare EventBox leaves of one applied unscoped Global asset
+/// instruction, returning the emitted count. The caller authenticates accounts,
+/// the signed leg and post-effect supply, excludes mint budget exhaustion and
+/// discards business leaves on rollback. The current profile uses committed
+/// Ed25519 AssetIds. A new holding emits Created at zero before its first credit.
+/// Mint and burn emit the changed total then the credit or debit. Transfer emits
+/// Removed, Added and Transferred. No block time event is included.
+pub fn current_asset(
+    tree: &mut iroha_merkle::Frontier,
+    leg: asset_amount_isi::Instruction,
+    total: quantity::Quantity,
+    created: bool,
+) -> Option<u64>
+    ensures result == None ==> tree == old(tree);
+
+/// Append the current direct fee burn after settling the transaction, including
+/// rejected transactions. A zero charge emits no leaves. For positive charges
+/// the caller supplies the fee currency's post-burn total and authenticated payer.
+pub fn current_fee(
+    tree: &mut iroha_merkle::Frontier,
+    asset: [u8; 16],
+    payer: [u8; 32],
+    charge: quantity::Quantity,
+    total: quantity::Quantity,
+) -> Option<u64>
+    ensures result == None ==> tree == old(tree);
+
 /// A successful initial-executor account registration emits AccountEvent::Created before fee events.
 /// Accepted metadata updates emit MetadataInserted, including replacements. Removal needs locally retained prior values.
 /// Role creation emits the normalized, stamped Role before the first membership.
