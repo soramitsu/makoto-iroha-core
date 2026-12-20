@@ -857,6 +857,11 @@ pub fn empty_transfers() -> ContractTransfer {
         magnitudes: [0u8; 2048],
         scales: [0u32; 32],
         kinds: [0u8; 32],
+        additional_asset: [0u8; 16],
+        additional_incarnation: [0u8; 32],
+        route_keys: [0u8; 1024],
+        route_openings: [0u8; 4096],
+        route_scales: [0u32; 64],
     }
 }
 
@@ -871,6 +876,19 @@ pub fn push_movement(
     kind: MovementKind,
     amount: quantity::Quantity,
 ) -> bool {
+    if routed(&effect) {
+        return false;
+    }
+    let tag = match kind {
+        MovementKind::Transfer => 1u8,
+        MovementKind::Mint => 2u8,
+        MovementKind::Burn => 3u8,
+    };
+    let saved = push_tag(&mut effect, tag, amount);
+    saved
+}
+
+fn push_tag(effect: &mut ContractTransfer, tag: u8, amount: quantity::Quantity) -> bool {
     if effect.count >= effect.scales.len()
         || !quantity::valid(amount)
         || amount == quantity::zero() {
@@ -884,21 +902,79 @@ pub fn push_movement(
         i += 1;
     }
     effect.scales[effect.count] = amount.scale;
-    effect.kinds[effect.count] = match kind {
-        MovementKind::Transfer => 1u8,
-        MovementKind::Mint => 2u8,
-        MovementKind::Burn => 3u8,
-    };
+    effect.kinds[effect.count] = tag;
     effect.count += 1;
     true
 }
 
-pub fn push_secondary_burn(effect: &mut ContractTransfer, amount: quantity::Quantity) -> bool {
-    let index = effect.count;
-    let pushed = push_movement(&mut effect, MovementKind::Burn, amount);
-    if pushed {
-        effect.kinds[index] = 4;
+pub fn routed(effect: &ContractTransfer) -> bool {
+    effect.count > 0
+        && effect.count <= effect.kinds.len()
+        && (effect.kinds[0] == 5 || effect.kinds[0] == 6)
+}
+
+pub fn push_route(
+    effect: &mut ContractTransfer,
+    amount: quantity::Quantity,
+    recipient: [u8; 32],
+    additional: bool,
+    debit: quantity::Quantity,
+    credit: quantity::Quantity,
+) -> bool {
+    if (effect.count != 0 && !routed(&effect))
+        || !quantity::valid(debit)
+        || !quantity::valid(credit)
+        || !quantity::at_most(amount, debit) {
+        return false;
     }
+    let index = effect.count;
+    let tag = if additional { 6u8 } else { 5u8 };
+    let saved = push_tag(&mut effect, tag, amount);
+    if !saved {
+        return false;
+    }
+    let mut i = 0usize;
+    while i < 64
+        decreases 64 - i
+    {
+        if i < 32 {
+            effect.route_keys[index * 32 + i] = recipient[i];
+        }
+        effect.route_openings[index * 128 + i] = debit.magnitude[i];
+        effect.route_openings[index * 128 + 64 + i] = credit.magnitude[i];
+        i += 1;
+    }
+    effect.route_scales[index * 2] = debit.scale;
+    effect.route_scales[index * 2 + 1] = credit.scale;
+    true
+}
+
+pub fn route_recipient(effect: &ContractTransfer, index: usize) -> Option<[u8; 32]> {
+    if index >= effect.count
+        || !routed(&effect)
+        || (effect.kinds[index] != 5 && effect.kinds[index] != 6) {
+        return None;
+    }
+    let mut key = [0u8; 32];
+    let mut i = 0usize;
+    while i < 32
+        decreases 32 - i
+    {
+        key[i] = effect.route_keys[index * 32 + i];
+        i += 1;
+    }
+    Some(key)
+}
+
+pub fn route_additional(effect: &ContractTransfer, index: usize) -> bool {
+    index < effect.count && routed(&effect) && effect.kinds[index] == 6
+}
+
+pub fn push_secondary_burn(effect: &mut ContractTransfer, amount: quantity::Quantity) -> bool {
+    if routed(&effect) {
+        return false;
+    }
+    let pushed = push_tag(&mut effect, 4, amount);
     pushed
 }
 
@@ -915,6 +991,8 @@ pub fn movement_kind(effect: &ContractTransfer, index: usize) -> Option<Movement
         2 => Some(MovementKind::Mint),
         3 => Some(MovementKind::Burn),
         4 => Some(MovementKind::Burn),
+        5 => Some(MovementKind::Transfer),
+        6 => Some(MovementKind::Transfer),
         _ => None,
     }
 }
@@ -927,7 +1005,7 @@ pub fn has_transfers(effect: &ContractTransfer) -> bool {
     while i < effect.count
         decreases effect.count - i
     {
-        if effect.kinds[i] == 1 {
+        if effect.kinds[i] == 1 || effect.kinds[i] == 5 || effect.kinds[i] == 6 {
             return true;
         }
         i += 1;
@@ -949,6 +1027,156 @@ pub fn transfer_amount(effect: &ContractTransfer, index: usize) -> Option<quanti
     }
     q.scale = effect.scales[index];
     if quantity::valid(q) && q != quantity::zero() { Some(q) } else { None }
+}
+
+fn route_opening(effect: &ContractTransfer, slot: usize) -> quantity::Quantity {
+    let mut q = quantity::zero();
+    let mut i = 0usize;
+    while i < 64
+        decreases 64 - i
+    {
+        q.magnitude[i] = effect.route_openings[slot * 64 + i];
+        i += 1;
+    }
+    q.scale = effect.route_scales[slot];
+    q
+}
+
+pub fn route_step(
+    effect: &ContractTransfer,
+    payer: [u8; 32],
+    index: usize,
+    leg: &mut Facts,
+) -> Option<quantity::Quantity> {
+    let recipient = match route_recipient(&effect, index) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let amount = match transfer_amount(&effect, index) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let debit = route_opening(&effect, index * 2);
+    let credit = route_opening(&effect, index * 2 + 1);
+    let same = payer == recipient;
+    if same && debit != credit {
+        return None;
+    }
+    let change = match asset_balance::transfer(Some(debit), Some(credit), amount, same, 28) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    leg.source_before = debit;
+    leg.source_after = change.debited;
+    leg.destination_before = change.credit_before;
+    leg.destination_after = change.destination;
+    Some(amount)
+}
+
+// Each non-payer holding only receives credits. Find its immediately
+// preceding credit. The first opening is authenticated by the executor.
+fn follows_credit(
+    effect: &ContractTransfer,
+    index: usize,
+    recipient: [u8; 32],
+    opening: quantity::Quantity,
+) -> bool {
+    let mut previous = index;
+    while previous > 0
+        decreases previous
+    {
+        previous -= 1;
+        if effect.kinds[previous] == effect.kinds[index]
+            && route_recipient(&effect, previous) == Some(recipient) {
+            let amount = match transfer_amount(&effect, previous) {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
+            let start = route_opening(&effect, previous * 2 + 1);
+            return quantity::checked_add(start, amount) == Some(opening);
+        }
+    }
+    true
+}
+
+pub fn valid_routes(
+    effect: &ContractTransfer,
+    payer: [u8; 32],
+    primary: [u8; 16],
+    facts: Facts,
+    shared: bool,
+) -> bool {
+    if !routed(&effect)
+        || !transfer_input::valid_definition(primary)
+        || facts.destination_before != quantity::zero()
+        || facts.destination_after != quantity::zero()
+        || (shared && facts.source_after != facts.fee_before) {
+        return false;
+    }
+    let charge = match quantity::checked_sub(facts.fee_before, facts.fee_after) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if charge == quantity::zero()
+        || quantity::checked_sub(facts.supply_before, charge) != Some(facts.supply_after) {
+        return false;
+    }
+    let mut balance = facts.source_before;
+    let mut other: Option<quantity::Quantity> = None;
+    let mut leg = facts;
+    let mut i = 0usize;
+    while i < effect.count
+        decreases effect.count - i
+    {
+        let recipient = match route_recipient(&effect, i) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let amount = route_step(&effect, payer, i, &mut leg);
+        if amount == None {
+            return false;
+        }
+        let own = payer == recipient;
+        if !own && !follows_credit(&effect, i, recipient, leg.destination_before) {
+            return false;
+        }
+        let after = if own { leg.destination_after } else { leg.source_after };
+        if route_additional(&effect, i) {
+            if other != None && other != Some(leg.source_before) {
+                return false;
+            }
+            other = Some(after);
+        } else {
+            if balance != leg.source_before {
+                return false;
+            }
+            balance = after;
+        }
+        i += 1;
+    }
+    // A route can spend only the additional definition. In that case
+    // the untouched primary holding must still close at its opening.
+    if balance != facts.source_after {
+        return false;
+    }
+    if other == None {
+        effect.additional_asset == [0u8; 16] && effect.additional_incarnation == [0u8; 32]
+    } else {
+        effect.additional_asset != primary
+            && transfer_input::valid_definition(effect.additional_asset)
+    }
 }
 
 // Reverse the explicit fee-currency burns, preserving the exact decimal
@@ -1005,6 +1233,9 @@ pub fn movement_step(
     shared: bool,
     leg: &mut Facts,
 ) -> Option<quantity::Quantity> {
+    if routed(&effect) {
+        return None;
+    }
     let kind = match movement_kind(&effect, index) {
         Some(v) => v,
         None => {
@@ -1141,41 +1372,86 @@ fn current_movements(
         || (effect.recipient != payer && !has_transfers(&effect)) {
         return false;
     }
-    let source = match asset_rows::current_global_asset_id(business.asset, payer) {
-        Some(v) => v,
-        None => {
+    let routes = routed(&effect);
+    let shared = business.asset == fee.asset;
+    if routes {
+        if !valid_routes(&effect, payer, business.asset, facts, shared)
+            || (effect.additional_asset != [0u8; 16]
+                && (effect.additional_asset == fee.asset
+                    || (effect.additional_incarnation[31] & 1) == 0))
+            || business.supply_before != business.supply_after
+            || fee.supply_before != fee.supply_after {
             return false;
         }
-    };
-    let destination = if effect.recipient == payer {
-        source
-    } else {
-        match asset_rows::current_global_asset_id(business.asset, effect.recipient) {
-            Some(v) => v,
-            None => {
-                return false;
-            }
-        }
-    };
-    let mut from = [0u8; 58];
-    let mut to = [0u8; 58];
-    let mut i: usize = 0;
-    while i < from.len()
-        decreases from.len() - i
-    {
-        from[i] = source[i + 1];
-        to[i] = destination[i + 1];
-        i += 1;
+    } else if effect.additional_asset != [0u8; 16] || effect.additional_incarnation != [0u8; 32] {
+        return false;
     }
     let authority_hash = authority(&effect.subject);
-    let shared = business.asset == fee.asset;
+    let mut source = [0u8; 97];
+    let mut destination = [0u8; 97];
+    let mut from = [0u8; 58];
+    let mut to = [0u8; 58];
+    let mut asset = business.asset;
+    let mut incarnation = business.incarnation;
     let mut total = business.supply_before;
     let mut leg = facts;
     let mut i = 0usize;
     while i < effect.count
         decreases effect.count - i
     {
-        let next = movement_step(&effect, payer, i, facts, shared, &mut leg);
+        if i == 0 || routes {
+            let recipient = if routes {
+                match route_recipient(&effect, i) {
+                    Some(v) => v,
+                    None => {
+                        return false;
+                    }
+                }
+            } else {
+                effect.recipient
+            };
+            let additional = route_additional(&effect, i);
+            let selected = if additional { effect.additional_asset } else { business.asset };
+            if i == 0 || selected != asset {
+                asset = selected;
+                incarnation = if additional {
+                    effect.additional_incarnation
+                } else {
+                    business.incarnation
+                };
+                source = match asset_rows::current_global_asset_id(asset, payer) {
+                    Some(v) => v,
+                    None => {
+                        return false;
+                    }
+                };
+            }
+            destination = if recipient == payer {
+                source
+            } else {
+                match asset_rows::current_global_asset_id(asset, recipient) {
+                    Some(v) => v,
+                    None => {
+                        return false;
+                    }
+                }
+            };
+            let mut j = 0usize;
+            while j < from.len()
+                decreases from.len() - j
+            {
+                from[j] = source[j + 1];
+                to[j] = destination[j + 1];
+                j += 1;
+            }
+        }
+        let next = if routes {
+            let applied = route_step(&effect, payer, i, &mut leg);
+            applied
+        } else {
+            let applied = movement_step(&effect, payer, i, facts, shared, &mut leg);
+            applied
+        };
         let q = match next {
             Some(v) => v,
             None => {
@@ -1243,8 +1519,8 @@ fn current_movements(
             };
             let made = encode_effect(
                 &mut journal,
-                business.asset,
-                business.incarnation,
+                asset,
+                incarnation,
                 authority_hash,
                 binding,
                 &from,
@@ -1263,7 +1539,7 @@ fn current_movements(
         }
         i += 1;
     }
-    total == business.supply_after && (shared || leg.supply_after == fee.supply_after)
+    total == business.supply_after && (routes || shared || leg.supply_after == fee.supply_after)
 }
 
 pub fn current_fee_frame(
@@ -2782,4 +3058,302 @@ fn rust_dual_asset_journal_orders_both_burn_authorities() {
         stale,
     );
     assert combined == None;
+}
+
+#[test]
+fn repeated_credits_and_self_transfers_reopen_their_own_holding() {
+    let payer = [11u8; 32];
+    let first = [13u8; 32];
+    let last = [17u8; 32];
+    let primary = b"\x05\x05\x05\x05\x05\x05@\x05\x80\x05\x05\x05\x05\x05\x05\x05";
+    let other = b"\x09\x09\x09\x09\x09\x09@\x09\x80\x09\x09\x09\x09\x09\x09\x09";
+    let mut effect = empty_transfers();
+    effect.additional_asset = other;
+    let thirty = quantity::from_u64(30);
+    let paid = quantity::from_u64(17);
+    let nine = quantity::from_u64(9);
+    let hundred = quantity::from_u64(100);
+    let seventy = quantity::from_u64(70);
+    let fifty = quantity::from_u64(50);
+    let a = push_route(&mut effect, thirty, first, false, hundred, nine);
+    let b = push_route(&mut effect, paid, first, true, fifty, nine);
+    let c = push_route(&mut effect, seventy, payer, false, seventy, seventy);
+    let d = push_route(&mut effect, nine, last, true, quantity::from_u64(33), quantity::zero());
+    let e = push_route(&mut effect, nine, first, false, seventy, quantity::from_u64(39));
+    let mut facts = Facts {
+        source_before: hundred,
+        source_after: quantity::from_u64(61),
+        destination_before: quantity::zero(),
+        destination_after: quantity::zero(),
+        fee_before: quantity::from_u64(61),
+        fee_after: quantity::from_u64(54),
+        supply_before: quantity::from_u64(500),
+        supply_after: quantity::from_u64(493),
+    };
+    let ok = valid_routes(&effect, payer, primary, facts, true);
+    let tagged = routed(&effect)
+        && route_additional(&effect, 1)
+        && !route_additional(&effect, 2)
+        && !route_additional(&effect, 5)
+        && route_recipient(&effect, 5) == None
+        && route_recipient(&effect, 3) == Some(last)
+        && has_transfers(&effect);
+    assert a && b && c && d && e && ok && tagged;
+    let mut leg = facts;
+    let moved = route_step(&effect, payer, 2, &mut leg);
+    let zero = quantity::zero();
+    assert moved == Some(seventy)
+        && leg.source_after == zero
+        && leg.destination_before == zero
+        && leg.destination_after == seventy;
+    let original = effect;
+    let mixed = push_movement(&mut effect, MovementKind::Mint, nine);
+    let burned = push_secondary_burn(&mut effect, nine);
+    let short = push_route(&mut effect, hundred, last, false, seventy, zero);
+    assert !mixed && !burned && !short && effect == original;
+    let mut i = 0usize;
+    while i < 4
+        decreases 4 - i
+    {
+        effect = original;
+        // Reuse an old primary credit, lose an additional debit, corrupt
+        // a self opening, or alias the two definitions.
+        if i == 0 {
+            effect.route_openings[4 * 128 + 64] = 9;
+        } else if i == 1 {
+            effect.route_openings[3 * 128] = 50;
+        } else if i == 2 {
+            effect.route_openings[2 * 128 + 64] = 69;
+        } else {
+            effect.additional_asset = primary;
+        }
+        let accepted = valid_routes(&effect, payer, primary, facts, true);
+        assert !accepted;
+        i += 1;
+    }
+    facts.fee_before = hundred;
+    facts.fee_after = quantity::from_u64(93);
+    let shared = valid_routes(&original, payer, primary, facts, true);
+    let separate = valid_routes(&original, payer, primary, facts, false);
+    facts.supply_after = quantity::from_u64(492);
+    let mismatch = valid_routes(&original, payer, primary, facts, false);
+    assert !shared && separate && !mismatch;
+}
+
+#[test]
+fn routes_bound_the_instruction_count_and_exclude_mixed_movements() {
+    let payer = [11u8; 32];
+    let recipient = [17u8; 32];
+    let amount = quantity::from_u64(1);
+    let zero = quantity::zero();
+    let mut effect = empty_transfers();
+    let minted = push_movement(&mut effect, MovementKind::Mint, amount);
+    let mixed = push_route(&mut effect, amount, recipient, false, amount, zero);
+    assert minted && !mixed && effect.count == 1;
+    effect = empty_transfers();
+    let mut i = 0usize;
+    while i < 32
+        decreases 32 - i
+    {
+        let opening = quantity::from_u64(32u64 - i as u64);
+        let credit = quantity::from_u64(i as u64);
+        let saved = push_route(&mut effect, amount, recipient, false, opening, credit);
+        assert saved;
+        i += 1;
+    }
+    let full = effect;
+    let extra = push_route(&mut effect, amount, recipient, false, amount, zero);
+    assert !extra && effect == full;
+    let facts = Facts {
+        source_before: quantity::from_u64(32),
+        source_after: zero,
+        destination_before: zero,
+        destination_after: zero,
+        fee_before: amount,
+        fee_after: zero,
+        supply_before: amount,
+        supply_after: zero,
+    };
+    let primary = b"\x05\x05\x05\x05\x05\x05@\x05\x80\x05\x05\x05\x05\x05\x05\x05";
+    let accepted = valid_routes(&effect, payer, primary, facts, false);
+    effect.additional_incarnation = [5u8; 32];
+    let unused = valid_routes(&effect, payer, primary, facts, false);
+    assert accepted && !unused;
+}
+
+#[test]
+fn rust_routes_bind_each_selected_definition_and_recipient_in_execution_order() {
+    // Rust ledger-routes, height 4. The last transfer reopens the first
+    // credit on the primary definition after three intervening transfers.
+    let entry = Entry {
+        network: b"'\x16a\xd3u\xf3\xb0c'\xcd\xf0?\x12\x017e\xdb\xd0\x86C4z\xffn'\xb3\xb5+1\xa6Xk",
+        height: 4,
+        lane_incarnation: b"\x80QL4\xd1\x8bg\xcc\xcd*\x19\x8e\xdb$\x18(T\xee.;*\x9drO\xd4\xfc\xd5\x81\xc9\xbe\xceu",
+        input: b"\xc3I\xefF)\xf3'Y\x05\xffGd!\xd1\xefc&Sw\x90\xe9\xe41\x87\x00\x00\x83\x17\x95\xb0z\xe3",
+    };
+    let owner = b"\x19\x7fk#\xe1l\x852\xc6\xab\xc88\xfa\xcd^\xa7\x89\xbe\x0cv\xb2\x92\x034\x03\x9b\xfa\x8b=6\x8da";
+    let first = b"E\x08\xa0z\xa9Ap\x7f>\xb2\xdb\x94\xc8\x89z\x80\xb2\xc1\x19tv\xb6\xde!:\xc2s\xdf}\x86\xc4\xff";
+    let last = b"\x94u\xc6\xcf\x0e\xda4\x05u(\xd8iG\x81\xec\xc9*\xd69\xd7\xe2\xbd'v\x1e\xd3\xeft\x92K\xeb\x07";
+    let fee_asset = b"\x87Z\x0d\xfbY\x98Ag\x92\xb1n0\x82\x957-";
+    let fee_epoch = b"\x22\xae\xb8\xc8a\xb8\xed[\xcd\xf8\xd7\xd5\xfc)w\xd2\x15\x0c\xf3f\xa4Rf\x06V\x91\xc0\xf7\xb3@\x8c1";
+    let fee = quantity::from_u64(1589);
+    let mut effect = empty_transfers();
+    effect.subject = b"2\x00\x00\x00\x00\x00\x00\x00\x14\x00\x1al\x81\xba/\xdae{\x1a\x15\x05\x0b\x9e\x90CI\x0b\xe0\xa5\x070\x5c\xf8\xbb\x14\xed\x0e\x86\x0a\xc9\x0b\xec\xab\xd9\xc4\xcb\x00@(\xfe>o\xc0\xfd\xd7\x86\xac\x96";
+    effect.additional_asset = b"\x09\x09\x09\x09\x09\x09@\x09\x80\x09\x09\x09\x09\x09\x09\x09";
+    effect.additional_incarnation = b"\x0a\xe3F\xa5\xc3\x03\x1e\xec\x17\xd2\xa7\xd2\xf9\xec'\x047;X\xdbZ\xb6\x04\x95,\xa3\xe4\xd3\x02\x8b4\xcb";
+    let a = push_route(
+        &mut effect,
+        quantity::from_u64(30),
+        first,
+        false,
+        quantity::from_u64(1000),
+        quantity::from_u64(100),
+    );
+    let b = push_route(
+        &mut effect,
+        quantity::from_u64(17),
+        last,
+        true,
+        quantity::from_u64(250),
+        quantity::from_u64(40),
+    );
+    let c = push_route(
+        &mut effect,
+        quantity::from_u64(9),
+        last,
+        false,
+        quantity::from_u64(970),
+        quantity::from_u64(50),
+    );
+    let d = push_route(
+        &mut effect,
+        quantity::from_u64(11),
+        first,
+        true,
+        quantity::from_u64(233),
+        quantity::from_u64(80),
+    );
+    let e = push_route(
+        &mut effect,
+        quantity::from_u64(5),
+        first,
+        false,
+        quantity::from_u64(961),
+        quantity::from_u64(130),
+    );
+    let facts = Facts {
+        source_before: quantity::from_u64(1000),
+        source_after: quantity::from_u64(956),
+        destination_before: quantity::zero(),
+        destination_after: quantity::zero(),
+        fee_before: quantity::from_u64(999080),
+        fee_after: quantity::from_u64(997491),
+        supply_before: quantity::from_u64(1000130),
+        supply_after: quantity::from_u64(998541),
+    };
+    let asset = BusinessAsset {
+        asset: b"\x05\x05\x05\x05\x05\x05@\x05\x80\x05\x05\x05\x05\x05\x05\x05",
+        incarnation: b"UgL\x8b\xcb\x11\xb1\x0ct\xc2#\xe6\xe9\x86\x0fLQ}\x98$y\x08\x1b\xe8Q\xde\x1b\xa4uN\xd4\xcb",
+        supply_before: quantity::from_u64(1150),
+        supply_after: quantity::from_u64(1150),
+    };
+    let expected = b"\xac8\xd5\x05\xecA\xa1\xad\xf6fDKZ}t\xc7\x00\x18\x10\xcb)\x090v\xb4C-\x0dr'\xa4\xe7";
+    let journal = match call_journal(
+        Some(effect),
+        Some(asset),
+        entry,
+        fee_asset,
+        fee_epoch,
+        owner,
+        fee,
+        facts,
+    ) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let actual = effects(journal);
+    assert a && b && c && d && e && journal.count == 6 && actual == Some(expected);
+    let mut alias = effect;
+    alias.additional_asset = fee_asset;
+    let combined = call_journal(
+        Some(alias),
+        Some(asset),
+        entry,
+        fee_asset,
+        fee_epoch,
+        owner,
+        fee,
+        facts,
+    );
+    effect.additional_incarnation = [0u8; 32];
+    let missing = call_journal(
+        Some(effect),
+        Some(asset),
+        entry,
+        fee_asset,
+        fee_epoch,
+        owner,
+        fee,
+        facts,
+    );
+    assert combined == None && missing == None;
+}
+
+#[test]
+fn additional_only_routes_leave_the_primary_untouched_until_the_fee() {
+    let payer = [11u8; 32];
+    let recipient = [13u8; 32];
+    let primary = b"\x05\x05\x05\x05\x05\x05@\x05\x80\x05\x05\x05\x05\x05\x05\x05";
+    let other = b"\x09\x09\x09\x09\x09\x09@\x09\x80\x09\x09\x09\x09\x09\x09\x09";
+    let mut effect = empty_transfers();
+    effect.additional_asset = other;
+    let first = push_route(
+        &mut effect,
+        quantity::from_u64(17),
+        recipient,
+        true,
+        quantity::from_u64(250),
+        quantity::from_u64(40),
+    );
+    let mut facts = Facts {
+        source_before: quantity::from_u64(1000),
+        source_after: quantity::from_u64(1000),
+        destination_before: quantity::zero(),
+        destination_after: quantity::zero(),
+        fee_before: quantity::from_u64(100),
+        fee_after: quantity::from_u64(93),
+        supply_before: quantity::from_u64(500),
+        supply_after: quantity::from_u64(493),
+    };
+    let additional = valid_routes(&effect, payer, primary, facts, false);
+    facts.source_after = quantity::from_u64(983);
+    let double_debit = valid_routes(&effect, payer, primary, facts, false);
+    assert first && additional && !double_debit;
+    facts.source_before = facts.fee_before;
+    facts.source_after = facts.fee_before;
+    let mut stale = effect;
+    let bad = push_route(
+        &mut stale,
+        quantity::from_u64(11),
+        recipient,
+        true,
+        quantity::from_u64(250),
+        quantity::from_u64(57),
+    );
+    let second = push_route(
+        &mut effect,
+        quantity::from_u64(11),
+        recipient,
+        true,
+        quantity::from_u64(233),
+        quantity::from_u64(57),
+    );
+    let repeated = valid_routes(&effect, payer, primary, facts, true);
+    let stale_debit = valid_routes(&stale, payer, primary, facts, true);
+    effect.additional_asset = [0u8; 16];
+    let absent = valid_routes(&effect, payer, primary, facts, true);
+    assert second && bad && repeated && !stale_debit && !absent;
 }

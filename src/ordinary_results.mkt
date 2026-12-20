@@ -353,6 +353,7 @@ fn outcome(
     }
     let mut id = Span { start: 0, end: 0 };
     let mut missing_holding = [0u8; 118];
+    let mut current_missing = [0u8; 97];
     if verdict == decision_code::DEPLOYMENT_ALIAS_DENIED {
         if rejected != 3 || batch.count != 3 {
             return false;
@@ -365,12 +366,24 @@ fn outcome(
         }
     } else if batch.count == 0
         && (verdict == decision_code::TRANSFER_FOREIGN
+            || verdict == decision_code::TRANSFER_SOURCE_MISSING
             || verdict == decision_code::MINT_DENIED
             || verdict == decision_code::BURN_DENIED) {
         // The queued effect belongs to the contract, so the rejection
         // carries no top-level instruction index and no VM fault site.
         if rejected != 0 || transfer_input::measured_verdict(batch) != Some(verdict) {
             return false;
+        }
+        if verdict == decision_code::TRANSFER_SOURCE_MISSING {
+            current_missing = match asset_rows::current_global_asset_id(
+                batch.missing_definition,
+                batch.authority,
+            ) {
+                Some(v) => v,
+                None => {
+                    return false;
+                }
+            };
         }
     } else if verdict == decision_code::OVERDRAWN || verdict == decision_code::FEE_CUSTODY_SHORT {
         if rejected != 0 {
@@ -763,7 +776,11 @@ fn outcome(
             let detail = encoder::begin_field(&mut w, &mut wire);
             encoder::write_tag(&mut w, &mut wire, 0); // FindError::Asset(Box<AssetId>)
             let boxed = encoder::begin_field(&mut w, &mut wire);
-            encoder::write_field(&mut w, &mut wire, &missing_holding);
+            if batch.count == 0 {
+                encoder::write_field(&mut w, &mut wire, &current_missing);
+            } else {
+                encoder::write_field(&mut w, &mut wire, &missing_holding);
+            }
             encoder::finish_field(&mut w, &mut wire, boxed);
             encoder::finish_field(&mut w, &mut wire, detail);
         } else if verdict == decision_code::METADATA_KEY_MISSING

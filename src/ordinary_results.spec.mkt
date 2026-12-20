@@ -139,6 +139,8 @@ pub fn write_receipt(
 /// unauthorized grant or revoke (141) carries the executor's issuer refusal. A foreign
 /// transfer (142), a zero transfer (143) or a missing source holding (144) binds the
 /// signed failing instruction. The missing holding includes its exact physical AssetId.
+/// For queued contract transfers the index is zero. Recover that AssetId
+/// from the authenticated caller and locally measured failing definition.
 /// Zero mints (145) and mints after exhaustion (146) retain the native typed error.
 /// Duplicate role assignment (147) carries the RoleId in a Grant repetition. A missing
 /// assignment (148) carries the unboxed RoleId in Find. A nonmember (149) is denied first.
