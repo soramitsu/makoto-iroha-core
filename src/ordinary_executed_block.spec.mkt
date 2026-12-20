@@ -73,3 +73,32 @@ pub fn write_measured_in(
     measured: Option<transfer_input::MeasuredCall>,
     row_wire: &mut [u8],
 ) -> Option<usize>;
+
+#[derive(Copy)]
+pub struct CurrentBlock {
+    pub row: ordinary_results::CurrentResult,
+    pub size: usize,
+}
+
+/// Assemble the versioned pre-certificate SignedBlockWire for one locally
+/// measured public contract deployment or invocation on the current profile.
+/// Check the signed proposal, input root, verdict and nested fee receipt.
+/// The caller authenticates the parent fee policy and supplies actual work,
+/// registration events and fault site. The single Network output commits
+/// one fragment on success or on paid rejection. The serialized output
+/// cache carries its domain-separated leaf. Require an empty AXT directory
+/// and counter table. No caller output changes on refusal.
+pub fn write_current(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    height: u64,
+    policy: fee_receipt::Schedule,
+    measured: transfer_input::MeasuredCall,
+    verdict: u8,
+    predecessor: &[u8],
+    predecessor_size: usize,
+    parent_world: [u8; 32],
+    row_wire: &mut [u8; 1024],
+    out: &mut [u8],
+) -> Option<CurrentBlock>;

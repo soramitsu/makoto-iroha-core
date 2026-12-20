@@ -467,6 +467,27 @@ fn result_fields(
     if !matched {
         return None;
     }
+    let encoded = finish_fields(
+        &mut w,
+        &mut scratch,
+        rows,
+        n,
+        fragments,
+        &transcripts,
+        transcript_size,
+    );
+    encoded
+}
+
+fn finish_fields(
+    w: &mut encoder::Writer,
+    scratch: &mut [u8],
+    rows: Span,
+    n: usize,
+    fragments: u64,
+    transcripts: &[u8],
+    transcript_size: usize,
+) -> Option<usize> {
     let cached = output_cache(&mut w, &mut scratch, rows, n);
     if !cached {
         return None;
@@ -485,6 +506,31 @@ fn result_fields(
     let schema = sha256::schema_hash(&name);
     let end = encoder::seal(&w, &mut scratch, &schema);
     end
+}
+
+// A measured direct call has one Network output, no FASTPQ transfers and
+// no AXT messages. The output cache and result fields share the ordinary
+// execution encoding, including the fragment for a paid rejection.
+fn current_fields(wire: &[u8], output: Span, verdict: u8, scratch: &mut [u8]) -> Option<usize> {
+    if output.start >= output.end || output.end > wire.len() {
+        return None;
+    }
+    let mut w = encoder::start(Layout::Compact, 8);
+    let group = encoder::begin_field(&mut w, &mut scratch);
+    encoder::write_count(&mut w, &mut scratch, 1);
+    range_field(&mut w, &mut scratch, &wire, output);
+    encoder::finish_field(&mut w, &mut scratch, group);
+    let start = frame::payload_start(Layout::Compact, 8);
+    let rows = match payload::read_field(&scratch, start, scratch.len(), Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let fragments = if committed_fragment(&wire, output, verdict) { 1u64 } else { 0u64 };
+    let transcripts = [0u8; 8];
+    let encoded = finish_fields(&mut w, &mut scratch, rows, 1, fragments, &transcripts, 8);
+    encoded
 }
 
 fn copy(out: &mut [u8], at: usize, source: &[u8], start: usize, end: usize)
@@ -765,4 +811,128 @@ fn transcript_keys_are_consumed_once_in_execution_order() {
     let missing = consume_key(&mut index, 2, 3, absent, 1);
     assert !wrong_count && right && left && !repeated && middle && !missing;
     assert index[2] == 1 && index[39] == 1 && index[76] == 1;
+}
+
+pub fn write_current(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    height: u64,
+    policy: fee_receipt::Schedule,
+    measured: transfer_input::MeasuredCall,
+    verdict: u8,
+    predecessor: &[u8],
+    predecessor_size: usize,
+    parent_world: [u8; 32],
+    row_wire: &mut [u8; 1024],
+    out: &mut [u8],
+) -> Option<CurrentBlock> {
+    if !empty_axt(&predecessor, predecessor_size, asset_rows::current_schema(), parent_world) {
+        return None;
+    }
+    let signed = match compact_record::signed_block(&proposal, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut r = reader(&proposal, signed);
+    let signatures = field(&proposal, &mut r);
+    let original = field(&proposal, &mut r);
+    let mut contents = reader(&proposal, original);
+    let header = field(&proposal, &mut contents);
+    if !r.ok || !contents.ok || header.end - header.start > 512 {
+        return None;
+    }
+    let mut raw = [0u8; 512];
+    copy(&mut raw, 0, &proposal, header.start, header.end);
+    let identity = match block_header::decode(&raw, header.end - header.start) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if identity.height != height {
+        return None;
+    }
+    let mut row = [0u8; 1024];
+    let encoded = ordinary_results::current_result(
+        &proposal,
+        used,
+        network,
+        height,
+        policy,
+        measured,
+        verdict,
+        &mut row,
+    );
+    let report = match encoded {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if report.input_root != identity.entry_root
+        || !fee_receipt::governed_measured_current(
+            &row,
+            if report.receipt.end == 0 { None } else { Some(report.receipt) },
+            &proposal,
+            report.entry,
+            network,
+            height,
+            policy,
+            Some(measured),
+            verdict,
+        ) {
+        return None;
+    }
+    let mut scratch = [0u8; 1280];
+    let built = current_fields(&row, report.output, verdict, &mut scratch);
+    let end = match built {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let assembled = assemble(&proposal, original.end, &scratch, end, &mut out);
+    let size = match assembled {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    row_wire = row;
+    Some(CurrentBlock { row: report, size: size })
+}
+
+#[test]
+fn measured_result_encodes_only_the_selected_output_and_checks_capacity() {
+    let wire = [9u8, 7, 1, 3, 8];
+    let mut encoded = [0u8; 256];
+    let written = current_fields(&wire, Span { start: 1, end: 4 }, 1, &mut encoded);
+    let end = match written {
+        Some(v) => v,
+        None => 0,
+    };
+    assert end > 0 && end < encoded.len();
+    let mut fields = reader(
+        &encoded,
+        Span { start: frame::payload_start(Layout::Compact, 8), end: end },
+    );
+    let rows = field(&encoded, &mut fields);
+    let cache = field(&encoded, &mut fields);
+    let fragments = field(&encoded, &mut fields);
+    let mut entries = reader(&encoded, rows);
+    let total = count(&encoded, &mut entries);
+    let item = field(&encoded, &mut entries);
+    let complete = done(&entries);
+    assert fields.ok && complete && total == 1 && item.end - item.start == 3;
+    assert encoded[item.start] == 7 && encoded[item.end - 1] == 3;
+    assert cache.end - cache.start == 44 && fragments.end - fragments.start == 8;
+    assert encoded[fragments.start] == 1;
+    let mut tiny = [0u8; 32];
+    let short = current_fields(&wire, Span { start: 1, end: 4 }, 1, &mut tiny);
+    let past = current_fields(&wire, Span { start: 1, end: 6 }, 1, &mut encoded);
+    let empty = current_fields(&wire, Span { start: 3, end: 3 }, 1, &mut encoded);
+    assert short == None && past == None && empty == None;
 }
