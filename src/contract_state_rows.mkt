@@ -79,6 +79,34 @@ pub fn read(
 }
 
 pub fn read_key(world: &[u8], used: usize, root: [u8; 32], id: [u8; 32]) -> Option<Position> {
+    lookup(&world, used, asset_rows::baseline_schema(), root, id)
+}
+
+pub fn read_current(
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+    scope: [u8; 32],
+    logical: &[u8],
+    start: usize,
+    end: usize,
+) -> Option<Position> {
+    let id = match key(scope, &logical, start, end) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    lookup(&world, used, asset_rows::current_schema(), root, id)
+}
+
+fn lookup(
+    world: &[u8],
+    used: usize,
+    schema: [u8; 32],
+    root: [u8; 32],
+    id: [u8; 32],
+) -> Option<Position> {
     let mut claims = [0u8; 96];
     let name = b"world.smart_contract_state";
     let wanted = world_snapshot::present(&mut claims, 0, &name, id);
@@ -89,7 +117,7 @@ pub fn read_key(world: &[u8], used: usize, root: [u8; 32], id: [u8; 32]) -> Opti
     let opened = world_snapshot::read_table_values(
         &world,
         used,
-        asset_rows::baseline_schema(),
+        schema,
         root,
         &claims,
         1,
@@ -134,4 +162,55 @@ fn an_empty_present_value_is_distinct_from_absence() {
     let missing = open_value(&absent, &original, 8);
     let short = open_value(&present, &original, 7);
     assert accepted == Some(Span { start: 8, end: 8 }) && missing == None && short == None;
+}
+
+#[test]
+fn current_state_requires_the_exact_profile_scope_and_root() {
+    let table = b"world.smart_contract_state";
+    let slot = b"balance";
+    let scope = [1u8; 32];
+    let id = key(scope, &slot, 0, slot.len());
+    assert id != None;
+    let mut names = [0u8; 193];
+    let mut rows = [0u8; 96];
+    let value = [3u8; 32];
+    let built = world_snapshot::source_row(
+        &mut names,
+        &mut rows,
+        0,
+        &table,
+        table.len(),
+        id,
+        value,
+    );
+    assert built;
+    let mut order = [0u8; 8];
+    let mut scratch = [0u8; 512];
+    let mut out = [0u8; 512];
+    let mut root = [0u8; 32];
+    let schema = asset_rows::current_schema();
+    let wire = world_snapshot::construct(
+        schema,
+        &names,
+        &rows,
+        1,
+        &mut order,
+        &mut scratch,
+        &mut out,
+        &mut root,
+    );
+    let n = match wire {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let opened = read_current(&out, n, root, scope, &slot, 0, slot.len());
+    let elsewhere = read_current(&out, n, root, [5u8; 32], &slot, 0, slot.len());
+    let wrong = read_current(&out, n, [7u8; 32], scope, &slot, 0, slot.len());
+    let legacy = read(&out, n, root, scope, &slot, 0, slot.len());
+    assert opened == Some(Position { content: value });
+    assert elsewhere == Some(Position { content: [0u8; 32] });
+    assert wrong == None && legacy == None;
 }

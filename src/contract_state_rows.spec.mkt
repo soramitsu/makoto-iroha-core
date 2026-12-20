@@ -21,6 +21,20 @@ pub fn read(
     start: usize,
     end: usize,
 ) -> Option<Position>;
+/// Rust CoreHost at a1fce15b31 scopes the StatePath under the canonical
+/// contract address before consulting world.smart_contract_state. Require
+/// the current World schema and the trusted predecessor root for both
+/// presence and absence. A present row still needs its original for LEN.
+pub fn read_current(
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+    scope: [u8; 32],
+    logical: &[u8],
+    start: usize,
+    end: usize,
+) -> Option<Position>;
+
 /// Authenticate the original compact Vec<u8> from a present World row and recover
 /// the payload range. A stored zero-length value is a present eight-byte preimage.
 pub fn open_value(position: &Position, original: &[u8], used: usize) -> Option<Span>
