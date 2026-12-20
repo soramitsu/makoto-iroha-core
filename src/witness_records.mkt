@@ -32,6 +32,53 @@ pub fn open(
     height: u64,
     time: u64,
 ) -> Option<Scope> {
+    authenticate(
+        &world,
+        used,
+        root,
+        &params,
+        param_used,
+        network,
+        height,
+        time,
+        asset_rows::baseline_schema(),
+    )
+}
+
+pub fn open_current(
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+    params: &[u8],
+    param_used: usize,
+    network: [u8; 32],
+    height: u64,
+    time: u64,
+) -> Option<Scope> {
+    authenticate(
+        &world,
+        used,
+        root,
+        &params,
+        param_used,
+        network,
+        height,
+        time,
+        asset_rows::current_schema(),
+    )
+}
+
+fn authenticate(
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+    params: &[u8],
+    param_used: usize,
+    network: [u8; 32],
+    height: u64,
+    time: u64,
+    schema: [u8; 32],
+) -> Option<Scope> {
     if height == 0 {
         return None;
     }
@@ -72,8 +119,7 @@ pub fn open(
         }
     };
     let matched = world_snapshot::cell(&mut claims, 3, &lane_field, lane_hash);
-    if !matched
-        || !world_snapshot::verify(&world, used, asset_rows::baseline_schema(), root, &claims, 4) {
+    if !matched || !world_snapshot::verify(&world, used, schema, root, &claims, 4) {
         return None;
     }
     let domain = b"iroha:sumeragi:lane-state-value:v1\0";

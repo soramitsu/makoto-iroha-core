@@ -336,6 +336,7 @@ fn write_lanes(
 }
 
 fn proposal_time(
+    current: bool,
     proposal: &[u8],
     used: usize,
     network: [u8; 32],
@@ -346,7 +347,12 @@ fn proposal_time(
     size: usize,
     output_root: [u8; 32],
 ) -> Option<u64> {
-    let entries = match transfer_input::entries(&proposal, used) {
+    let inputs_for_schema = if current {
+        transfer_input::entries_current(&proposal, used)
+    } else {
+        transfer_input::entries(&proposal, used)
+    };
+    let entries = match inputs_for_schema {
         Some(v) => v,
         None => {
             return None;
@@ -717,6 +723,7 @@ pub fn write_partitioned(
         return None;
     }
     let time = match proposal_time(
+        schema == asset_rows::current_schema(),
         &proposal,
         used,
         network,

@@ -1,6 +1,9 @@
 use payload::Span;
 
 /// Produce the complete ordinary Global R preimage for the execution height.
+/// The local World schema also selects the proposal's parent service record.
+/// Current Worlds require the complete counted parent certificate from height
+/// three onward. The historical service layout remains separate.
 /// The caller supplies the locally derived event, transaction and witness roots,
 /// the actual executed wire, the post-execution World original, and the 256
 /// bottom-up siblings of the original framed native lane write. The proposal

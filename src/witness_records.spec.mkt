@@ -37,6 +37,21 @@ pub fn open(
     time: u64,
 ) -> Option<Scope>;
 
+/// Authenticate the same four claims on the current World schema. A first
+/// C10 registration or pure invocation emits no retail fee evidence, casting
+/// candidates, or lane changes. Its retained direct burn belongs in the
+/// separate complete-effect source manifest, including on paid rejection.
+pub fn open_current(
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+    params: &[u8],
+    param_used: usize,
+    network: [u8; 32],
+    height: u64,
+    time: u64,
+) -> Option<Scope>;
+
 /// Write the exact ordinary witness key and canonical compact value. A
 /// successful call returns their lengths. Buffers must be private until success.
 pub fn write(scope: Scope, kind: Kind, key: &mut [u8], value: &mut [u8]) -> Option<Sizes>;
