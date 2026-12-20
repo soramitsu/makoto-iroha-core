@@ -67,10 +67,10 @@ pub fn observe(
 pub fn close(c: Census, out: &mut [u8]) -> Option<usize>;
 
 /// Physical quantities from local execution in publication order. A missing balance is zero.
-/// Source and destination bracket accepted transfers. For mints or burns
-/// on the signing payer, source_before and fee_before bracket the entire
-/// queue. Fee values bracket the direct burn. Supply values span the
-/// business operations and the fee burn.
+/// Source and destination describe the primary currency. Fee balances bracket
+/// the direct charge, after any explicit burns on the fee currency. Fee supply
+/// spans the entire transaction, including explicit movements and direct charge.
+/// A separate primary supply is carried by BusinessAsset.
 #[derive(Copy)]
 pub struct Facts {
     pub source_before: quantity::Quantity,
@@ -195,7 +195,14 @@ pub fn push_movement(
 ) -> bool
     ensures !result ==> effect == old(effect)
     ensures result ==> effect.count as int == old(effect).count as int + 1 && effect.count <= 32;
+/// Queue a contract-authorized burn of the fee currency in its original
+/// instruction position. This requires a separate primary definition.
+pub fn push_secondary_burn(effect: &mut ContractTransfer, amount: quantity::Quantity) -> bool
+    ensures !result ==> effect == old(effect)
+    ensures result ==> effect.count as int == old(effect).count as int + 1 && effect.count <= 32;
+/// A secondary burn reports Burn. Only secondary_burn selects its currency.
 pub fn movement_kind(effect: &ContractTransfer, index: usize) -> Option<MovementKind>;
+pub fn secondary_burn(effect: &ContractTransfer, index: usize) -> bool;
 pub fn has_transfers(effect: &ContractTransfer) -> bool;
 pub fn transfer_amount(effect: &ContractTransfer, index: usize) -> Option<quantity::Quantity>;
 
@@ -204,8 +211,11 @@ pub fn transfer_amount(effect: &ContractTransfer, index: usize) -> Option<quanti
 /// direct fee. If they alias, both pairs have the same physical endpoints.
 /// In leg, a self-transfer exposes the intermediate debit as source_after and
 /// restores the holding as destination_after. Mint and burn affect the source
-/// and never emit a transfer transcript. The last operation must reach both
-/// endpoints and, for a shared currency, the exact fee opening.
+/// and never emit a transfer transcript. A secondary burn leaves the primary
+/// balances unchanged. With separate currencies the fee and supply fields
+/// in leg track the secondary currency. Recover its original balance from
+/// fee_before by undoing the explicit burns in reverse order. The final leg
+/// must reach the primary endpoints and the exact opening for the direct fee.
 pub fn movement_step(
     effect: &ContractTransfer,
     payer: [u8; 32],
@@ -257,7 +267,9 @@ pub fn current_call_frame(
 
 /// As current_call_frame, with the physical holding endpoints specified
 /// by movement_step. None selects the fee currency. A distinct definition
-/// has independently authenticated supply and incarnation. A failed call
+/// has independently authenticated supply and incarnation. An explicit
+/// secondary burn uses the contract's authority and the fee currency's
+/// incarnation. Only the direct fee uses the payer as authority. A failed call
 /// retains only the payer's direct fee, leaving business supply unchanged.
 pub fn current_asset_frame(
     movement: Option<ContractTransfer>,
