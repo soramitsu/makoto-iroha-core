@@ -707,6 +707,256 @@ pub fn current_asset(
     Some(if created { count + 1 } else { count })
 }
 
+fn direct_owner(key: [u8; 32], subject: &[u8; 58], hash: &[u8; 32]) -> Option<[u8; 58]> {
+    if subject[8] != 0x14
+        || account_commitment::read(&subject, 0, 58, Layout::Compact) == None
+        || (hash[31] & 1) == 0 {
+        return None;
+    }
+    let id = match account_commitment::single_id(0, &key, 0, key.len()) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut account = [0u8; 58];
+    let end = account_commitment::write(&mut account, 0, Layout::Compact, &id);
+    if end == Some(58usize) { Some(account) } else { None }
+}
+
+// ContractLifecycleControlV1 is shared by the World row and activation event.
+fn direct_control(w: &mut encoder::Writer, wire: &mut [u8], owner: &[u8; 58], hash: &[u8; 32]) {
+    let life = encoder::begin_field(&mut w, &mut wire);
+    let version = [1u8, 0];
+    encoder::write_field(&mut w, &mut wire, &version);
+    // Direct(DirectContractDeploymentOriginV1 { deployer })
+    let origin = encoder::begin_field(&mut w, &mut wire);
+    encoder::write_tag(&mut w, &mut wire, 0);
+    let direct = encoder::begin_field(&mut w, &mut wire);
+    encoder::write_field(&mut w, &mut wire, &owner);
+    encoder::finish_field(&mut w, &mut wire, direct);
+    encoder::finish_field(&mut w, &mut wire, origin);
+    // Account(owner)
+    let holder = encoder::begin_field(&mut w, &mut wire);
+    encoder::write_tag(&mut w, &mut wire, 0);
+    encoder::write_field(&mut w, &mut wire, &owner);
+    encoder::finish_field(&mut w, &mut wire, holder);
+    let absent = [0u8];
+    let no_delegation = [0u8; 4];
+    encoder::write_field(&mut w, &mut wire, &absent);
+    encoder::write_field(&mut w, &mut wire, &no_delegation);
+    let active = encoder::begin_field(&mut w, &mut wire);
+    encoder::write_option(&mut w, &mut wire, true, &hash);
+    encoder::finish_field(&mut w, &mut wire, active);
+    let retained = encoder::begin_field(&mut w, &mut wire);
+    encoder::write_option(&mut w, &mut wire, true, &hash);
+    encoder::finish_field(&mut w, &mut wire, retained);
+    let revision = encoder::begin_field(&mut w, &mut wire);
+    encoder::write_word(&mut w, &mut wire, 8, 1);
+    encoder::finish_field(&mut w, &mut wire, revision);
+    encoder::write_field(&mut w, &mut wire, &absent);
+    encoder::finish_field(&mut w, &mut wire, life);
+}
+
+pub fn current_binding(owner: [u8; 32], subject: [u8; 58], hash: [u8; 32]) -> Option<[u8; 281]> {
+    let account = match direct_owner(owner, &subject, &hash) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut wire = [0u8; 321];
+    let mut w = encoder::start(Layout::Compact, 8);
+    encoder::write_field(&mut w, &mut wire, &subject);
+    direct_control(&mut w, &mut wire, &account, &hash);
+    let label = b"iroha_core::smartcontracts::code::ContractSubjectBinding";
+    let schema = sha256::schema_hash(&label);
+    let end = encoder::seal(&w, &mut wire, &schema);
+    let mut binding = [0u8; 281];
+    let start = frame::payload_start(Layout::Compact, 8);
+    if end != Some(wire.len()) || start + binding.len() != wire.len() {
+        return None;
+    }
+    let mut i: usize = 0;
+    while i < binding.len()
+        decreases binding.len() - i
+    {
+        binding[i] = wire[start + i];
+        i += 1;
+    }
+    Some(binding)
+}
+
+enum DeploymentEvent {
+    Registration,
+    Subject,
+    Activation,
+    Nonce,
+}
+
+fn deployment_leaf(
+    part: DeploymentEvent,
+    artifact: &[u8; 43],
+    address: &[u8; 61],
+    owner: &[u8; 58],
+    subject: &[u8; 58],
+    hash: &[u8; 32],
+) -> Option<[u8; 32]> {
+    let mut body = [0u8; 448];
+    let mut w = encoder::start(Layout::Compact, 8);
+    let mut group = 12u32; // SmartContract
+    let mut kind = 0u32;
+    match part {
+        DeploymentEvent::Registration => {
+            encoder::write_field(&mut w, &mut body, &artifact);
+            encoder::write_field(&mut w, &mut body, &owner);
+        }
+        DeploymentEvent::Subject => {
+            group = 2; // Account
+            let account = encoder::begin_field(&mut w, &mut body);
+            encoder::write_field(&mut w, &mut body, &subject);
+            let empty = account_details::initial();
+            let mut i: usize = 0;
+            while i < empty.len()
+                decreases empty.len() - i
+            {
+                encoder::write_word(&mut w, &mut body, 1, empty[i] as u64);
+                i += 1;
+            }
+            encoder::finish_field(&mut w, &mut body, account);
+        }
+        DeploymentEvent::Activation => {
+            kind = 2;
+            encoder::write_field(&mut w, &mut body, &address);
+            encoder::write_field(&mut w, &mut body, &hash);
+            encoder::write_field(&mut w, &mut body, &owner);
+            direct_control(&mut w, &mut body, &owner, &hash);
+        }
+        DeploymentEvent::Nonce => {
+            group = 2;
+            kind = 7;
+            encoder::write_field(&mut w, &mut body, &owner);
+            let name = b"contract_deploy_nonce";
+            let key = encoder::begin_field(&mut w, &mut body);
+            encoder::write_string(&mut w, &mut body, &name);
+            encoder::finish_field(&mut w, &mut body, key);
+            let one = b"\x02\x011";
+            encoder::write_field(&mut w, &mut body, &one);
+        }
+    }
+    // Only the bare payload enters the shared DataEvent envelope.
+    let unused = [0u8; 16];
+    let sealed = encoder::seal(&w, &mut body, &unused);
+    let end = match sealed {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let value = Span { start: frame::payload_start(Layout::Compact, 8), end: end };
+    let mut wire = [0u8; 512];
+    let leaf = registry_leaf(&body, value, group, kind, None, &mut wire);
+    leaf
+}
+
+fn deployment_bytes(data: &[u8], source: Span, out: &mut [u8]) -> bool {
+    if source.start > source.end
+        || source.end > data.len()
+        || source.end - source.start != out.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < out.len()
+        decreases out.len() - i
+    {
+        out[i] = data[source.start + i];
+        i += 1;
+    }
+    true
+}
+
+pub fn current_deployment(
+    tree: &mut Frontier,
+    data: &[u8],
+    item: transfer_input::Deployment,
+    owner: [u8; 32],
+    subject: [u8; 58],
+) -> Option<transfer_input::DeploymentEvents> {
+    let mut artifact = [0u8; 43];
+    let mut address = [0u8; 61];
+    let mut hash = [0u8; 32];
+    let registered = deployment_bytes(&data, item.artifact, &mut artifact);
+    let located = deployment_bytes(&data, item.address, &mut address);
+    let selected = deployment_bytes(&data, item.hash, &mut hash);
+    if !registered || !located || !selected || !contract_leaf::address(&address, 0, address.len()) {
+        return None;
+    }
+    // The signed Commit must select the same universal artifact as registration.
+    let universal = [9u8, 8, 0, 0, 0, 0, 0, 0, 0, 0, 32];
+    let mut i: usize = 0;
+    while i < artifact.len()
+        decreases artifact.len() - i
+    {
+        let expected = if i < 11 { universal[i] } else { hash[i - 11] };
+        if artifact[i] != expected {
+            return None;
+        }
+        i += 1;
+    }
+    let account = match direct_owner(owner, &subject, &hash) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut staged: Frontier = tree;
+    let mut events = transfer_input::DeploymentEvents {
+        code: [0u8; 32],
+        account: [0u8; 32],
+        activation: [0u8; 32],
+        nonce: [0u8; 32],
+    };
+    let order = [
+        DeploymentEvent::Registration,
+        DeploymentEvent::Subject,
+        DeploymentEvent::Activation,
+        DeploymentEvent::Nonce,
+    ];
+    let mut index = 0usize;
+    while index < order.len()
+        decreases order.len() - index
+    {
+        let part = order[index];
+        let leaf = match deployment_leaf(part, &artifact, &address, &account, &subject, &hash) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let added = iroha_merkle::append(&mut staged, &leaf);
+        if !added {
+            return None;
+        }
+        match part {
+            DeploymentEvent::Registration => {
+                events.code = leaf;
+            }
+            DeploymentEvent::Subject => {
+                events.account = leaf;
+            }
+            DeploymentEvent::Activation => {
+                events.activation = leaf;
+            }
+            DeploymentEvent::Nonce => {
+                events.nonce = leaf;
+            }
+        }
+        index += 1;
+    }
+    tree = staged;
+    Some(events)
+}
+
 pub fn current_fee(
     tree: &mut Frontier,
     asset: [u8; 16],
@@ -1553,4 +1803,70 @@ fn unit_clock_follows_both_ordinary_events_at_heights_three_and_four() {
     let root4 = b"\x05\x4e\xf5\x17\xbc\x0d\x4e\x27\x6c\x5e\x75\xae\x2a\x9a\x01\xd5\x88\xd3\x86\xda\x22\x15\xf1\x37\xe5\x37\x56\xba\x71\x9b\x2d\x9d";
     let ok4 = matches_time_capture(&a4, &b4, &bare4, 1008, 1010, root4);
     assert ok3 && ok4;
+}
+
+// Rust a1fce15b31, c10-state/unit, signed height two. Preserve only the
+// three EventBox inputs from executable-0.bare at 138, 2177 and 2239.
+#[test]
+fn first_direct_activation_matches_the_rust_binding_and_seven_event_root() {
+    let owner = b"\x19\x7f\x6b\x23\xe1\x6c\x85\x32\xc6\xab\xc8\x38\xfa\xcd\x5e\xa7\x89\xbe\x0c\x76\xb2\x92\x03\x34\x03\x9b\xfa\x8b\x3d\x36\x8d\x61";
+    let subject = b"\x32\x00\x00\x00\x00\x00\x00\x00\x14\x00\x48\x59\x2f\xf7\x12\x0d\x4e\xb1\xb8\x7a\x70\x3a\x93\x09\x5e\x0b\xc0\xc5\x28\x07\xa2\x22\x1e\xc1\xdb\xf7\x94\x80\x60\x49\xf3\x3a\x1a\xc9\x94\xe8\x84\x8e\xb5\x8a\x2c\x7b\x9a\xe7\x03\x1d\x1d\x06";
+    let mut source = b"\x09\x08\x00\x00\x00\x00\x00\x00\x00\x00\x20\x1a\xb6\xb2\x94\xc2\x11\xb2\xb0\x27\x95\xab\x02\x39\x69\x1a\x96\x1c\xb9\x20\x52\x58\x54\xc1\xe6\x48\x82\xa0\x41\x66\x7c\xff\xbd\x3c\x69\x72\x6f\x68\x61\x63\x31\x71\x79\x71\x71\x71\x71\x71\x71\x71\x71\x71\x71\x71\x71\x38\x76\x73\x75\x64\x77\x34\x68\x72\x6c\x6c\x7a\x66\x34\x76\x78\x74\x38\x76\x72\x63\x75\x61\x79\x38\x6e\x72\x34\x72\x6a\x72\x35\x67\x6d\x77\x6c\x64\x61\x7a\x1a\xb6\xb2\x94\xc2\x11\xb2\xb0\x27\x95\xab\x02\x39\x69\x1a\x96\x1c\xb9\x20\x52\x58\x54\xc1\xe6\x48\x82\xa0\x41\x66\x7c\xff\xbd";
+    let hash = b"\x1a\xb6\xb2\x94\xc2\x11\xb2\xb0\x27\x95\xab\x02\x39\x69\x1a\x96\x1c\xb9\x20\x52\x58\x54\xc1\xe6\x48\x82\xa0\x41\x66\x7c\xff\xbd";
+    let expected_binding = b"\x3a\x32\x00\x00\x00\x00\x00\x00\x00\x14\x00\x48\x59\x2f\xf7\x12\x0d\x4e\xb1\xb8\x7a\x70\x3a\x93\x09\x5e\x0b\xc0\xc5\x28\x07\xa2\x22\x1e\xc1\xdb\xf7\x94\x80\x60\x49\xf3\x3a\x1a\xc9\x94\xe8\x84\x8e\xb5\x8a\x2c\x7b\x9a\xe7\x03\x1d\x1d\x06\xdc\x01\x02\x01\x00\x40\x00\x00\x00\x00\x3b\x3a\x32\x00\x00\x00\x00\x00\x00\x00\x04\x01\x75\x6c\x8d\x38\x52\x81\x0b\x15\x65\x3e\xcd\x93\xa4\xf0\xdf\xef\xc9\x0e\x64\x17\xd4\xb5\x0e\xaa\xaa\x88\xd9\xe3\xe3\x7a\xa0\xd2\x77\x4f\xc1\x22\x4c\xcb\x39\x4a\x82\xba\x7b\xf9\x31\x40\x7e\x8c\x3f\x00\x00\x00\x00\x3a\x32\x00\x00\x00\x00\x00\x00\x00\x04\x01\x75\x6c\x8d\x38\x52\x81\x0b\x15\x65\x3e\xcd\x93\xa4\xf0\xdf\xef\xc9\x0e\x64\x17\xd4\xb5\x0e\xaa\xaa\x88\xd9\xe3\xe3\x7a\xa0\xd2\x77\x4f\xc1\x22\x4c\xcb\x39\x4a\x82\xba\x7b\xf9\x31\x40\x7e\x8c\x01\x00\x04\x00\x00\x00\x00\x22\x01\x20\x1a\xb6\xb2\x94\xc2\x11\xb2\xb0\x27\x95\xab\x02\x39\x69\x1a\x96\x1c\xb9\x20\x52\x58\x54\xc1\xe6\x48\x82\xa0\x41\x66\x7c\xff\xbd\x22\x01\x20\x1a\xb6\xb2\x94\xc2\x11\xb2\xb0\x27\x95\xab\x02\x39\x69\x1a\x96\x1c\xb9\x20\x52\x58\x54\xc1\xe6\x48\x82\xa0\x41\x66\x7c\xff\xbd\x08\x01\x00\x00\x00\x00\x00\x00\x00\x01\x00";
+    let binding = current_binding(owner, subject, hash);
+    assert binding == Some(expected_binding);
+    let unused = Span { start: 0, end: 0 };
+    let mut item = transfer_input::Deployment {
+        artifact: Span { start: 0, end: 43 },
+        address: Span { start: 43, end: 104 },
+        hash: Span { start: 104, end: 136 },
+        code: unused,
+        manifest: unused,
+        alias: unused,
+    };
+    let mut tree = iroha_merkle::empty();
+    let actual = current_deployment(&mut tree, &source, item, owner, subject);
+    // Hash each independently captured event-0..3.bare before checking order
+    // against the root in the signed block.
+    let leaves = transfer_input::DeploymentEvents {
+        code: b"\x55\x4e\x81\x7c\x4d\xb5\xdb\x7f\xbe\x3a\xd0\xe3\xcd\xf8\x72\x5d\xd9\x61\x15\x09\x9c\x1e\x31\x05\xa1\x29\x62\x84\x54\xf7\xa1\xdb",
+        account: b"\x1b\x63\xb6\xed\x49\x57\xd1\x2d\x3d\xb2\x20\x1b\x0a\x02\x4d\xcf\x78\xa6\x97\x06\x09\x34\x51\x6d\xc5\x80\x5b\xfa\xf5\xfd\x03\x91",
+        activation: b"\xd2\xdd\x3f\x83\xbe\x11\x9b\x21\xc8\x13\x57\x2e\xe9\x27\xcc\x5f\xda\x54\x7b\x71\xfe\x9f\x04\x4f\x9b\x6e\xb7\x6d\x10\x53\xbb\x01",
+        nonce: b"\x19\xbb\xe9\xb8\x66\x1e\x2b\x76\x78\xf8\xaf\x0f\x59\xf3\x76\xa9\x99\x31\x12\x9d\x60\x70\xd4\xf1\x01\xdc\x07\xaa\x22\x82\x89\x3d",
+    };
+    assert actual == Some(leaves);
+    let fee_asset = b"\x87\x5a\x0d\xfb\x59\x98\x41\x67\x92\xb1\x6e\x30\x82\x95\x37\x2d";
+    let fees = current_fee(
+        &mut tree,
+        fee_asset,
+        owner,
+        quantity::from_u64(724),
+        quantity::from_u64(1000276),
+    );
+    let clock = time_event(&mut tree, 1004, 1006);
+    let root = iroha_merkle::root(&tree);
+    let expected = b"\x52\xd5\x0a\x2d\x55\xb8\xb9\xda\xa3\x04\xa8\x81\x6d\xef\xd8\x12\xa5\xb4\x9d\x47\xf6\xa1\x06\x2d\xe0\x79\x27\x6c\x04\xce\xa0\x2d";
+    assert fees == Some(2u64) && clock && root == Some(expected);
+
+    // No prefix may survive a different registered hash, damaged address,
+    // malformed protocol account, wrong dataspace or truncated original.
+    let before = tree;
+    source[104] = source[104] ^ 1;
+    let conflict = current_deployment(&mut tree, &source, item, owner, subject);
+    source[104] = source[104] ^ 1;
+    source[103] = source[103] ^ 1;
+    let invalid = current_deployment(&mut tree, &source, item, owner, subject);
+    source[103] = source[103] ^ 1;
+    source[2] = 1;
+    let scoped = current_deployment(&mut tree, &source, item, owner, subject);
+    source[2] = 0;
+    let mut wrong = subject;
+    wrong[9] = 1;
+    let malformed = current_binding(owner, wrong, hash);
+    let foreign = current_deployment(&mut tree, &source, item, owner, wrong);
+    item.hash.end = 137;
+    let truncated = current_deployment(&mut tree, &source, item, owner, subject);
+    assert conflict == None && invalid == None && scoped == None && malformed == None;
+    assert foreign == None && truncated == None && tree == before;
 }

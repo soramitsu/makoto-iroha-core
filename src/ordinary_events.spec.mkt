@@ -13,6 +13,33 @@ pub fn current_asset(
 ) -> Option<u64>
     ensures result == None ==> tree == old(tree);
 
+/// First direct activation, Rust a1fce15b31, specs/contract_deployment.md
+/// and specs/account_id_commitment.md §6.10. The caller supplies the verified
+/// Ed25519 authority key, the bare compact protocol AccountId derived from the
+/// contract address, and the registered artifact hash. Return the bare compact
+/// ContractSubjectBinding for World. Origin and owner name the deployer.
+/// Revision one retains and activates the same code, with no pending owner,
+/// Parliament delegation or emergency hold.
+pub fn current_binding(owner: [u8; 32], subject: [u8; 58], hash: [u8; 32]) -> Option<[u8; 281]>;
+
+/// Append the four business leaves of a successful first universal deployment.
+/// The executor authenticates all three signed instructions, the address,
+/// subject and manifest, alias authority, nonce zero and predecessor absence.
+/// Supply the immutable transaction bytes and the spans returned by
+/// transfer_input::deployment. CodeRegistered carries the scoped artifact.
+/// AccountCreated names the initially empty protocol subject. InstanceActivated
+/// carries the same lifecycle as current_binding. MetadataInserted sets the
+/// deployer's reserved contract_deploy_nonce to JSON 1. Return those four
+/// hashes for the measured call. On rollback discard all four before fee and Time.
+pub fn current_deployment(
+    tree: &mut iroha_merkle::Frontier,
+    data: &[u8],
+    item: transfer_input::Deployment,
+    owner: [u8; 32],
+    subject: [u8; 58],
+) -> Option<transfer_input::DeploymentEvents>
+    ensures result == None ==> tree == old(tree);
+
 /// Append the current direct fee burn after settling the transaction, including
 /// rejected transactions. A zero charge emits no leaves. For positive charges
 /// the caller supplies the fee currency's post-burn total and authenticated payer.
