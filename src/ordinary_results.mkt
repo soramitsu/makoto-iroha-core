@@ -333,6 +333,7 @@ fn outcome(
     proposal: &[u8],
     batch: transfer_input::Batch,
     failure_data: Failure,
+    holder: [u8; 32],
 ) -> bool {
     let rejected = failure_data.index;
     if verdict == decision_code::CALL_OUT_OF_GAS
@@ -377,7 +378,7 @@ fn outcome(
         if verdict == decision_code::TRANSFER_SOURCE_MISSING {
             current_missing = match asset_rows::current_global_asset_id(
                 batch.missing_definition,
-                batch.authority,
+                holder,
             ) {
                 Some(v) => v,
                 None => {
@@ -1244,6 +1245,7 @@ pub fn result_frame(
         &mut wire,
         &mut transfers,
         false,
+        batch.authority,
     );
     if row != None {
         input_hash = source;
@@ -1263,6 +1265,7 @@ fn encode_batch(
     wire: &mut [u8],
     transfers: &mut u32,
     current: bool,
+    holder: [u8; 32],
 ) -> Option<Span> {
     let op = match operation(&proposal, batch, decision) {
         Some(v) => v,
@@ -1313,7 +1316,7 @@ fn encode_batch(
             word_field(&mut w, &mut wire, 4, index as u64);
             let tx_result = encoder::begin_field(&mut w, &mut wire);
             let value = encoder::begin_field(&mut w, &mut wire);
-            let placed = outcome(&mut w, &mut wire, verdict, &proposal, batch, rejected);
+            let placed = outcome(&mut w, &mut wire, verdict, &proposal, batch, rejected, holder);
             if !placed {
                 return None;
             }
@@ -1649,6 +1652,34 @@ pub fn current_entry(
     verdict: u8,
     wire: &mut [u8],
 ) -> Option<CurrentResult> {
+    let mut holder = [0u8; 32];
+    let row = current_entry_with_holder(
+        &proposal,
+        entry,
+        network,
+        height,
+        index,
+        policy,
+        measured,
+        verdict,
+        &mut wire,
+        &mut holder,
+    );
+    row
+}
+
+pub fn current_entry_with_holder(
+    proposal: &[u8],
+    entry: Span,
+    network: [u8; 32],
+    height: u64,
+    index: u32,
+    policy: fee_receipt::Schedule,
+    measured: transfer_input::MeasuredCall,
+    verdict: u8,
+    wire: &mut [u8],
+    holder: &mut [u8; 32],
+) -> Option<CurrentResult> {
     if transfer_input::payment_count(&measured) != 1 {
         return None;
     }
@@ -1682,6 +1713,9 @@ pub fn current_entry(
         return None;
     }
     let rejected = if verdict == decision_code::DEPLOYMENT_ALIAS_DENIED { 3u32 } else { 0u32 };
+    // The first authenticated signer is the deployer in this ledger
+    // profile. Later signers settle their own fees against batch.authority.
+    let owner = if index == 0 || holder == [0u8; 32] { batch.authority } else { holder };
     let mut scratch = [0u8; 1024];
     let mut transfers = 0u32;
     let encoded = encode_batch(
@@ -1696,6 +1730,7 @@ pub fn current_entry(
         &mut scratch,
         &mut transfers,
         true,
+        owner,
     );
     let row = match encoded {
         Some(v) => v,
@@ -1728,6 +1763,7 @@ pub fn current_entry(
             return None;
         }
     };
+    holder = owner;
     Some(CurrentResult {
         entry: entry,
         output: Span { start: 0, end: n },
@@ -1980,7 +2016,15 @@ fn reason_end(
     out: &mut [u8; 512],
 ) -> Option<usize> {
     let mut w = encoder::start(Layout::Compact, 8);
-    let placed = outcome(&mut w, &mut out, verdict, &proposal, batch, failure(rejected));
+    let placed = outcome(
+        &mut w,
+        &mut out,
+        verdict,
+        &proposal,
+        batch,
+        failure(rejected),
+        batch.authority,
+    );
     if !placed {
         return None;
     }

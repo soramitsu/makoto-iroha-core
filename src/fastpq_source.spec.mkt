@@ -360,6 +360,24 @@ pub fn current_asset_journal(
     facts: Facts,
 ) -> Option<Journal>;
 
+/// Rust ledger-cross-payers. Bind the signed fee to payer while every
+/// routed business movement uses the independently authenticated holder.
+/// A different payer needs a separate fee currency and cannot authorize
+/// an explicit fee burn. Paid rejections retain only the direct charge.
+pub fn current_holder_journal(
+    movement: Option<ContractTransfer>,
+    business: Option<BusinessAsset>,
+    proposal: &[u8],
+    envelope: payload::Span,
+    source: Entry,
+    asset: [u8; 16],
+    incarnation: [u8; 32],
+    payer: [u8; 32],
+    holder: [u8; 32],
+    amount: quantity::Quantity,
+    facts: Facts,
+) -> Option<Journal>;
+
 /// As current_call_frame, with the physical holding endpoints specified
 /// by movement_step. None selects the fee currency. A distinct definition
 /// has independently authenticated supply and incarnation. An explicit

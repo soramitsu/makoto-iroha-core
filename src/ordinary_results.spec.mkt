@@ -109,6 +109,24 @@ pub fn current_entry(
 ) -> Option<CurrentResult>
     ensures result == None ==> wire == old(wire);
 
+/// As current_entry for the Rust ledger-cross-payers block profile.
+/// Start holder at zero. Row zero retains its authenticated signer, the
+/// registered deployer. Reuse it for the missing business AssetId in a
+/// later rejection. Every fee receipt still names its own signed payer.
+pub fn current_entry_with_holder(
+    proposal: &[u8],
+    entry: Span,
+    network: [u8; 32],
+    height: u64,
+    index: u32,
+    policy: fee_receipt::Schedule,
+    measured: transfer_input::MeasuredCall,
+    verdict: u8,
+    wire: &mut [u8],
+    holder: &mut [u8; 32],
+) -> Option<CurrentResult>
+    ensures result == None ==> wire == old(wire) && holder == old(holder);
+
 /// Write the bare V2 Global direct-burn fee receipt from an authority-signed
 /// quantity-instruction batch or ordinary Log and the authenticated parent fee schedule.
 /// Both accepted and rolled-back business instructions pay their metered fee.

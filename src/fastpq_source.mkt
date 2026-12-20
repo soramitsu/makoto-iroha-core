@@ -1783,6 +1783,34 @@ pub fn current_asset_journal(
     amount: quantity::Quantity,
     facts: Facts,
 ) -> Option<Journal> {
+    current_holder_journal(
+        movement,
+        business,
+        &proposal,
+        envelope,
+        source,
+        asset,
+        incarnation,
+        payer,
+        payer,
+        amount,
+        facts,
+    )
+}
+
+pub fn current_holder_journal(
+    movement: Option<ContractTransfer>,
+    business: Option<BusinessAsset>,
+    proposal: &[u8],
+    envelope: payload::Span,
+    source: Entry,
+    asset: [u8; 16],
+    incarnation: [u8; 32],
+    payer: [u8; 32],
+    holder: [u8; 32],
+    amount: quantity::Quantity,
+    facts: Facts,
+) -> Option<Journal> {
     if !valid(source)
         || envelope.start >= envelope.end
         || envelope.end > proposal.len()
@@ -1791,7 +1819,7 @@ pub fn current_asset_journal(
         || !signed_fee(&proposal, envelope, source, asset, payer, amount, movement != None) {
         return None;
     }
-    call_journal(movement, business, source, asset, incarnation, payer, amount, facts)
+    holder_journal(movement, business, source, asset, incarnation, payer, holder, amount, facts)
 }
 
 pub fn current_asset_frame(
@@ -1872,6 +1900,23 @@ fn call_journal(
     amount: quantity::Quantity,
     facts: Facts,
 ) -> Option<Journal> {
+    holder_journal(movement, business, source, asset, incarnation, payer, payer, amount, facts)
+}
+
+fn holder_journal(
+    movement: Option<ContractTransfer>,
+    business: Option<BusinessAsset>,
+    source: Entry,
+    asset: [u8; 16],
+    incarnation: [u8; 32],
+    payer: [u8; 32],
+    holder: [u8; 32],
+    amount: quantity::Quantity,
+    facts: Facts,
+) -> Option<Journal> {
+    if payer != holder && (business == None || holder == [0u8; 32]) {
+        return None;
+    }
     let mut journal = begin(source);
     let mut frame = [0u8; 1024];
     let mut charge = facts;
@@ -1887,6 +1932,20 @@ fn call_journal(
     }
     match movement {
         Some(effect) => {
+            if holder != payer {
+                if !routed(&effect) {
+                    return None;
+                }
+                let mut i = 0usize;
+                while i < effect.count
+                    decreases effect.count - i
+                {
+                    if secondary_burn(&effect, i) {
+                        return None;
+                    }
+                    i += 1;
+                }
+            }
             let id = match account_commitment::read(&effect.subject, 0, 58, Layout::Compact) {
                 Some(v) => v,
                 None => {
@@ -1918,7 +1977,7 @@ fn call_journal(
                 &mut journal,
                 selected,
                 fee,
-                payer,
+                holder,
                 &effect,
                 facts,
                 &mut frame,
@@ -3730,4 +3789,146 @@ fn signed_entry_journal_binds_the_fee_to_its_own_external() {
         facts,
     );
     assert wrong_entry == None;
+}
+
+// Rust ledger-cross-payers H4, second External. The caller receives the
+// primary credit while the deployer still owns both source balances.
+#[test]
+fn a_new_fee_payer_keeps_the_original_business_holder() {
+    let source = Entry {
+        network: b"\xe0:\xd4\xd7\xd58?\x91\x8fd\xdc\x22\x1c\xef\xf2\x06i,\xafPqHb\xe8\x9f\xfd\xb1\x1f);\xbe}",
+        height: 4,
+        lane_incarnation: b"\x80QL4\xd1\x8bg\xcc\xcd*\x19\x8e\xdb$\x18(T\xee.;*\x9drO\xd4\xfc\xd5\x81\xc9\xbe\xceu",
+        input: b"tP'\x8b\xb3\x89\xf8.\x89BP\x93o\x881\xad\xd1\xff\xe6\x87\x93>[\xd2\xda\xc6d\xa3\xe2\xc9\x053",
+    };
+    let owner = b"\x19\x7fk#\xe1l\x852\xc6\xab\xc88\xfa\xcd^\xa7\x89\xbe\x0cv\xb2\x92\x034\x03\x9b\xfa\x8b=6\x8da";
+    let payer = b"E\x08\xa0z\xa9Ap\x7f>\xb2\xdb\x94\xc8\x89z\x80\xb2\xc1\x19tv\xb6\xde!:\xc2s\xdf}\x86\xc4\xff";
+    let last = b"\x94u\xc6\xcf\x0e\xda4\x05u(\xd8iG\x81\xec\xc9*\xd69\xd7\xe2\xbd'v\x1e\xd3\xeft\x92K\xeb\x07";
+    let fee_asset = b"\x87Z\x0d\xfbY\x98Ag\x92\xb1n0\x82\x957-";
+    let fee_epoch = b"\xa7b\x88@\xd8\xd4\xbb\xf1\x09J\x9b\xc5\xa2\x15'\xb6\x12G\xcd\xa3\xb2\x02\xa5g\xbd\xf7\xfa\xed\xcf\x1e6\x11";
+    let fee = quantity::from_u64(1882);
+    let business = BusinessAsset {
+        asset: b"\x05\x05\x05\x05\x05\x05@\x05\x80\x05\x05\x05\x05\x05\x05\x05",
+        incarnation: b"\xe2\xd7j\x8c\x1f \xda|\xaa\x1fv\xd1\x0e\xedH'\xf6\x85\x86>\x0c\x9d\x96\x81\xb2\xa3\x0c\xe6@,!\x87",
+        supply_before: quantity::from_u64(1171),
+        supply_after: quantity::from_u64(1192),
+    };
+    let mut effect = empty_transfers();
+    effect.subject = b"2\x00\x00\x00\x00\x00\x00\x00\x14\x00'h\xcd\x96\x17\x0cb(\xc8R\xfb\xeb\xd54x\x8e9h\x95\x88\xe3%\x9f\xde\x1dKVo\x10o\xe4\x97\xef\x0cQ\xc9_\x07&s\x01\x96\x17\xa8Y\x01\xdb\xb1";
+    effect.additional_asset = b"\x09\x09\x09\x09\x09\x09@\x09\x80\x09\x09\x09\x09\x09\x09\x09";
+    effect.additional_incarnation = b"\xe1\xbd\x13)\x12;\x9c4-[\xf6\xaa\xe9>I.\x96<4\x06\x0a|W~\x1b:\xdck\xc6{~3";
+    effect.primary_supply_before = business.supply_before;
+    effect.primary_supply_after = business.supply_after;
+    effect.additional_supply_before = quantity::from_u64(406);
+    effect.additional_supply_after = quantity::from_u64(442);
+    let a = push_route_supply(
+        &mut effect,
+        MovementKind::Mint,
+        quantity::from_u64(30),
+        false,
+        quantity::from_u64(1004),
+        business.supply_before,
+    );
+    let b = push_route(
+        &mut effect,
+        quantity::from_u64(17),
+        payer,
+        false,
+        quantity::from_u64(1034),
+        quantity::from_u64(117),
+    );
+    let c = push_route_supply(
+        &mut effect,
+        MovementKind::Mint,
+        quantity::from_u64(43),
+        true,
+        quantity::from_u64(267),
+        quantity::from_u64(406),
+    );
+    let d = push_route(
+        &mut effect,
+        quantity::from_u64(19),
+        last,
+        true,
+        quantity::from_u64(310),
+        quantity::from_u64(59),
+    );
+    let e = push_route_supply(
+        &mut effect,
+        MovementKind::Burn,
+        quantity::from_u64(9),
+        false,
+        quantity::from_u64(1017),
+        quantity::from_u64(1201),
+    );
+    let f = push_route_supply(
+        &mut effect,
+        MovementKind::Burn,
+        quantity::from_u64(7),
+        true,
+        quantity::from_u64(291),
+        quantity::from_u64(449),
+    );
+    assert a && b && c && d && e && f;
+    let facts = Facts {
+        source_before: quantity::from_u64(1004),
+        source_after: quantity::from_u64(1008),
+        destination_before: quantity::zero(),
+        destination_after: quantity::zero(),
+        fee_before: quantity::from_u64(1000000),
+        fee_after: quantity::from_u64(998118),
+        supply_before: quantity::from_u64(1997091),
+        supply_after: quantity::from_u64(1995209),
+    };
+    let journal = match holder_journal(
+        Some(effect),
+        Some(business),
+        source,
+        fee_asset,
+        fee_epoch,
+        payer,
+        owner,
+        fee,
+        facts,
+    ) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let actual = effects(journal);
+    let expected = b"\xab/\x04\xeaG`|M\x83mx\x04\xed\xcd\xc6\xcaqoK$\xa0w\x9b\x92g\xf6\xd2\xf9\xfa\xb7x\xef";
+    assert journal.count == 7 && actual == Some(expected);
+    let shared = holder_journal(
+        Some(effect),
+        None,
+        source,
+        fee_asset,
+        fee_epoch,
+        payer,
+        owner,
+        fee,
+        facts,
+    );
+    let added = push_route_fee_burn(
+        &mut effect,
+        quantity::from_u64(1),
+        quantity::from_u64(1000001),
+        quantity::from_u64(1997092),
+    );
+    let mut explicit = facts;
+    explicit.supply_before = quantity::from_u64(1997092);
+    let secondary = holder_journal(
+        Some(effect),
+        Some(business),
+        source,
+        fee_asset,
+        fee_epoch,
+        payer,
+        owner,
+        fee,
+        explicit,
+    );
+    assert shared == None && added && secondary == None;
 }
