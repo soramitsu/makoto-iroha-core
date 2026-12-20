@@ -124,7 +124,7 @@ pub fn current_fee(
 ) -> Option<usize>
     ensures result == None ==> journal == old(journal);
 
-/// Complete 164-byte D7 manifest for one ordinary C10 deployment or
+/// Complete 164-byte D7 manifest for one ordinary C10 deployment, direct grant or
 /// invocation with exactly one retained direct burn, even on rollback.
 /// Authenticate the single External entry against its network, source
 /// digest, payer, fee currency and signed limit. Check the proposal
@@ -133,6 +133,37 @@ pub fn current_fee(
 /// World quantities, lane and asset incarnations and the role projection.
 /// A changed time, permission root or lane changes the statement.
 pub fn current_fee_frame(
+    proposal: &[u8],
+    used: usize,
+    source: Entry,
+    asset: [u8; 16],
+    incarnation: [u8; 32],
+    payer: [u8; 32],
+    amount: quantity::Quantity,
+    facts: Facts,
+    time_ms: u64,
+    permission_root: [u8; 32],
+    out: &mut [u8],
+) -> Option<usize>;
+
+/// One Global transfer from the signing payer authorized by the deployed
+/// contract. The authority is the contract subject's bare AccountId.
+/// The signer and recipient are the physical balance owners.
+#[derive(Copy)]
+pub struct ContractTransfer {
+    pub subject: [u8; 58],
+    pub recipient: [u8; 32],
+    pub amount: quantity::Quantity,
+}
+
+/// Rust CoreHostImpl::effect_authority and quantity_authorization_context_stream.
+/// A successful queued transfer precedes the direct burn in the same
+/// source. The journal uses the subject for both authorization digests
+/// and the caller's intermediate balance for the opening of the burn.
+/// A rejected call retains only the fee. The execution owner verifies
+/// the subject binding and direct permission before supplying movement.
+pub fn current_call_frame(
+    movement: Option<ContractTransfer>,
     proposal: &[u8],
     used: usize,
     source: Entry,

@@ -114,6 +114,29 @@ pub fn write_current(
     out: &mut [u8],
 ) -> Option<CurrentBlock>;
 
+/// Assemble one direct transaction with zero or one committed
+/// transfer. Rust records the queued instruction in the transcript
+/// map under the enclosing External hash, with compact AccountId
+/// commitments in both balance positions. Verify the map shape,
+/// execution identity, and absence on rejection. The owner supplies
+/// the original bytes from the same authorized ledger overlay.
+pub fn write_current_transfer(
+    transcripts: &[u8],
+    transcript_size: usize,
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    height: u64,
+    policy: fee_receipt::Schedule,
+    measured: transfer_input::MeasuredCall,
+    verdict: u8,
+    predecessor: &[u8],
+    predecessor_size: usize,
+    parent_world: [u8; 32],
+    row_wire: &mut [u8; 1024],
+    out: &mut [u8],
+) -> Option<CurrentBlock>;
+
 /// Assemble two to 128 current transactions in proposal order. Each
 /// External owns a separate charge, verdict and original Network index.
 /// Reopen each receipt against its signed input before counting its

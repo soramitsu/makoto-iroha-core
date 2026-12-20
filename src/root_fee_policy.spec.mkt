@@ -17,6 +17,11 @@ pub fn nexus_amx(parameters: &[u8], used: usize) -> Option<[u8; 32]>;
 /// from the authenticated native fee policy. Reject ambiguous or differing contexts.
 pub fn account_context(data: &[u8], used: usize) -> Option<u16>;
 
+/// Current account_id_commitment.md §2.4. Both policy literals must
+/// decode canonical committed IDs with a unique common sentinel. An
+/// embedded-controller literal belongs to the earlier profile.
+pub fn current_account_context(data: &[u8], used: usize) -> Option<u16>;
+
 /// Account deletion reads both monetary policy cuts. The ordinary path
 /// admits no parameter mutation, so the opening and current cuts coincide.
 /// A sink reference takes precedence over sponsorship and staking custody.

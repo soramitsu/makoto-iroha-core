@@ -109,7 +109,7 @@ fn smt_witness(map: &[u8], witness: Span) -> bool {
     done(&sequence)
 }
 
-fn transfer_occurrence(map: &[u8], item: Span, key: [u8; 32]) -> bool {
+fn transfer_occurrence(current: bool, map: &[u8], item: Span, key: [u8; 32]) -> bool {
     let mut t = reader(&map, item);
     let batch = field(&map, &mut t);
     let deltas = field(&map, &mut t);
@@ -139,9 +139,14 @@ fn transfer_occurrence(map: &[u8], item: Span, key: [u8; 32]) -> bool {
     let from = field(&map, &mut d);
     let to = field(&map, &mut d);
     let asset = field(&map, &mut d);
-    if account_id::ed25519_key_at(&map, from.start, from.end) == None
-        || account_id::ed25519_key_at(&map, to.start, to.end) == None
-        || transfer_input::asset(&map, asset) == None {
+    let parties = if current {
+        account_commitment::read(&map, from.start, from.end, Layout::Compact) != None
+            && account_commitment::read(&map, to.start, to.end, Layout::Compact) != None
+    } else {
+        account_id::ed25519_key_at(&map, from.start, from.end) != None
+            && account_id::ed25519_key_at(&map, to.start, to.end) != None
+    };
+    if !parties || transfer_input::asset(&map, asset) == None {
         return false;
     }
     let mut i: usize = 0;
@@ -171,7 +176,7 @@ fn transfer_count(map: &[u8], items: Span, key: [u8; 32]) -> Option<u32> {
         decreases n - i
     {
         let item = field(&map, &mut group);
-        if !group.ok || !transfer_occurrence(&map, item, key) {
+        if !group.ok || !transfer_occurrence(false, &map, item, key) {
             return None;
         }
         i += 1;
@@ -508,10 +513,22 @@ fn finish_fields(
     end
 }
 
-// A measured direct call has one Network output, no FASTPQ transfers and
-// no AXT messages. The output cache and result fields share the ordinary
+// A measured direct call has one Network output and no AXT messages. The output cache and result fields share the ordinary
 // execution encoding, including the fragment for a paid rejection.
 fn current_fields(wire: &[u8], output: Span, verdict: u8, scratch: &mut [u8]) -> Option<usize> {
+    let empty = [0u8; 8];
+    let end = current_fields_with_map(&wire, output, verdict, &empty, 8, &mut scratch);
+    end
+}
+
+fn current_fields_with_map(
+    wire: &[u8],
+    output: Span,
+    verdict: u8,
+    transcripts: &[u8],
+    size: usize,
+    scratch: &mut [u8],
+) -> Option<usize> {
     if output.start >= output.end || output.end > wire.len() {
         return None;
     }
@@ -528,8 +545,7 @@ fn current_fields(wire: &[u8], output: Span, verdict: u8, scratch: &mut [u8]) ->
         }
     };
     let fragments = if committed_fragment(&wire, output, verdict) { 1u64 } else { 0u64 };
-    let transcripts = [0u8; 8];
-    let encoded = finish_fields(&mut w, &mut scratch, rows, 1, fragments, &transcripts, 8);
+    let encoded = finish_fields(&mut w, &mut scratch, rows, 1, fragments, &transcripts, size);
     encoded
 }
 
@@ -827,6 +843,65 @@ pub fn write_current(
     row_wire: &mut [u8; 1024],
     out: &mut [u8],
 ) -> Option<CurrentBlock> {
+    let empty = [0u8; 8];
+    let built = write_current_transfer(
+        &empty,
+        8,
+        &proposal,
+        used,
+        network,
+        height,
+        policy,
+        measured,
+        verdict,
+        &predecessor,
+        predecessor_size,
+        parent_world,
+        &mut row_wire,
+        &mut out,
+    );
+    built
+}
+
+fn current_map(map: &[u8], size: usize, input: [u8; 32], verdict: u8) -> bool {
+    if size > map.len() {
+        return false;
+    }
+    let mut r = reader(&map, Span { start: 0, end: size });
+    let n = count(&map, &mut r);
+    if n == 0 {
+        return done(&r);
+    }
+    if n != 1 || verdict != decision_code::APPLIED {
+        return false;
+    }
+    let key = field(&map, &mut r);
+    let items = field(&map, &mut r);
+    if !done(&r) || digest(&map, key) != Some(input) {
+        return false;
+    }
+    let mut values = reader(&map, items);
+    let length = count(&map, &mut values);
+    let item = field(&map, &mut values);
+    length == 1 && done(&values) && transfer_occurrence(true, &map, item, input)
+}
+
+pub fn write_current_transfer(
+    transcripts: &[u8],
+    transcript_size: usize,
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    height: u64,
+    policy: fee_receipt::Schedule,
+    measured: transfer_input::MeasuredCall,
+    verdict: u8,
+    predecessor: &[u8],
+    predecessor_size: usize,
+    parent_world: [u8; 32],
+    row_wire: &mut [u8; 1024],
+    out: &mut [u8],
+) -> Option<CurrentBlock> {
     if !empty_axt(&predecessor, predecessor_size, asset_rows::current_schema(), parent_world) {
         return None;
     }
@@ -886,8 +961,18 @@ pub fn write_current(
         ) {
         return None;
     }
-    let mut scratch = [0u8; 1280];
-    let built = current_fields(&row, report.output, verdict, &mut scratch);
+    if !current_map(&transcripts, transcript_size, report.input_hash, verdict) {
+        return None;
+    }
+    let mut scratch = [0u8; 2432];
+    let built = current_fields_with_map(
+        &row,
+        report.output,
+        verdict,
+        &transcripts,
+        transcript_size,
+        &mut scratch,
+    );
     let end = match built {
         Some(v) => v,
         None => {
@@ -1214,4 +1299,19 @@ fn indexed_receipts_select_only_the_signed_row_and_keep_the_block_roots() {
             assert false;
         }
     }
+}
+
+// Rust 7365a1a9c3, original retained map for the same call.
+#[test]
+fn queued_transfer_maps_are_bound_to_the_accepted_input() {
+    let mut map = b"\x01\x00\x00\x00\x00\x00\x00\x00 \xf5\xdcM\xa7^\xc6\x0f\xd7\x96\xad'\xf9\xfb>\xf0U7\xfa\x09'FO,u\x13O\x06s\xdf\xb0\xf6\xa1\xfe\x03\x01\x00\x00\x00\x00\x00\x00\x00\xf4\x03 \xf5\xdcM\xa7^\xc6\x0f\xd7\x96\xad'\xf9\xfb>\xf0U7\xfa\x09'FO,u\x13O\x06s\xdf\xb0\xf6\xa1\x8d\x03\x01\x00\x00\x00\x00\x00\x00\x00\x83\x03:2\x00\x00\x00\x00\x00\x00\x00\x04\x01ul\x8d8R\x81\x0b\x15e>\xcd\x93\xa4\xf0\xdf\xef\xc9\x0ed\x17\xd4\xb5\x0e\xaa\xaa\x88\xd9\xe3\xe3z\xa0\xd2wO\xc1\x22L\xcb9J\x82\xba{\xf91@~\x8c:2\x00\x00\x00\x00\x00\x00\x00\x04\x01\x11\xa8\x90\xfa\x95\xc3\xe8s\xb1s\x09J\x82t\x15<\x87\xcc\x97n!\xe6\x88IG\xe3\x1f\x92\xd2\xd9BH,\xcfO%\xb6\x8a\xbc\xec\xb7w\xff\xa4W3o\xae \x01\x87\x01Z\x01\x0d\x01\xfb\x01Y\x01\x98\x01A\x01g\x01\x92\x01\xb1\x01n\x010\x01\x82\x01\x95\x017\x01-\x0b\x05\x01\x00\x00\x00\x1e\x04\x00\x00\x00\x00\x0d\x07\x03\x00\x00\x00\x09?\x0f\x04\x00\x00\x00\x00\x0d\x07\x03\x00\x00\x00\xeb>\x0f\x04\x00\x00\x00\x00\x0c\x06\x02\x00\x00\x00\xe8\x03\x04\x00\x00\x00\x00\x0c\x06\x02\x00\x00\x00\x06\x04\x04\x00\x00\x00\x00T \x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00 \x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x08\x00\x00\x00\x00\x00\x00\x00\x00\x08\x00\x00\x00\x00\x00\x00\x00\x00T \x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00 \x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x08\x00\x00\x00\x00\x00\x00\x00\x00\x08\x00\x00\x00\x00\x00\x00\x00\x00 \x03\xa6\x8b\xabF\x92\xfd\x80\xa0:\xa8\xc3\xa1K\x0b\xd9f\x1e\xa9\xa3\xfdt\x90V\xa4uO\xf2n\xec\x99\xc7\x22\x01 \xe6`\xc9\xb0~\x0f7\x08\xf7\x1b(\xa4\x0e\xcb>N\xadL\x91\xddV/@lO\x99\xdf\xff\xe8DM-";
+    let input = b"\xf5\xdcM\xa7^\xc6\x0f\xd7\x96\xad'\xf9\xfb>\xf0U7\xfa\x09'FO,u\x13O\x06s\xdf\xb0\xf6\xa1";
+    let size = map.len();
+    let accepted = current_map(&map, size, input, decision_code::APPLIED);
+    let refused = current_map(&map, size, input, decision_code::TRANSFER_FOREIGN);
+    let wrong = current_map(&map, size, [0u8; 32], decision_code::APPLIED);
+    let short = current_map(&map, size - 1, input, decision_code::APPLIED);
+    map[0] = 0;
+    let extra = current_map(&map, size, input, decision_code::APPLIED);
+    assert accepted && !refused && !wrong && !short && !extra;
 }

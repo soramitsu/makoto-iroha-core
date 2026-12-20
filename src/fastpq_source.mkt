@@ -411,9 +411,9 @@ fn part(s: &mut Stream, w: &Writer, out: &mut [u8], name: &[u8]) -> bool {
     len && raw
 }
 fn transfer_context(
-    acc: [u8; 79],
-    source: [u8; 118],
-    dest: [u8; 118],
+    acc: &[u8],
+    source: &[u8],
+    dest: &[u8],
     q: quantity::Quantity,
 ) -> Option<[u8; 32]> {
     let mut state = blake2::start();
@@ -453,7 +453,11 @@ fn transfer_context(
     let e = part(&mut state, &w, &mut out, &control);
     let account_name = b"iroha_data_model::account::model::AccountId";
     let schema = sha256::schema_hash(&account_name);
-    let raw = frame::write_frame(&mut out, &schema, Layout::Compact, 8, &acc, 79);
+    let raw = if acc.len() == 58 {
+        frame::write_frame(&mut out, &schema, Layout::Fixed, 1, &acc, 58)
+    } else {
+        frame::write_frame(&mut out, &schema, Layout::Compact, 8, &acc, 79)
+    };
     let size = match raw {
         Some(v) => v,
         None => {
@@ -559,7 +563,7 @@ fn apply_effect(
                 return false;
             }
         };
-        transfer_context(acc, id, destination, q)
+        transfer_context(&acc, &id, &destination, q)
     };
     let binding = match purpose {
         Some(v) => v,
@@ -709,8 +713,23 @@ pub fn current_fee(
     facts: Facts,
     out: &mut [u8],
 ) -> Option<usize> {
-    if journal.count != 0
-        || !valid(journal.source)
+    if journal.count != 0 {
+        return None;
+    }
+    let made = append_current_fee(&mut journal, asset, incarnation, payer, amount, facts, &mut out);
+    made
+}
+
+fn append_current_fee(
+    journal: &mut Journal,
+    asset: [u8; 16],
+    incarnation: [u8; 32],
+    payer: [u8; 32],
+    amount: quantity::Quantity,
+    facts: Facts,
+    out: &mut [u8],
+) -> Option<usize> {
+    if !valid(journal.source)
         || (incarnation[31] & 1) == 0
         || !quantity::valid(amount)
         || amount == quantity::zero()
@@ -772,7 +791,8 @@ fn signed_fee(
             if batch.authority != payer
                 || batch.fee_asset != asset
                 || !quantity::at_most(amount, batch.fee_limit)
-                || transfer_input::deployment(&data, batch) == None {
+                || (transfer_input::deployment(&data, batch) == None
+                    && transfer_input::transfer_grant(&data, batch) == None) {
                 return false;
             }
             let mut signed = compact_record::reader(&data, envelope);
@@ -790,7 +810,110 @@ fn signed_fee(
     }
 }
 
+fn current_transfer(
+    journal: &mut Journal,
+    asset: [u8; 16],
+    incarnation: [u8; 32],
+    payer: [u8; 32],
+    effect: ContractTransfer,
+    facts: Facts,
+    out: &mut [u8],
+) -> Option<usize> {
+    let q = effect.amount;
+    let same = payer == effect.recipient;
+    if !quantity::valid(q)
+        || q == quantity::zero()
+        || !asset_balance::journal_consistent(
+            same,
+            facts.source_before,
+            facts.source_after,
+            facts.destination_before,
+            facts.destination_after,
+        )
+        || quantity::checked_sub(facts.source_before, q) != Some(facts.source_after)
+        || quantity::checked_add(facts.destination_before, q) != Some(facts.destination_after)
+        || facts.fee_before != (if same { facts.destination_after } else { facts.source_after }) {
+        return None;
+    }
+    let source = match asset_rows::current_global_asset_id(asset, payer) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let destination = match asset_rows::current_global_asset_id(asset, effect.recipient) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let binding = match transfer_context(&effect.subject, &source, &destination, q) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut from = [0u8; 58];
+    let mut to = [0u8; 58];
+    let mut i: usize = 0;
+    while i < from.len()
+        decreases from.len() - i
+    {
+        from[i] = source[i + 1];
+        to[i] = destination[i + 1];
+        i += 1;
+    }
+    let made = encode_effect(
+        &mut journal,
+        asset,
+        incarnation,
+        authority(&effect.subject),
+        binding,
+        &from,
+        &to,
+        q,
+        facts.source_before,
+        facts.source_after,
+        facts.destination_before,
+        facts.destination_after,
+        Kind::Transfer,
+        &mut out,
+    );
+    made
+}
+
 pub fn current_fee_frame(
+    proposal: &[u8],
+    used: usize,
+    source: Entry,
+    asset: [u8; 16],
+    incarnation: [u8; 32],
+    payer: [u8; 32],
+    amount: quantity::Quantity,
+    facts: Facts,
+    time_ms: u64,
+    permission_root: [u8; 32],
+    out: &mut [u8],
+) -> Option<usize> {
+    let written = current_call_frame(
+        None,
+        &proposal,
+        used,
+        source,
+        asset,
+        incarnation,
+        payer,
+        amount,
+        facts,
+        time_ms,
+        permission_root,
+        &mut out,
+    );
+    written
+}
+
+pub fn current_call_frame(
+    movement: Option<ContractTransfer>,
     proposal: &[u8],
     used: usize,
     source: Entry,
@@ -835,7 +958,32 @@ pub fn current_fee_frame(
     };
     let mut journal = begin(source);
     let mut frame = [0u8; 1024];
-    let recorded = current_fee(&mut journal, asset, incarnation, payer, amount, facts, &mut frame);
+    match movement {
+        Some(effect) => {
+            let made = current_transfer(
+                &mut journal,
+                asset,
+                incarnation,
+                payer,
+                effect,
+                facts,
+                &mut frame,
+            );
+            if made == None {
+                return None;
+            }
+        }
+        None => {}
+    }
+    let recorded = append_current_fee(
+        &mut journal,
+        asset,
+        incarnation,
+        payer,
+        amount,
+        facts,
+        &mut frame,
+    );
     if recorded == None {
         return None;
     }
@@ -1219,4 +1367,32 @@ fn delayed_census_preserves_empty_positions_and_full_effect_counts() {
     let n = close(direct, &mut expected);
     let m = close(delayed, &mut actual);
     assert n != None && n == m && expected == actual;
+}
+
+// Rust 7365a1a9c3, ledger-transfer at height four.
+#[test]
+fn the_contract_authorizes_the_debit_while_the_caller_owns_it() {
+    let subject = b"2\x00\x00\x00\x00\x00\x00\x00\x14\x00HY/\xf7\x12\x0dN\xb1\xb8zp:\x93\x09^\x0b\xc0\xc5(\x07\xa2\x22\x1e\xc1\xdb\xf7\x94\x80`I\xf3:\x1a\xc9\x94\xe8\x84\x8e\xb5\x8a,{\x9a\xe7\x03\x1d\x1d\x06";
+    let payer = b"\x19\x7fk#\xe1l\x852\xc6\xab\xc88\xfa\xcd^\xa7\x89\xbe\x0cv\xb2\x92\x034\x03\x9b\xfa\x8b=6\x8da";
+    let recipient = b"E\x08\xa0z\xa9Ap\x7f>\xb2\xdb\x94\xc8\x89z\x80\xb2\xc1\x19tv\xb6\xde!:\xc2s\xdf}\x86\xc4\xff";
+    let definition = b"\x87Z\x0d\xfbY\x98Ag\x92\xb1n0\x82\x957-";
+    let source = match asset_rows::current_global_asset_id(definition, payer) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let target = match asset_rows::current_global_asset_id(definition, recipient) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let q = quantity::from_u64(30);
+    let expected = b"z\xd6\x0as\xdf7~FE\xfb\xd5m\x93\xf5\xb4\x5c\x00\x04\x1f\x83\xcb\xbaoq*eP\xef\xd3\xe7\x9c\xd1";
+    let actual = transfer_context(&subject, &source, &target, q);
+    let swapped = transfer_context(&subject, &target, &source, q);
+    assert actual == Some(expected) && swapped != actual;
 }

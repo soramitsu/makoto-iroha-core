@@ -363,6 +363,12 @@ fn outcome(
         if rejected != 1 || batch.count != 3 {
             return false;
         }
+    } else if verdict == decision_code::TRANSFER_FOREIGN && batch.count == 0 {
+        // The queued effect belongs to the contract, so the rejection
+        // carries no top-level instruction index and no VM fault site.
+        if rejected != 0 || transfer_input::measured_verdict(batch) != Some(verdict) {
+            return false;
+        }
     } else if verdict == decision_code::OVERDRAWN || verdict == decision_code::FEE_CUSTODY_SHORT {
         if rejected != 0 {
             return false;

@@ -431,11 +431,23 @@ fn read(
 
 // Test each possible numeric sentinel boundary with the full canonical controller and checksum.
 // A second valid boundary or a different sentinel on the vault makes the context ambiguous.
-fn same_context(data: &[u8], orig: &Originals, chain: u16) -> bool {
+fn same_context(current: bool, data: &[u8], orig: &Originals, chain: u16) -> bool {
+    if current {
+        return i105_account::commitment(&data, orig.sink.start, orig.sink.end, chain) != None
+            && i105_account::commitment(&data, orig.vault.start, orig.vault.end, chain) != None;
+    }
     i105_account::ed25519_key(&data, orig.sink.start, orig.sink.end, chain) != None
         && i105_account::ed25519_key(&data, orig.vault.start, orig.vault.end, chain) != None
 }
 pub fn account_context(data: &[u8], used: usize) -> Option<u16> {
+    context(false, &data, used)
+}
+
+pub fn current_account_context(data: &[u8], used: usize) -> Option<u16> {
+    context(true, &data, used)
+}
+
+fn context(current: bool, data: &[u8], used: usize) -> Option<u16> {
     let mut orig = originals();
     let mut claim = [0u8; 96];
     let governed = read(&data, used, &mut claim, 0, false, &mut orig);
@@ -454,7 +466,7 @@ pub fn account_context(data: &[u8], used: usize) -> Option<u16> {
         } else {
             return None;
         };
-        return if same_context(&data, &orig, preset) { Some(preset) } else { None };
+        return if same_context(current, &data, &orig, preset) { Some(preset) } else { None };
     }
     let mut found: Option<u16> = None;
     let mut i = start + 1;
@@ -463,7 +475,7 @@ pub fn account_context(data: &[u8], used: usize) -> Option<u16> {
         decreases orig.sink.end - i
     {
         value = value * 10 + (data[i] - 48) as u32;
-        if value <= 65535 && same_context(&data, &orig, value as u16) {
+        if value <= 65535 && same_context(current, &data, &orig, value as u16) {
             if found != None {
                 return None;
             }
