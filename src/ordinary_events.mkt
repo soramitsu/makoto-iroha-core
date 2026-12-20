@@ -143,7 +143,7 @@ fn interval_start(parent_ms: u64, block_ms: u64) -> u64
     if parent_ms <= block_ms { parent_ms } else { block_ms }
 }
 
-fn time_event(tree: &mut Frontier, parent_ms: u64, block_ms: u64) -> bool {
+pub fn time_event(tree: &mut Frontier, parent_ms: u64, block_ms: u64) -> bool {
     let since = interval_start(parent_ms, block_ms);
     let mut wire = [0u8; 64];
     let mut w = encoder::start(Layout::Compact, 8);
@@ -1501,4 +1501,56 @@ fn native_time_event_binds_the_interval_and_clamps_a_regressing_clock() {
     let to = interval_start(0, u64::MAX);
     let same = interval_start(u64::MAX, u64::MAX);
     assert from == 0 && to == 0 && same == u64::MAX;
+}
+
+fn matches_time_capture(
+    first: &[u8; 32],
+    second: &[u8; 32],
+    bare: &[u8; 24],
+    before: u64,
+    now: u64,
+    expected: [u8; 32],
+) -> bool {
+    let mut tree = iroha_merkle::empty();
+    let one = iroha_merkle::append(&mut tree, &first);
+    let two = iroha_merkle::append(&mut tree, &second);
+    let mut reference = tree;
+    let mut different = tree;
+    let digest = iroha_hash::hash_bytes(&bare);
+    let captured = iroha_merkle::append(&mut reference, &digest);
+    let encoded = time_event(&mut tree, before, now);
+    let changed = time_event(&mut different, before, before);
+    let changed_root = iroha_merkle::root(&different);
+    let actual_root = iroha_merkle::root(&tree);
+    let captured_root = iroha_merkle::root(&reference);
+    let block_root = match captured_root {
+        Some(value) => value,
+        None => {
+            return false;
+        }
+    };
+    one
+        && two
+        && captured
+        && encoded
+        && changed
+        && actual_root == captured_root
+        && block_root == expected
+        && changed_root != actual_root
+}
+
+#[test]
+fn unit_clock_follows_both_ordinary_events_at_heights_three_and_four() {
+    // Rust fresh-height-{3,4} captures from event-leaves.json, event-2.bare and manifest.json.
+    let a3 = b"\x44\x26\x1b\x06\xd6\x6b\xc4\x81\x80\x0f\x10\xa0\x5d\x8e\x57\x5e\xad\x93\x16\x24\x18\xcb\x24\x75\xc8\x98\x34\x71\xa2\x62\x3f\x33";
+    let b3 = b"\x4c\xe1\x86\xf3\xa5\x96\xd3\xac\xb1\xad\xa9\x85\xe6\xa6\x69\x35\x32\x15\xfd\x54\x7b\xee\x0a\xad\x6b\x99\x44\x14\xbb\xd4\x76\x37";
+    let bare3 = b"\x03\x00\x00\x00\x13\x12\x08\xee\x03\x00\x00\x00\x00\x00\x00\x08\x02\x00\x00\x00\x00\x00\x00\x00";
+    let root3 = b"\x10\xf6\xc0\x42\x94\xba\xf1\xed\xd6\x12\x87\x24\xd9\x19\xf0\x80\x46\x1c\x47\xf5\x9b\xc9\xee\x13\xfb\x37\x2a\x41\xf8\x7e\x80\xc9";
+    let ok3 = matches_time_capture(&a3, &b3, &bare3, 1006, 1008, root3);
+    let a4 = b"\xf7\x50\x5e\xbe\x1e\xaf\x2d\xcc\x77\xee\x0a\x3b\x8c\x66\x8a\x0f\xd6\x64\x8c\xc5\x76\xa8\x2e\xec\x80\x1f\xc9\xd2\x16\xfd\xda\x43";
+    let b4 = b"\x56\xcf\x8b\x37\x06\x31\x4b\x94\x6c\x16\x5a\xf0\x15\x27\x6e\xbc\x07\x5a\xd2\x05\xef\xae\x55\xf7\x59\xf1\x79\x7e\x0c\x17\x19\xb3";
+    let bare4 = b"\x03\x00\x00\x00\x13\x12\x08\xf0\x03\x00\x00\x00\x00\x00\x00\x08\x02\x00\x00\x00\x00\x00\x00\x00";
+    let root4 = b"\x05\x4e\xf5\x17\xbc\x0d\x4e\x27\x6c\x5e\x75\xae\x2a\x9a\x01\xd5\x88\xd3\x86\xda\x22\x15\xf1\x37\xe5\x37\x56\xba\x71\x9b\x2d\x9d";
+    let ok4 = matches_time_capture(&a4, &b4, &bare4, 1008, 1010, root4);
+    assert ok3 && ok4;
 }

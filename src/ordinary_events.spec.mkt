@@ -25,6 +25,12 @@ pub fn current_fee(
 ) -> Option<u64>
     ensures result == None ==> tree == old(tree);
 
+/// Append the final block Time event after every instruction and fee leaf.
+/// The bare Compact EventBox commits to the start and duration in milliseconds.
+/// A regressing clock starts at the child timestamp with a zero duration.
+pub fn time_event(tree: &mut iroha_merkle::Frontier, parent_ms: u64, block_ms: u64) -> bool
+    ensures !result ==> tree == old(tree);
+
 /// A successful initial-executor account registration emits AccountEvent::Created before fee events.
 /// Accepted metadata updates emit MetadataInserted, including replacements. Removal needs locally retained prior values.
 /// Role creation emits the normalized, stamped Role before the first membership.
