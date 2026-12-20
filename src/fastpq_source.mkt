@@ -915,7 +915,7 @@ pub fn routed(effect: &ContractTransfer) -> bool {
     effect.count > 0
         && effect.count <= effect.kinds.len()
         && effect.kinds[0] >= 5
-        && effect.kinds[0] <= 10
+        && effect.kinds[0] <= 11
 }
 
 pub fn push_route(
@@ -961,6 +961,23 @@ pub fn push_route_supply(
         9u8
     };
     let kept = retain_route(&mut effect, tag, amount, [0u8; 32], balance, supply);
+    kept
+}
+
+pub fn push_route_fee_burn(
+    effect: &mut ContractTransfer,
+    amount: quantity::Quantity,
+    balance: quantity::Quantity,
+    supply: quantity::Quantity,
+) -> bool {
+    if (effect.count != 0 && !routed(&effect))
+        || !quantity::valid(balance)
+        || !quantity::valid(supply)
+        || !quantity::at_most(balance, supply)
+        || supply_step(balance, supply, amount, false) == None {
+        return false;
+    }
+    let kept = retain_route(&mut effect, 11, amount, [0u8; 32], balance, supply);
     kept
 }
 
@@ -1026,7 +1043,9 @@ pub fn push_secondary_burn(effect: &mut ContractTransfer, amount: quantity::Quan
 }
 
 pub fn secondary_burn(effect: &ContractTransfer, index: usize) -> bool {
-    index < effect.count && effect.count <= effect.kinds.len() && effect.kinds[index] == 4
+    index < effect.count
+        && effect.count <= effect.kinds.len()
+        && (effect.kinds[index] == 4 || effect.kinds[index] == 11)
 }
 
 pub fn movement_kind(effect: &ContractTransfer, index: usize) -> Option<MovementKind> {
@@ -1044,6 +1063,7 @@ pub fn movement_kind(effect: &ContractTransfer, index: usize) -> Option<Movement
         8 => Some(MovementKind::Mint),
         9 => Some(MovementKind::Burn),
         10 => Some(MovementKind::Burn),
+        11 => Some(MovementKind::Burn),
         _ => None,
     }
 }
@@ -1102,7 +1122,7 @@ pub fn route_step(
     if !routed(&effect)
         || index >= effect.count
         || effect.kinds[index] < 5
-        || effect.kinds[index] > 10 {
+        || effect.kinds[index] > 11 {
         return None;
     }
     let amount = match transfer_amount(&effect, index) {
@@ -1120,8 +1140,13 @@ pub fn route_step(
                 return None;
             }
         };
-        leg.source_before = debit;
-        leg.source_after = change.balance_after;
+        if secondary_burn(&effect, index) {
+            leg.fee_before = debit;
+            leg.fee_after = change.balance_after;
+        } else {
+            leg.source_before = debit;
+            leg.source_after = change.balance_after;
+        }
         leg.supply_before = credit;
         leg.supply_after = change.supply_after;
         return Some(amount);
@@ -1199,6 +1224,8 @@ pub fn valid_routes(
     };
     let mut supply = effect.primary_supply_before;
     let mut extra_supply = effect.additional_supply_before;
+    let mut fee_total = facts.supply_before;
+    let mut fee_balance: Option<quantity::Quantity> = None;
     let mut changed = false;
     let mut balance = facts.source_before;
     let mut other: Option<quantity::Quantity> = None;
@@ -1212,6 +1239,7 @@ pub fn valid_routes(
             return false;
         }
         let extra = route_additional(&effect, i);
+        let fee = secondary_burn(&effect, i);
         let mut after = leg.source_after;
         if movement_kind(&effect, i) == Some(MovementKind::Transfer) {
             let recipient = match route_recipient(&effect, i) {
@@ -1225,6 +1253,14 @@ pub fn valid_routes(
             } else if !follows_credit(&effect, i, recipient, leg.destination_before) {
                 return false;
             }
+        } else if fee {
+            if shared
+                || fee_total != leg.supply_before
+                || (fee_balance != None && fee_balance != Some(leg.fee_before)) {
+                return false;
+            }
+            fee_balance = Some(leg.fee_after);
+            fee_total = leg.supply_after;
         } else if extra {
             if leg.supply_before != extra_supply {
                 return false;
@@ -1242,7 +1278,7 @@ pub fn valid_routes(
                 return false;
             }
             other = Some(after);
-        } else {
+        } else if !fee {
             if balance != leg.source_before {
                 return false;
             }
@@ -1252,8 +1288,9 @@ pub fn valid_routes(
     }
     // A route can spend only the additional definition. In that case
     // the untouched primary holding must still close at its opening.
-    let fee_supply = if shared && changed { supply } else { facts.supply_before };
+    let fee_supply = if shared && changed { supply } else { fee_total };
     if balance != facts.source_after
+        || (fee_balance != None && fee_balance != Some(facts.fee_before))
         || supply != effect.primary_supply_after
         || extra_supply != effect.additional_supply_after
         || (shared && changed && effect.primary_supply_before != facts.supply_before)
@@ -1323,7 +1360,7 @@ pub fn movement_step(
     shared: bool,
     leg: &mut Facts,
 ) -> Option<quantity::Quantity> {
-    if routed(&effect) {
+    if routed(&effect) || index >= effect.kinds.len() || effect.kinds[index] > 4 {
         return None;
     }
     let kind = match movement_kind(&effect, index) {
@@ -1468,8 +1505,7 @@ fn current_movements(
         if !valid_routes(&effect, payer, business.asset, facts, shared)
             || (effect.additional_asset != [0u8; 16]
                 && (effect.additional_asset == fee.asset
-                    || (effect.additional_incarnation[31] & 1) == 0))
-            || (!shared && fee.supply_before != fee.supply_after) {
+                    || (effect.additional_incarnation[31] & 1) == 0)) {
             return false;
         }
     } else if effect.additional_asset != [0u8; 16] || effect.additional_incarnation != [0u8; 32] {
@@ -3553,4 +3589,52 @@ fn mixed_route_tracks_supply_and_provisional_debits_per_definition() {
     effect.route_openings[3 * 128 + 64] ^= 1;
     let stale_supply = valid_routes(&effect, payer, primary, facts, false);
     assert f && ok && !stale_total && !stale_debit && !stale_supply;
+}
+
+#[test]
+fn routed_fee_burn_chain_ends_immediately_before_the_direct_charge() {
+    let payer = [11u8; 32];
+    let primary = b"\x05\x05\x05\x05\x05\x05@\x05\x80\x05\x05\x05\x05\x05\x05\x05";
+    let mut effect = empty_transfers();
+    let a = push_route_fee_burn(
+        &mut effect,
+        quantity::from_u64(3),
+        quantity::from_u64(100),
+        quantity::from_u64(500),
+    );
+    let b = push_route(
+        &mut effect,
+        quantity::from_u64(17),
+        [13u8; 32],
+        false,
+        quantity::from_u64(1000),
+        quantity::from_u64(100),
+    );
+    let c = push_route_fee_burn(
+        &mut effect,
+        quantity::from_u64(13),
+        quantity::from_u64(97),
+        quantity::from_u64(497),
+    );
+    let mut facts = Facts {
+        source_before: quantity::from_u64(1000),
+        source_after: quantity::from_u64(983),
+        destination_before: quantity::zero(),
+        destination_after: quantity::zero(),
+        fee_before: quantity::from_u64(84),
+        fee_after: quantity::from_u64(79),
+        supply_before: quantity::from_u64(500),
+        supply_after: quantity::from_u64(479),
+    };
+    let good = valid_routes(&effect, payer, primary, facts, false);
+    let bad_alias = valid_routes(&effect, payer, primary, facts, true);
+    let original = effect;
+    effect.route_openings[256] ^= 1;
+    let stale = valid_routes(&effect, payer, primary, facts, false);
+    effect = original;
+    effect.route_openings[320] ^= 1;
+    let wrong_total = valid_routes(&effect, payer, primary, facts, false);
+    facts.fee_before = quantity::from_u64(100);
+    let combined = valid_routes(&original, payer, primary, facts, false);
+    assert a && b && c && good && !bad_alias && !stale && !wrong_total && !combined;
 }

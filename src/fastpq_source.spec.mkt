@@ -235,6 +235,17 @@ pub fn push_route_supply(
 ) -> bool
     ensures !result ==> effect == old(effect)
     ensures result ==> effect.count as int == old(effect).count as int + 1 && effect.count <= 32;
+/// Rust ledger-cross-fee. The subject may burn the separate fee asset
+/// between business instructions. Its balance and supply follow their own
+/// chain. Only the automatic charge at the next ordinal uses the payer.
+pub fn push_route_fee_burn(
+    effect: &mut ContractTransfer,
+    amount: quantity::Quantity,
+    balance: quantity::Quantity,
+    supply: quantity::Quantity,
+) -> bool
+    ensures !result ==> effect == old(effect)
+    ensures result ==> effect.count as int == old(effect).count as int + 1 && effect.count <= 32;
 pub fn routed(effect: &ContractTransfer) -> bool;
 pub fn route_recipient(effect: &ContractTransfer, index: usize) -> Option<[u8; 32]>;
 pub fn route_additional(effect: &ContractTransfer, index: usize) -> bool;
