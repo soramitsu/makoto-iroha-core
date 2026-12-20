@@ -902,7 +902,7 @@ pub fn write_current(
         }
     };
     row_wire = row;
-    Some(CurrentBlock { row: report, size: size })
+    Some(CurrentBlock { row: report, size: size, count: 1, reports: empty_reports() })
 }
 
 #[test]
@@ -935,4 +935,283 @@ fn measured_result_encodes_only_the_selected_output_and_checks_capacity() {
     let past = current_fields(&wire, Span { start: 1, end: 6 }, 1, &mut encoded);
     let empty = current_fields(&wire, Span { start: 3, end: 3 }, 1, &mut encoded);
     assert short == None && past == None && empty == None;
+}
+
+fn empty_reports() -> Reports {
+    Reports { spans: [0usize; 640], hashes: [0u8; 8192] }
+}
+
+fn retain(table: &mut Reports, index: usize, row: ordinary_results::CurrentResult) -> bool {
+    if index >= 128
+        || row.output.start != 0
+        || row.output.end == 0
+        || row.output.end > 1024
+        || row.receipt.start > row.receipt.end
+        || row.receipt.end > row.output.end {
+        return false;
+    }
+    let pos = index * 5;
+    table.spans[pos] = row.entry.start;
+    table.spans[pos + 1] = row.entry.end;
+    table.spans[pos + 2] = row.output.end;
+    table.spans[pos + 3] = row.receipt.start;
+    table.spans[pos + 4] = row.receipt.end;
+    copy(&mut table.hashes, index * 64, &row.input_hash, 0, 32);
+    copy(&mut table.hashes, index * 64 + 32, &row.output_hash, 0, 32);
+    true
+}
+
+pub fn report_at(block: &CurrentBlock, index: usize) -> Option<ordinary_results::CurrentResult> {
+    if index >= block.count || index >= 128 {
+        return None;
+    }
+    if index == 0 {
+        return Some(block.row);
+    }
+    let pos = index * 5;
+    let base = index * 1024;
+    let hash = index * 64;
+    let source = match digest(&block.reports.hashes, Span { start: hash, end: hash + 32 }) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let leaf = match digest(&block.reports.hashes, Span { start: hash + 32, end: hash + 64 }) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let fee = if block.reports.spans[pos + 4] == 0 {
+        Span { start: 0, end: 0 }
+    } else {
+        Span {
+            start: base + block.reports.spans[pos + 3],
+            end: base + block.reports.spans[pos + 4],
+        }
+    };
+    Some(ordinary_results::CurrentResult {
+        entry: Span { start: block.reports.spans[pos], end: block.reports.spans[pos + 1] },
+        output: Span { start: base, end: base + block.reports.spans[pos + 2] },
+        receipt: fee,
+        input_hash: source,
+        output_hash: leaf,
+        input_root: block.row.input_root,
+        output_root: block.row.output_root,
+    })
+}
+
+pub fn write_current_many(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    height: u64,
+    policy: fee_receipt::Schedule,
+    measured: transfer_input::MeasuredCall,
+    verdicts: &[u8],
+    predecessor: &[u8],
+    predecessor_size: usize,
+    parent_world: [u8; 32],
+    row_wire: &mut [u8],
+    scratch: &mut [u8],
+    out: &mut [u8],
+) -> Option<CurrentBlock> {
+    if !empty_axt(&predecessor, predecessor_size, asset_rows::current_schema(), parent_world) {
+        return None;
+    }
+    let signed = match compact_record::signed_block(&proposal, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut r = reader(&proposal, signed);
+    let signatures = field(&proposal, &mut r);
+    let original = field(&proposal, &mut r);
+    let mut contents = reader(&proposal, original);
+    let header = field(&proposal, &mut contents);
+    if !r.ok || !contents.ok || header.end - header.start > 512 {
+        return None;
+    }
+    let mut raw = [0u8; 512];
+    copy(&mut raw, 0, &proposal, header.start, header.end);
+    let identity = match block_header::decode(&raw, header.end - header.start) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if identity.height != height {
+        return None;
+    }
+    let fields = match transfer_input::ordinary_fields_current(&proposal, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut entries = reader(&proposal, fields.entries);
+    let n = count(&proposal, &mut entries);
+    if !entries.ok
+        || fields.height != height
+        || n < 2
+        || n > 128
+        || n > row_wire.len() / 1024
+        || n > verdicts.len()
+        || n != transfer_input::payment_count(&measured) {
+        return None;
+    }
+    let mut reports = empty_reports();
+    let mut first: Option<ordinary_results::CurrentResult> = None;
+    let mut inputs = iroha_merkle::empty();
+    let mut outputs = iroha_merkle::empty();
+    let mut w = encoder::start(Layout::Compact, 8);
+    let group = encoder::begin_field(&mut w, &mut scratch);
+    encoder::write_count(&mut w, &mut scratch, n as u64);
+    let mut fragments = 0u64;
+    let mut row = [0u8; 1024];
+    let mut i = 0usize;
+    while i < n
+        decreases n - i
+    {
+        let entry = field(&proposal, &mut entries);
+        if !entries.ok {
+            return None;
+        }
+        let payment = match transfer_input::payment_at(&measured, i) {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let built = ordinary_results::current_entry(
+            &proposal,
+            entry,
+            network,
+            height,
+            i as u32,
+            policy,
+            payment,
+            verdicts[i],
+            &mut row,
+        );
+        let report = match built {
+            Some(v) => v,
+            None => {
+                return None;
+            }
+        };
+        let fee = if report.receipt.end == 0 { None } else { Some(report.receipt) };
+        if !fee_receipt::governed_measured_current(
+            &row,
+            fee,
+            &proposal,
+            entry,
+            network,
+            height,
+            policy,
+            Some(payment),
+            verdicts[i],
+        ) {
+            return None;
+        }
+        if committed_fragment(&row, report.output, verdicts[i]) {
+            fragments += 1;
+        }
+        let added_input = iroha_merkle::append(&mut inputs, &report.input_hash);
+        let added_output = iroha_merkle::append(&mut outputs, &report.output_hash);
+        let saved = retain(&mut reports, i, report);
+        if !added_input || !added_output || !saved || report.output.end > row.len() {
+            return None;
+        }
+        if i == 0 {
+            first = Some(report);
+        }
+        copy(&mut row_wire, i * 1024, &row, 0, report.output.end);
+        range_field(&mut w, &mut scratch, &row, report.output);
+        i += 1;
+    }
+    if !done(&entries) || iroha_merkle::root(&inputs) != Some(identity.entry_root) {
+        return None;
+    }
+    let mut report = match first {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    report.input_root = identity.entry_root;
+    report.output_root = match iroha_merkle::root(&outputs) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    encoder::finish_field(&mut w, &mut scratch, group);
+    let start = frame::payload_start(Layout::Compact, 8);
+    let rows = match payload::read_field(&scratch, start, scratch.len(), Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let transcripts = [0u8; 8];
+    let built = finish_fields(&mut w, &mut scratch, rows, n, fragments, &transcripts, 8);
+    let end = match built {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let assembled = assemble(&proposal, original.end, &scratch, end, &mut out);
+    let size = match assembled {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    Some(CurrentBlock { row: report, size: size, count: n, reports: reports })
+}
+
+#[test]
+fn indexed_receipts_select_only_the_signed_row_and_keep_the_block_roots() {
+    let mut row = ordinary_results::CurrentResult {
+        entry: Span { start: 71, end: 200 },
+        output: Span { start: 0, end: 376 },
+        receipt: Span { start: 120, end: 350 },
+        input_hash: [5u8; 32],
+        output_hash: [7u8; 32],
+        input_root: [9u8; 32],
+        output_root: [11u8; 32],
+    };
+    let mut reports = empty_reports();
+    let kept = retain(&mut reports, 1, row);
+    let past = retain(&mut reports, 128, row);
+    row.receipt = Span { start: 0, end: 0 };
+    let last = retain(&mut reports, 127, row);
+    let block = CurrentBlock { row: row, size: 42, count: 128, reports: reports };
+    let found = report_at(&block, 1);
+    let end = report_at(&block, 127);
+    let missing = report_at(&block, 128);
+    assert kept && last && !past && missing == None;
+    match found {
+        Some(v) => {
+            assert v.output == Span { start: 1024, end: 1400 }
+                && v.receipt == Span { start: 1144, end: 1374 }
+                && v.input_hash == row.input_hash
+                && v.output_root == row.output_root;
+        }
+        None => {
+            assert false;
+        }
+    }
+    match end {
+        Some(v) => {
+            assert v.receipt.end == 0 && v.output.start == 130048;
+        }
+        None => {
+            assert false;
+        }
+    }
 }

@@ -78,6 +78,17 @@ pub fn write_measured_in(
 pub struct CurrentBlock {
     pub row: ordinary_results::CurrentResult,
     pub size: usize,
+    pub count: usize,
+    reports: Reports,
+}
+
+/// Each output occupies a private 1,024-byte slot of row_wire. Keep the
+/// two proposal offsets, output length, two receipt offsets and the two
+/// typed hashes. The two block roots are common to all rows.
+#[derive(Copy)]
+struct Reports {
+    spans: [usize; 640],
+    hashes: [u8; 8192],
 }
 
 /// Assemble the versioned pre-certificate SignedBlockWire for one locally
@@ -102,3 +113,31 @@ pub fn write_current(
     row_wire: &mut [u8; 1024],
     out: &mut [u8],
 ) -> Option<CurrentBlock>;
+
+/// Assemble two to 128 current transactions in proposal order. Each
+/// External owns a separate charge, verdict and original Network index.
+/// Reopen each receipt against its signed input before counting its
+/// committed fragment, including a charged rejection. Check the complete
+/// input root against the header. Require empty AXT as for write_current.
+/// The report's first row carries the block roots, as does report_at.
+/// row_wire (1,024 bytes per row) and scratch (196,608 bytes suffice)
+/// are workspaces. On refusal the executed output stays untouched.
+pub fn write_current_many(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    height: u64,
+    policy: fee_receipt::Schedule,
+    measured: transfer_input::MeasuredCall,
+    verdicts: &[u8],
+    predecessor: &[u8],
+    predecessor_size: usize,
+    parent_world: [u8; 32],
+    row_wire: &mut [u8],
+    scratch: &mut [u8],
+    out: &mut [u8],
+) -> Option<CurrentBlock>;
+
+/// The selected output and optional receipt use absolute spans in
+/// row_wire. The signed entry uses a span in the proposal.
+pub fn report_at(block: &CurrentBlock, index: usize) -> Option<ordinary_results::CurrentResult>;

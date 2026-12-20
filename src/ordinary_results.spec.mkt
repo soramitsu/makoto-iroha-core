@@ -49,7 +49,7 @@ pub fn operation(
     decision: Option<u8>,
 ) -> Option<Operation>;
 
-/// One Network ExecutionOutputV1 at source index zero. The original entry
+/// One indexed Network ExecutionOutputV1. The original entry
 /// is a span in the proposal, including the complete signed envelope. The
 /// output starts at wire[0] and contains the optional bare V2 burn receipt.
 /// An absent receipt has both offsets zero.
@@ -84,6 +84,24 @@ pub fn current_result(
     used: usize,
     network: [u8; 32],
     height: u64,
+    policy: fee_receipt::Schedule,
+    measured: transfer_input::MeasuredCall,
+    verdict: u8,
+    wire: &mut [u8],
+) -> Option<CurrentResult>
+    ensures result == None ==> wire == old(wire);
+
+/// Encode the output at its original index in the current proposal.
+/// Authenticate this External against its single measurement, including
+/// the verdict. The caller binds count, position and header by appending
+/// each typed hash to its own ordered Merkle frontier. The returned
+/// roots here are for this row alone. Output spans start at offset zero.
+pub fn current_entry(
+    proposal: &[u8],
+    entry: Span,
+    network: [u8; 32],
+    height: u64,
+    index: u32,
     policy: fee_receipt::Schedule,
     measured: transfer_input::MeasuredCall,
     verdict: u8,

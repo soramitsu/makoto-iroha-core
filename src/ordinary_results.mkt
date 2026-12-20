@@ -1569,12 +1569,6 @@ pub fn current_result(
     if fields.height != height || count != 1 || !compact_record::done(&entries) {
         return None;
     }
-    let envelope = match transfer_input::envelope(&proposal, entry) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
     let source = measured.source;
     let input_root = match single_root(&source) {
         Some(v) => v,
@@ -1604,6 +1598,47 @@ pub fn current_result(
             return None;
         }
     }
+    let report = current_entry(
+        &proposal,
+        entry,
+        network,
+        height,
+        0,
+        policy,
+        measured,
+        verdict,
+        &mut wire,
+    );
+    report
+}
+
+pub fn current_entry(
+    proposal: &[u8],
+    entry: Span,
+    network: [u8; 32],
+    height: u64,
+    index: u32,
+    policy: fee_receipt::Schedule,
+    measured: transfer_input::MeasuredCall,
+    verdict: u8,
+    wire: &mut [u8],
+) -> Option<CurrentResult> {
+    if transfer_input::payment_count(&measured) != 1 {
+        return None;
+    }
+    let envelope = match transfer_input::envelope(&proposal, entry) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let source = measured.source;
+    let input_root = match single_root(&source) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
     // The opener verifies the signature and binds measured.source to the
     // External payload independently of the input commitment above.
     let batch = match transfer_input::open_measured_current(
@@ -1617,6 +1652,9 @@ pub fn current_result(
             return None;
         }
     };
+    if transfer_input::settled_verdict(batch) != Some(verdict) {
+        return None;
+    }
     let rejected = if verdict == decision_code::DEPLOYMENT_ALIAS_DENIED { 3u32 } else { 0u32 };
     let mut scratch = [0u8; 1024];
     let mut transfers = 0u32;
@@ -1625,7 +1663,7 @@ pub fn current_result(
         batch,
         source,
         height,
-        0,
+        index,
         policy,
         Some(verdict),
         failure(rejected),
