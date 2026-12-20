@@ -341,6 +341,25 @@ pub fn current_call_frame(
     out: &mut [u8],
 ) -> Option<usize>;
 
+/// Validate one External envelope from the checked proposal's entry list.
+/// Each signature owns its own input hash, payer, fee authorization and
+/// effect ordinals. Keep the subject's ordered movements before that
+/// payer's direct fee. A charged refusal supplies no surviving movement.
+/// The block owner observes each returned journal in proposal order
+/// against the same complete wire set and authenticated World.
+pub fn current_asset_journal(
+    movement: Option<ContractTransfer>,
+    business: Option<BusinessAsset>,
+    proposal: &[u8],
+    envelope: payload::Span,
+    source: Entry,
+    asset: [u8; 16],
+    incarnation: [u8; 32],
+    payer: [u8; 32],
+    amount: quantity::Quantity,
+    facts: Facts,
+) -> Option<Journal>;
+
 /// As current_call_frame, with the physical holding endpoints specified
 /// by movement_step. None selects the fee currency. A distinct definition
 /// has independently authenticated supply and incarnation. An explicit

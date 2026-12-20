@@ -161,6 +161,34 @@ pub fn write_current_many(
     out: &mut [u8],
 ) -> Option<CurrentBlock>;
 
+/// Assemble the same ordered Network rows with their committed transfer
+/// groups. The execution overlay supplies counts in signed entry order,
+/// one byte per entry. Rejected and supply-only calls have count zero.
+/// The Compact map instead has strictly increasing External hashes, one
+/// key per nonempty group. Check the exact counts, embedded input hashes,
+/// debit and credit arithmetic and the intermediate debit on self transfers.
+/// Preserve the overlay's transfer order within each key. The signed fee
+/// definition does not select the transferred asset. Allow transcript_size
+/// extra bytes in scratch relative to write_current_many.
+pub fn write_current_many_with_transfers(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    height: u64,
+    policy: fee_receipt::Schedule,
+    measured: transfer_input::MeasuredCall,
+    verdicts: &[u8],
+    predecessor: &[u8],
+    predecessor_size: usize,
+    parent_world: [u8; 32],
+    row_wire: &mut [u8],
+    scratch: &mut [u8],
+    out: &mut [u8],
+    transcripts: &[u8],
+    transcript_size: usize,
+    counts: &[u8],
+) -> Option<CurrentBlock>;
+
 /// The selected output and optional receipt use absolute spans in
 /// row_wire. The signed entry uses a span in the proposal.
 pub fn report_at(block: &CurrentBlock, index: usize) -> Option<ordinary_results::CurrentResult>;

@@ -1771,6 +1771,29 @@ pub fn current_call_frame(
     n
 }
 
+pub fn current_asset_journal(
+    movement: Option<ContractTransfer>,
+    business: Option<BusinessAsset>,
+    proposal: &[u8],
+    envelope: payload::Span,
+    source: Entry,
+    asset: [u8; 16],
+    incarnation: [u8; 32],
+    payer: [u8; 32],
+    amount: quantity::Quantity,
+    facts: Facts,
+) -> Option<Journal> {
+    if !valid(source)
+        || envelope.start >= envelope.end
+        || envelope.end > proposal.len()
+        || !quantity::valid(amount)
+        || amount == quantity::zero()
+        || !signed_fee(&proposal, envelope, source, asset, payer, amount, movement != None) {
+        return None;
+    }
+    call_journal(movement, business, source, asset, incarnation, payer, amount, facts)
+}
+
 pub fn current_asset_frame(
     movement: Option<ContractTransfer>,
     business: Option<BusinessAsset>,
@@ -1786,7 +1809,7 @@ pub fn current_asset_frame(
     permission_root: [u8; 32],
     out: &mut [u8],
 ) -> Option<usize> {
-    if !valid(source) || out.len() < 164 || !quantity::valid(amount) || amount == quantity::zero() {
+    if out.len() < 164 {
         return None;
     }
     let fields = match transfer_input::ordinary_fields_current(&proposal, used) {
@@ -1807,18 +1830,11 @@ pub fn current_asset_frame(
             return None;
         }
     };
-    if !signed_fee(&proposal, envelope, source, asset, payer, amount, movement != None) {
-        return None;
-    }
-    let txs = match wire_digest(&proposal, used, Some(fields.entries)) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
-    let journal = match call_journal(
+    let journal = match current_asset_journal(
         movement,
         business,
+        &proposal,
+        envelope,
         source,
         asset,
         incarnation,
@@ -1826,6 +1842,12 @@ pub fn current_asset_frame(
         amount,
         facts,
     ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let txs = match wire_digest(&proposal, used, Some(fields.entries)) {
         Some(v) => v,
         None => {
             return None;
@@ -3637,4 +3659,75 @@ fn routed_fee_burn_chain_ends_immediately_before_the_direct_charge() {
     facts.fee_before = quantity::from_u64(100);
     let combined = valid_routes(&original, payer, primary, facts, false);
     assert a && b && c && good && !bad_alias && !stale && !wrong_total && !combined;
+}
+
+// Rust ledger-cross-block-gas H4. The middle signed invocation ran out of
+// gas. Its only effect is the fee after the preceding transaction settled.
+#[test]
+fn signed_entry_journal_binds_the_fee_to_its_own_external() {
+    let wire = b"\x00\x00\x00\x00\x80\x04\x8a\x01\x88\x01@\x00\x00\x00\x00\x00\x00\x00\x01\x95\x01\xbd\x01\xf6\x01G\x01z\x01\x0f\x01/\x01d\x01\xe8\x01X\x01G\x01\x1b\x01\xf6\x01\x09\x01\x16\x01\xed\x01\xab\x01(\x01f\x01\x07\x01M\x01\xa6\x01(\x01\xaf\x01p\x01[\x01_\x01M\x01S\x01\xed\x01\x9d\x01\xc3\x01k\x01'\x01\x1b\x01\xf4\x01G\x01Q\x01\xaa\x01K\x01\xbf\x01\x0a\x01\xf7\x01f\x01\xf1\x01\xb3\x01\xaf\x01\xa5\x019\x01\x99\x01r\x01\x89\x01\xba\x01\x1e\x01I\x01b\x01\x85\x01\x0b\x01 \x01\xd2\x01\x0b\x01b\x01x\x01\x01\xbd\x02%\x00\x00\x00\x00 \xca\xb2O\x9d\xbc{\xd3\xaa\xb2\x18\xa7\xc4\xe2\xea\x9e\xfe\xbaaPh\xc6\xdeC\x05\x1b\xff\x9e\xe4#d\xedK:2\x00\x00\x00\x00\x00\x00\x00\x04\x01ul\x8d8R\x81\x0b\x15e>\xcd\x93\xa4\xf0\xdf\xef\xc9\x0ed\x17\xd4\xb5\x0e\xaa\xaa\x88\xd9\xe3\xe3z\xa0\xd2wO\xc1\x22L\xcb9J\x82\xba{\xf91@~\x8c\x08\xf1\x03\x00\x00\x00\x00\x00\x00k\x01\x00\x00\x00f=<irohac1qyqqqqqqqqqqqqz5pe9ttknqx9vhwu39chqy4swt84a6eagtjz6m8 \xc1\xaa\x11[\xfc\x85K/az\xf6z$\xe1\xba\x88*3\x90v\xca\x98*\xf9\x18\xee\xc4\xad\x19\xc2$\xc7\x04\x03run\x01\x00\x0a\x01\x08`\xea\x00\x00\x00\x00\x00\x00\x01\x00N\x00\x00\x00\x00I=\x01\x00\x00\x00\x00\x00\x00\x004\x04\x00\x00\x00\x00 \x01\x87\x01Z\x01\x0d\x01\xfb\x01Y\x01\x98\x01A\x01g\x01\x92\x01\xb1\x01n\x010\x01\x82\x01\x95\x017\x01-\x0d\x07\x03\x00\x00\x00\x90\xd0\x03\x04\x00\x00\x00\x00\x0a\x01\x08\xe8\x03\x00\x00\x00\x00\x00\x00\x08\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x01\x002\x00\x00\x00\x00\x04\x00\x00\x00\x00( \x00\x00\x00\x00\x00\x00\x00\x19\x7fk#\xe1l\x852\xc6\xab\xc88\xfa\xcd^\xa7\x89\xbe\x0cv\xb2\x92\x034\x03\x9b\xfa\x8b=6\x8da";
+    let envelope = match transfer_input::envelope(
+        &wire,
+        payload::Span { start: 0, end: wire.len() },
+    ) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let source = Entry {
+        network: b"\xca\xb2O\x9d\xbc{\xd3\xaa\xb2\x18\xa7\xc4\xe2\xea\x9e\xfe\xbaaPh\xc6\xdeC\x05\x1b\xff\x9e\xe4#d\xedK",
+        height: 4,
+        lane_incarnation: b"\x80QL4\xd1\x8bg\xcc\xcd*\x19\x8e\xdb$\x18(T\xee.;*\x9drO\xd4\xfc\xd5\x81\xc9\xbe\xceu",
+        input: b"\xef\xa3\xf7r\xc7\xda\xae\xe1\xd5\xfb|\xfa.\x5c2\xd7^\x1e\x9c\xa6\x88\xb9v}T\x82N\xe1N\xe7\x80\xb1",
+    };
+    let payer = b"\x19\x7fk#\xe1l\x852\xc6\xab\xc88\xfa\xcd^\xa7\x89\xbe\x0cv\xb2\x92\x034\x03\x9b\xfa\x8b=6\x8da";
+    let asset = b"\x87Z\x0d\xfbY\x98Ag\x92\xb1n0\x82\x957-";
+    let epoch = b"\x9a\xa1\xd3a\xd2\xdd;q\x84\xad\xa8o\xc3p\xe6$\x8e\x18\xf6\x8f\xfa\xee\x15\xd4 >n\xf8ra\x85/";
+    let amount = quantity::from_u64(878);
+    let zero = quantity::zero();
+    let facts = Facts {
+        source_before: zero,
+        source_after: zero,
+        destination_before: zero,
+        destination_after: zero,
+        fee_before: quantity::from_u64(997041),
+        fee_after: quantity::from_u64(996163),
+        supply_before: quantity::from_u64(998091),
+        supply_after: quantity::from_u64(997213),
+    };
+    // The peer checks full signatures against the certified block. The
+    // interpreter step bound permits the original payload and effect hashes.
+    let mut fields = compact_record::reader(&wire, envelope);
+    let signature = compact_record::field(&wire, &mut fields);
+    let payload = compact_record::field(&wire, &mut fields);
+    let input = transaction::external_hash(&wire, payload);
+    assert fields.ok && input == Some(source.input);
+    let journal = match call_journal(None, None, source, asset, epoch, payer, amount, facts) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let expected = b")nYG\xbb\xad\xe5\x09S\xe2p\x95\xe9on\x5c'\xa1#\x8cI\x83\x18\xc8X*P\x0b\x93\xe2\xe5\xb3";
+    let actual = effects(journal);
+    assert journal.count == 1 && actual == Some(expected);
+    // The hash still matches when the final witness byte is missing.
+    // The public entry adapter must reject the incomplete signed input.
+    let short = payload::Span { start: envelope.start, end: envelope.end - 1 };
+    let wrong_entry = current_asset_journal(
+        None,
+        None,
+        &wire,
+        short,
+        source,
+        asset,
+        epoch,
+        payer,
+        amount,
+        facts,
+    );
+    assert wrong_entry == None;
 }
