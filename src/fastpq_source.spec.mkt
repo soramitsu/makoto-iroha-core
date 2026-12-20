@@ -146,18 +146,44 @@ pub fn current_fee_frame(
     out: &mut [u8],
 ) -> Option<usize>;
 
-/// One Global transfer from the signing payer authorized by the deployed
-/// contract. The authority is the contract subject's bare AccountId.
-/// The signer and recipient are the physical balance owners.
+/// Ordered Global transfers from a single signing payer to one recipient,
+/// authorized by the deployed subject's bare AccountId. Keep the full
+/// 512-bit coefficient and decimal scale of each signed quantity.
 #[derive(Copy)]
 pub struct ContractTransfer {
     pub subject: [u8; 58],
     pub recipient: [u8; 32],
-    pub amount: quantity::Quantity,
+    pub count: usize,
+    pub magnitudes: [u8; 2048],
+    pub scales: [u32; 32],
 }
 
+/// Empty queues are private staging values. An executed transfer list
+/// must contain at least one successful instruction.
+pub fn empty_transfers() -> ContractTransfer
+    ensures result.count == 0;
+pub fn push_transfer(effect: &mut ContractTransfer, amount: quantity::Quantity) -> bool
+    ensures !result ==> effect == old(effect)
+    ensures result ==> effect.count as int == old(effect).count as int + 1 && effect.count <= 32;
+pub fn transfer_amount(effect: &ContractTransfer, index: usize) -> Option<quantity::Quantity>;
+
+/// Expand the authenticated endpoints into the next individual ledger
+/// delta. Start with leg = facts and advance in queue order. For a
+/// self-transfer credit starts at the just-debited balance and the next
+/// instruction again opens at the restored balance. The two intermediate
+/// endpoint observations in facts then belong to the final transfer.
+/// The last leg must reach the payer's opening for the direct burn.
+pub fn transfer_step(
+    effect: &ContractTransfer,
+    payer: [u8; 32],
+    index: usize,
+    facts: Facts,
+    leg: &mut Facts,
+) -> Option<quantity::Quantity>
+    ensures result == None ==> leg == old(leg);
+
 /// Rust CoreHostImpl::effect_authority and quantity_authorization_context_stream.
-/// A successful queued transfer precedes the direct burn in the same
+/// Every successful queued transfer precedes the direct burn in the same
 /// source. The journal uses the subject for both authorization digests
 /// and the caller's intermediate balance for the opening of the burn.
 /// A rejected call retains only the fee. The execution owner verifies

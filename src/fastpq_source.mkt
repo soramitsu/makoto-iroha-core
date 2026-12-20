@@ -810,47 +810,116 @@ fn signed_fee(
     }
 }
 
-fn current_transfer(
+pub fn empty_transfers() -> ContractTransfer {
+    ContractTransfer {
+        subject: [0u8; 58],
+        recipient: [0u8; 32],
+        count: 0,
+        magnitudes: [0u8; 2048],
+        scales: [0u32; 32],
+    }
+}
+
+pub fn push_transfer(effect: &mut ContractTransfer, amount: quantity::Quantity) -> bool {
+    if effect.count >= effect.scales.len()
+        || !quantity::valid(amount)
+        || amount == quantity::zero() {
+        return false;
+    }
+    let mut i = 0usize;
+    while i < 64
+        decreases 64 - i
+    {
+        effect.magnitudes[effect.count * 64 + i] = amount.magnitude[i];
+        i += 1;
+    }
+    effect.scales[effect.count] = amount.scale;
+    effect.count += 1;
+    true
+}
+
+pub fn transfer_amount(effect: &ContractTransfer, index: usize) -> Option<quantity::Quantity> {
+    if index >= effect.count || effect.count > effect.scales.len() {
+        return None;
+    }
+    let mut q = quantity::zero();
+    let mut i = 0usize;
+    while i < 64
+        decreases 64 - i
+    {
+        q.magnitude[i] = effect.magnitudes[index * 64 + i];
+        i += 1;
+    }
+    q.scale = effect.scales[index];
+    if quantity::valid(q) && q != quantity::zero() { Some(q) } else { None }
+}
+
+pub fn transfer_step(
+    effect: &ContractTransfer,
+    payer: [u8; 32],
+    index: usize,
+    facts: Facts,
+    leg: &mut Facts,
+) -> Option<quantity::Quantity> {
+    let amount = match transfer_amount(&effect, index) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let same = payer == effect.recipient;
+    let from = if index == 0 {
+        facts.source_before
+    } else if same {
+        leg.destination_after
+    } else {
+        leg.source_after
+    };
+    let to = if index == 0 { facts.destination_before } else { leg.destination_after };
+    // The executor already checked the definition's scale. The source
+    // journal still verifies each debit and credit at full precision.
+    let changed = match asset_balance::transfer(Some(from), Some(to), amount, same, 28) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if index + 1 == effect.count
+        && (changed.debited != facts.source_after
+            || changed.destination != facts.destination_after
+            || (same && changed.credit_before != facts.destination_before)
+            || changed.source != facts.fee_before) {
+        return None;
+    }
+    leg.source_before = from;
+    leg.source_after = changed.debited;
+    leg.destination_before = changed.credit_before;
+    leg.destination_after = changed.destination;
+    Some(amount)
+}
+
+fn current_transfers(
     journal: &mut Journal,
     asset: [u8; 16],
     incarnation: [u8; 32],
     payer: [u8; 32],
-    effect: ContractTransfer,
+    effect: &ContractTransfer,
     facts: Facts,
     out: &mut [u8],
-) -> Option<usize> {
-    let q = effect.amount;
-    let same = payer == effect.recipient;
-    if !quantity::valid(q)
-        || q == quantity::zero()
-        || !asset_balance::journal_consistent(
-            same,
-            facts.source_before,
-            facts.source_after,
-            facts.destination_before,
-            facts.destination_after,
-        )
-        || quantity::checked_sub(facts.source_before, q) != Some(facts.source_after)
-        || quantity::checked_add(facts.destination_before, q) != Some(facts.destination_after)
-        || facts.fee_before != (if same { facts.destination_after } else { facts.source_after }) {
-        return None;
+) -> bool {
+    if effect.count == 0 || effect.count > 32 {
+        return false;
     }
     let source = match asset_rows::current_global_asset_id(asset, payer) {
         Some(v) => v,
         None => {
-            return None;
+            return false;
         }
     };
     let destination = match asset_rows::current_global_asset_id(asset, effect.recipient) {
         Some(v) => v,
         None => {
-            return None;
-        }
-    };
-    let binding = match transfer_context(&effect.subject, &source, &destination, q) {
-        Some(v) => v,
-        None => {
-            return None;
+            return false;
         }
     };
     let mut from = [0u8; 58];
@@ -863,23 +932,47 @@ fn current_transfer(
         to[i] = destination[i + 1];
         i += 1;
     }
-    let made = encode_effect(
-        &mut journal,
-        asset,
-        incarnation,
-        authority(&effect.subject),
-        binding,
-        &from,
-        &to,
-        q,
-        facts.source_before,
-        facts.source_after,
-        facts.destination_before,
-        facts.destination_after,
-        Kind::Transfer,
-        &mut out,
-    );
-    made
+    let authority_hash = authority(&effect.subject);
+    let mut leg = facts;
+    let mut i = 0usize;
+    while i < effect.count
+        decreases effect.count - i
+    {
+        let next = transfer_step(&effect, payer, i, facts, &mut leg);
+        let q = match next {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let binding = match transfer_context(&effect.subject, &source, &destination, q) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let made = encode_effect(
+            &mut journal,
+            asset,
+            incarnation,
+            authority_hash,
+            binding,
+            &from,
+            &to,
+            q,
+            leg.source_before,
+            leg.source_after,
+            leg.destination_before,
+            leg.destination_after,
+            Kind::Transfer,
+            &mut out,
+        );
+        if made == None {
+            return false;
+        }
+        i += 1;
+    }
+    true
 }
 
 pub fn current_fee_frame(
@@ -960,16 +1053,16 @@ pub fn current_call_frame(
     let mut frame = [0u8; 1024];
     match movement {
         Some(effect) => {
-            let made = current_transfer(
+            let made = current_transfers(
                 &mut journal,
                 asset,
                 incarnation,
                 payer,
-                effect,
+                &effect,
                 facts,
                 &mut frame,
             );
-            if made == None {
+            if !made {
                 return None;
             }
         }
@@ -1395,4 +1488,155 @@ fn the_contract_authorizes_the_debit_while_the_caller_owns_it() {
     let actual = transfer_context(&subject, &source, &target, q);
     let swapped = transfer_context(&subject, &target, &source, q);
     assert actual == Some(expected) && swapped != actual;
+
+    // Rust ledger-pair H4 reuses this contract subject and these owners.
+    // Both queue orders finish at the same balances. Only the signed
+    // 30, 17 order reproduces the two effect ordinals and the third burn.
+    let entry = Entry {
+        network: b"a\xc0\xe5\xb3`7\xea\xffU!\x90\x9b\xa8\xd0G\xcc<\x08\xc2nP5\xa8\x7f\xe7I\x9f\xea\xc9\xaco\xa9",
+        height: 4,
+        lane_incarnation: b"\x80QL4\xd1\x8bg\xcc\xcd*\x19\x8e\xdb$\x18(T\xee.;*\x9drO\xd4\xfc\xd5\x81\xc9\xbe\xceu",
+        input: b"\x14\xd3\xbd\x0d\x99\x1d\xf6\x8b\x9e\xb5\x01\xff\x15\xd2K\xeaV\x83A\x1d\xd7\xd3\xdf\xa5}:\x0c\xba9\x099G",
+    };
+    let incarnation = b"\xc9s`\xc2\xad\x87rz\xd7X.\xf5\x86\xc4\x15A8\xc2\x8c\xc3\xdb\xd2\xb4\x9e\x8eA5\xe3I\x05\x8c\xe3";
+    let facts = Facts {
+        source_before: quantity::from_u64(999177),
+        source_after: quantity::from_u64(999130),
+        destination_before: quantity::from_u64(1000),
+        destination_after: quantity::from_u64(1047),
+        fee_before: quantity::from_u64(999130),
+        fee_after: quantity::from_u64(998113),
+        supply_before: quantity::from_u64(1000177),
+        supply_after: quantity::from_u64(999160),
+    };
+    let signed = b"\x01\xdd<S\xf0\xdcm\xf2\x17\xd4M\x92\x8e\x7f\xb5\xdcq?q\x8c`4\xfe&\xaa\xf4\xf1\x01\x93D\xf3\x81";
+    let mut order = 0usize;
+    while order < 2
+        decreases 2 - order
+    {
+        let mut queue = empty_transfers();
+        queue.subject = subject;
+        queue.recipient = recipient;
+        let second = quantity::from_u64(17);
+        let a = push_transfer(&mut queue, if order == 0 { q } else { second });
+        let b = push_transfer(&mut queue, if order == 0 { second } else { q });
+        let mut journal = begin(entry);
+        let mut wire = [0u8; 1024];
+        let applied = current_transfers(
+            &mut journal,
+            definition,
+            incarnation,
+            payer,
+            &queue,
+            facts,
+            &mut wire,
+        );
+        let fee = append_current_fee(
+            &mut journal,
+            definition,
+            incarnation,
+            payer,
+            quantity::from_u64(1017),
+            facts,
+            &mut wire,
+        );
+        let digest = effects(journal);
+        assert a && b && applied && fee != None && journal.count == 3;
+        assert digest != None && (digest == Some(signed)) == (order == 0);
+        order += 1;
+    }
+}
+
+#[test]
+fn queued_transfers_bind_intermediate_debits_and_the_preburn_balance() {
+    let payer = [3u8; 32];
+    let mut queue = empty_transfers();
+    queue.recipient = [5u8; 32];
+    let first = quantity::from_u64(30);
+    let second = quantity::from_u64(17);
+    let a = push_transfer(&mut queue, first);
+    let b = push_transfer(&mut queue, second);
+    let zero = quantity::zero();
+    let mut facts = Facts {
+        source_before: quantity::from_u64(100),
+        source_after: quantity::from_u64(53),
+        destination_before: quantity::from_u64(9),
+        destination_after: quantity::from_u64(56),
+        fee_before: quantity::from_u64(53),
+        fee_after: zero,
+        supply_before: zero,
+        supply_after: zero,
+    };
+    let seventy = quantity::from_u64(70);
+    let thirty_nine = quantity::from_u64(39);
+    let ten = quantity::from_u64(10);
+    let mut leg = facts;
+    let one = transfer_step(&queue, payer, 0, facts, &mut leg);
+    assert a
+        && b
+        && one == Some(first)
+        && leg.source_after == seventy
+        && leg.destination_after == thirty_nine;
+    let prior = leg;
+    let two = transfer_step(&queue, payer, 1, facts, &mut leg);
+    assert two == Some(second)
+        && leg.source_before == prior.source_after
+        && leg.destination_before == prior.destination_after
+        && leg.source_after == facts.fee_before
+        && leg.destination_after == facts.destination_after;
+    facts.fee_before = quantity::from_u64(70);
+    leg = prior;
+    let stale = transfer_step(&queue, payer, 1, facts, &mut leg);
+    assert stale == None && leg == prior;
+
+    // The same 40 can fund a self-debit of 30 and another of 17.
+    // The second debit sees the restored balance, not 10 or 23.
+    queue.recipient = payer;
+    facts.source_before = quantity::from_u64(40);
+    facts.destination_after = facts.source_before;
+    facts.fee_before = facts.source_before;
+    facts.source_after = quantity::from_u64(23);
+    facts.destination_before = facts.source_after;
+    leg = facts;
+    let debit = transfer_step(&queue, payer, 0, facts, &mut leg);
+    assert debit == Some(first)
+        && leg.source_after == ten
+        && leg.destination_before == leg.source_after
+        && leg.destination_after == facts.source_before;
+    let again = transfer_step(&queue, payer, 1, facts, &mut leg);
+    assert again == Some(second) && leg == facts;
+    facts.destination_before = quantity::from_u64(10);
+    let wrong = transfer_step(&queue, payer, 1, facts, &mut leg);
+    assert wrong == None;
+    facts.source_before = quantity::from_u64(29);
+    let short = transfer_step(&queue, payer, 0, facts, &mut leg);
+    assert short == None;
+}
+
+#[test]
+fn transfer_queue_retains_full_quantities_and_refuses_overflow() {
+    let mut queue = empty_transfers();
+    let missing = transfer_amount(&queue, 0);
+    let free = push_transfer(&mut queue, quantity::zero());
+    assert missing == None && !free && queue.count == 0;
+    let mut value = quantity::from_u64(1);
+    value.magnitude[63] = 1;
+    value.scale = 28;
+    let mut i = 0usize;
+    while i < 32
+        decreases 32 - i
+    {
+        let kept = push_transfer(&mut queue, value);
+        let recovered = transfer_amount(&queue, i);
+        assert kept && recovered == Some(value);
+        i += 1;
+    }
+    let overflow = push_transfer(&mut queue, value);
+    let beyond = transfer_amount(&queue, 32);
+    assert !overflow && queue.count == 32 && beyond == None;
+    queue.scales[31] = 29;
+    let invalid = transfer_amount(&queue, 31);
+    queue.count = 33;
+    let malformed = transfer_amount(&queue, 0);
+    assert invalid == None && malformed == None;
 }

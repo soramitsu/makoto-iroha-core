@@ -114,9 +114,9 @@ pub fn write_current(
     out: &mut [u8],
 ) -> Option<CurrentBlock>;
 
-/// Assemble one direct transaction with zero or one committed
-/// transfer. Rust records the queued instruction in the transcript
-/// map under the enclosing External hash, with compact AccountId
+/// Assemble a direct transaction with zero to 32 committed transfers.
+/// Rust records one single-delta transcript per queued instruction,
+/// in order under the enclosing External hash, with compact AccountId
 /// commitments in both balance positions. Verify the map shape,
 /// execution identity, and absence on rejection. The owner supplies
 /// the original bytes from the same authorized ledger overlay.

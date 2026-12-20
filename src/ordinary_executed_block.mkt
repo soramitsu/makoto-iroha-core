@@ -165,10 +165,14 @@ fn transfer_occurrence(current: bool, map: &[u8], item: Span, key: [u8; 32]) -> 
     done(&d) && smt_witness(&map, sender) && smt_witness(&map, recipient)
 }
 
-fn transfer_count(map: &[u8], items: Span, key: [u8; 32]) -> Option<u32> {
+fn transfer_count(current: bool, map: &[u8], items: Span, key: [u8; 32]) -> Option<u32> {
     let mut group = reader(&map, items);
     let n = count(&map, &mut group);
-    if !group.ok || n == 0 || n > u32::MAX as usize || n > group.end - group.at {
+    if !group.ok
+        || n == 0
+        || (current && n > 32)
+        || n > u32::MAX as usize
+        || n > group.end - group.at {
         return None;
     }
     let mut i: usize = 0;
@@ -176,7 +180,7 @@ fn transfer_count(map: &[u8], items: Span, key: [u8; 32]) -> Option<u32> {
         decreases n - i
     {
         let item = field(&map, &mut group);
-        if !group.ok || !transfer_occurrence(false, &map, item, key) {
+        if !group.ok || !transfer_occurrence(current, &map, item, key) {
             return None;
         }
         i += 1;
@@ -259,7 +263,7 @@ fn valid_map(
         if !r.ok || (i > 0 && !increasing(&previous, &key)) {
             return false;
         }
-        let occurrences = match transfer_count(&map, values, key) {
+        let occurrences = match transfer_count(false, &map, values, key) {
             Some(v) => v,
             None => {
                 return false;
@@ -880,10 +884,7 @@ fn current_map(map: &[u8], size: usize, input: [u8; 32], verdict: u8) -> bool {
     if !done(&r) || digest(&map, key) != Some(input) {
         return false;
     }
-    let mut values = reader(&map, items);
-    let length = count(&map, &mut values);
-    let item = field(&map, &mut values);
-    length == 1 && done(&values) && transfer_occurrence(true, &map, item, input)
+    transfer_count(true, &map, items, input) != None
 }
 
 pub fn write_current_transfer(
@@ -964,7 +965,9 @@ pub fn write_current_transfer(
     if !current_map(&transcripts, transcript_size, report.input_hash, verdict) {
         return None;
     }
-    let mut scratch = [0u8; 2432];
+    // Up to 32 ordered transcripts (36 KiB) and one 1 KiB result
+    // row, its cache and the remaining execution fields.
+    let mut scratch = [0u8; 38912];
     let built = current_fields_with_map(
         &row,
         report.output,
@@ -1311,6 +1314,48 @@ fn queued_transfer_maps_are_bound_to_the_accepted_input() {
     let refused = current_map(&map, size, input, decision_code::TRANSFER_FOREIGN);
     let wrong = current_map(&map, size, [0u8; 32], decision_code::APPLIED);
     let short = current_map(&map, size - 1, input, decision_code::APPLIED);
+    // The map decoder checks the shape of every occurrence, including
+    // the last one. Balance continuity belongs to the ledger projection.
+    // Reuse the signed item's bytes to exercise both sides of the bound.
+    let mut expanded = [0u8; 18000];
+    let mut copies = 32usize;
+    while copies <= 33
+        decreases 34 - copies
+    {
+        // count, key, compact Vec length, Vec count, then framed items.
+        copy(&mut expanded, 0, &map, 0, 41);
+        let n = payload::write_length(
+            &mut expanded,
+            41,
+            Layout::Compact,
+            (8 + copies * (size - 51)) as u64,
+        );
+        let at = match n {
+            Some(v) => v,
+            None => {
+                assert false;
+                return;
+            }
+        };
+        let header = payload::write_count(&mut expanded, at, Layout::Compact, copies as u64);
+        let mut end = at + 8;
+        assert header == Some(end);
+        let mut i = 0usize;
+        while i < copies
+            decreases copies - i
+        {
+            copy(&mut expanded, end, &map, 51, size);
+            end += size - 51;
+            i += 1;
+        }
+        let full = current_map(&expanded, end, input, decision_code::APPLIED);
+        assert full == (copies == 32);
+        // Change only the last transcript's embedded source.
+        expanded[end - (size - 51) + 3] ^= 1;
+        let changed = current_map(&expanded, end, input, decision_code::APPLIED);
+        assert !changed;
+        copies += 1;
+    }
     map[0] = 0;
     let extra = current_map(&map, size, input, decision_code::APPLIED);
     assert accepted && !refused && !wrong && !short && !extra;
