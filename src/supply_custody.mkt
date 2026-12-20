@@ -144,6 +144,55 @@ pub fn verify(
     keys: &[u8],
     keys_used: usize,
 ) -> bool {
+    let selection = b"\x58\xc6\x7b\xe9\xf7\xe7\xc3\x26\xb8\xdf\xb0\x22\x2d\x01\x74\xa5\x97\x98\x9b\x52\x20\x5a\x7a\x81\xd2\xad\xb8\x32\xbc\x8c\x7d\x8b";
+    verify_founded(
+        &world,
+        used,
+        root,
+        &parameters,
+        params_used,
+        &keys,
+        keys_used,
+        asset_rows::baseline_schema(),
+        selection,
+    )
+}
+
+pub fn verify_current(
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+    parameters: &[u8],
+    params_used: usize,
+    keys: &[u8],
+    keys_used: usize,
+) -> bool {
+    // world_state_value_hash_v1(release_catalog().baseline) at Rust a1fce15b31.
+    let selection = b"\x35\xb9\x9c\xb7\x42\xbb\x0d\x1b\x0f\xba\x5e\xed\x98\x84\xa8\xe9\xda\xa9\xf6\xdf\x2d\x96\x7f\x56\x45\xb1\xbc\xd5\xd0\x77\xa7\x21";
+    verify_founded(
+        &world,
+        used,
+        root,
+        &parameters,
+        params_used,
+        &keys,
+        keys_used,
+        asset_rows::current_schema(),
+        selection,
+    )
+}
+
+fn verify_founded(
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+    parameters: &[u8],
+    params_used: usize,
+    keys: &[u8],
+    keys_used: usize,
+    schema: [u8; 32],
+    runtime: [u8; 32],
+) -> bool {
     let mut claims = [0u8; 49152];
     let result_keys = key_claims(&mut claims, &keys, keys_used, true);
     let start = match result_keys {
@@ -195,15 +244,13 @@ pub fn verify(
     let h = world_snapshot::table_count(&mut claims, start + 9, &stake, 0);
     let j = world_snapshot::table_count(&mut claims, start + 10, &wallets, 0);
     let k = world_snapshot::table_count(&mut claims, start + 11, &shares, 0);
-    // world_state_value_hash_v1(release_catalog().baseline) from the Rust baseline profile.
     let selection = b"world.runtime_selection";
-    let baseline = b"\x58\xc6\x7b\xe9\xf7\xe7\xc3\x26\xb8\xdf\xb0\x22\x2d\x01\x74\xa5\x97\x98\x9b\x52\x20\x5a\x7a\x81\xd2\xad\xb8\x32\xbc\x8c\x7d\x8b";
-    let founded = world_snapshot::cell(&mut claims, start + 13, &selection, baseline);
+    let founded = world_snapshot::cell(&mut claims, start + 13, &selection, runtime);
     let no_direct_home = world_snapshot::table_count(&mut claims, start + 12, &homes, 0);
     if !(a && b && c && d && e && f && g && h && j && k && founded && no_direct_home) {
         return false;
     }
-    world_snapshot::verify(&world, used, asset_rows::baseline_schema(), root, &claims, start + 14)
+    world_snapshot::verify(&world, used, schema, root, &claims, start + 14)
 }
 
 #[test]

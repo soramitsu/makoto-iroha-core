@@ -37,7 +37,7 @@ fn segment(data: &mut [u8]) -> usize
     copy(&mut data, n);
     n
 }
-fn run(world: &mut [u8], params: &mut [u8], keys: &mut [u8]) -> bool
+fn run(current: bool, world: &mut [u8], params: &mut [u8], keys: &mut [u8]) -> bool
     uses io
 {
     let expect = byte() == 1;
@@ -46,11 +46,28 @@ fn run(world: &mut [u8], params: &mut [u8], keys: &mut [u8]) -> bool
     let n = segment(&mut world);
     let p = segment(&mut params);
     let k = segment(&mut keys);
-    supply_custody::verify(&world, n, root, &params, p, &keys, k) == expect
+    let selected = if current {
+        supply_custody::verify_current(&world, n, root, &params, p, &keys, k)
+    } else {
+        supply_custody::verify(&world, n, root, &params, p, &keys, k)
+    };
+    if !expect {
+        return !selected;
+    }
+    let other = if current {
+        supply_custody::verify(&world, n, root, &params, p, &keys, k)
+    } else {
+        supply_custody::verify_current(&world, n, root, &params, p, &keys, k)
+    };
+    selected && !other
 }
 fn main() -> u8
     uses io
 {
+    let profile = byte();
+    if profile != 1 && profile != 2 {
+        return 2;
+    }
     let mut i: usize = 0;
     while i < 256
         decreases 256 - i
@@ -62,6 +79,7 @@ fn main() -> u8
             return 0;
         }
         let passed = run(
+            profile == 2,
             &mut scratch_bytes(1048576),
             &mut scratch_bytes(65536),
             &mut scratch_bytes(1048576),

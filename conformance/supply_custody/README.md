@@ -16,3 +16,13 @@ python3 "$IROHA_CORE/conformance/supply_custody/check.py" \
 ```
 
 The Rust oracle encodes original and changed Worlds and recomputes each root. The checked-native Makoto driver accepts the ordinary cut and rejects funded custody, hidden or unsorted keys, live AMX, protected state namespaces and governed reserve parameters.
+
+For Rust `a1fce15b31`, generate the in-process `makoto_world_execution` fixtures and point `WORLD` to the resulting directory. Select the committed AccountId profile explicitly. Use the Rust compiler and dependency directory that built the matching data model.
+
+```sh
+python3 "$IROHA_CORE/conformance/supply_custody/check.py" \
+  --current --deps target/debug/deps --kamotsu "$KAMOTSU" \
+  "$WORLD/burn/opening.nrt" "$WORLD/burn/parameters.bare" "$WORLD/burn/contract-keys.bare"
+```
+
+The current check pins the founded runtime selection from that release. Supply `--checkpoint-exporter` to also compare that pin with the built exporter's runtime catalog. Both profiles check that every accepted World is refused by the other profile. Separate Rust cases recompute valid roots after changing only the schema or the selection. The `asset_rows` tests use the `burn` and `distinct_mint` snapshots to check exact default account, balance and absent holding claims.

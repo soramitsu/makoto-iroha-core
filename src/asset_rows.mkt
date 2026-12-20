@@ -1,5 +1,10 @@
 use payload::Layout;
 
+pub fn current_schema() -> [u8; 32] {
+    // State::native_world_schema_hash_v1() at Rust a1fce15b31.
+    b"\x0b\x85\x12\x80\xe5\x7d\x60\xfc\xb9\x76\x76\x01\x43\x9b\xc1\x84\x36\x52\x27\x1e\x07\x14\xe9\x40\x43\x27\xc8\x4b\x1b\xec\xb7\x3d"
+}
+
 pub fn baseline_schema() -> [u8; 32] {
     // State::native_world_schema_hash_v1(), pinned by the Rust baseline World test.
     [
@@ -261,10 +266,18 @@ fn quantity_hash(q: Quantity) -> Option<[u8; 32]> {
     world_snapshot::value_hash(&bytes, 0, last)
 }
 
-pub fn global_asset_id(id: [u8; 16], key: [u8; 32]) -> Option<[u8; 118]> {
-    if !transfer_input::valid_definition(id) {
-        return None;
+// A zero-initialized Global AssetId ends in the compact UUID and Global tag.
+fn global_tail(holder: &mut [u8], at: usize, id: [u8; 16]) -> bool {
+    if at > holder.len() || holder.len() - at != 38 || !transfer_input::valid_definition(id) {
+        return false;
     }
+    holder[at] = 32;
+    let id_end = payload::write_array(&mut holder, at + 1, Layout::Compact, &id);
+    holder[at + 33] = 4;
+    id_end == Some(at + 33)
+}
+
+pub fn global_asset_id(id: [u8; 16], key: [u8; 32]) -> Option<[u8; 118]> {
     // Build the global AssetId from the same bare AccountId used by world.accounts.
     let mut holder = [0u8; 118];
     holder[0] = 79;
@@ -272,19 +285,25 @@ pub fn global_asset_id(id: [u8; 16], key: [u8; 32]) -> Option<[u8; 118]> {
     if account_end != Some(80usize) {
         return None;
     }
-    holder[80] = 32;
-    let id_end = payload::write_array(&mut holder, 81, Layout::Compact, &id);
-    if id_end != Some(113usize) {
-        return None;
-    }
-    holder[113] = 4;
-    Some(holder)
+    let complete = global_tail(&mut holder, 80, id);
+    if complete { Some(holder) } else { None }
+}
+
+fn current_account(out: &mut [u8], at: usize, key: [u8; 32]) -> bool {
+    let identity = match account_commitment::single_id(0, &key, 0, key.len()) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let end = account_commitment::write(&mut out, at, Layout::Compact, &identity);
+    end == Some(at + 58)
 }
 
 fn write_balance(
     claims: &mut [u8],
     index: usize,
-    holder: &[u8; 118],
+    holder: &[u8],
     balance: Option<Quantity>,
 ) -> bool {
     let asset = match world_snapshot::value_hash(&holder, 0, holder.len()) {
@@ -323,6 +342,24 @@ pub fn balance_claim(
             return false;
         }
     };
+    let placed = write_balance(&mut claims, index, &holder, balance);
+    placed
+}
+
+pub fn current_balance_claim(
+    claims: &mut [u8],
+    index: usize,
+    id: [u8; 16],
+    key: [u8; 32],
+    balance: Option<Quantity>,
+) -> bool {
+    let mut holder = [0u8; 97];
+    holder[0] = 58;
+    let account = current_account(&mut holder, 1, key);
+    let asset = global_tail(&mut holder, 59, id);
+    if !account || !asset {
+        return false;
+    }
     let placed = write_balance(&mut claims, index, &holder, balance);
     placed
 }
@@ -827,6 +864,58 @@ fn single_balance_claim_matches_the_ordinary_pair() {
 }
 
 #[test]
+fn current_account_and_holding_match_rust_burn_opening() {
+    // makoto_world_execution at a1fce15b31, burn/opening.json and opening.nrt.
+    let key = b"\x19\x7f\x6b\x23\xe1\x6c\x85\x32\xc6\xab\xc8\x38\xfa\xcd\x5e\xa7\x89\xbe\x0c\x76\xb2\x92\x03\x34\x03\x9b\xfa\x8b\x3d\x36\x8d\x61";
+    let id = b"\x05\x05\x05\x05\x05\x05\x40\x05\x80\x05\x05\x05\x05\x05\x05\x05";
+    let accounts = b"world.accounts";
+    let assets = b"world.assets";
+    let account_key = b"\x38\x94\x23\x27\xe1\xcc\xe8\x14\x6a\x5b\xd3\xf4\x2b\xb8\x8e\x7b\xfb\x60\xf2\xb3\x25\x48\x72\x29\x2a\xb6\xc9\x90\x0a\x6c\xeb\x63";
+    let account_value = b"\x3e\x56\x60\x92\x5d\x31\x76\x29\x8c\xcf\x2d\x07\x8c\x67\xdf\xea\x52\xcb\x08\x0d\x00\x9c\xe2\x99\x83\x8b\x8a\x50\x2f\x6a\x99\x0d";
+    let asset_key = b"\x39\xc0\x04\xd4\x7c\xf6\x8a\xc8\x5f\x94\x55\xf3\x0b\xf4\xfa\xb3\x56\xec\x2e\x55\x79\x5f\xed\xed\x0c\xd3\x07\xce\x9a\xec\x84\x93";
+    let asset_value = b"\x2c\x0a\x3e\x40\x35\xe9\x46\xa1\xb6\xbe\x73\x92\xf9\xc8\x75\x4d\x92\x45\xc3\xf0\xd8\xfb\x65\x13\xa5\xac\x41\x9d\x97\xc1\xe6\x0f";
+    let mut expected = [0u8; 192];
+    let account = world_snapshot::claim(
+        &mut expected,
+        0,
+        &accounts,
+        account_key,
+        Some(account_value),
+    );
+    let holding = world_snapshot::claim(&mut expected, 1, &assets, asset_key, Some(asset_value));
+    let mut actual = [0u8; 192];
+    let quantity = Some(quantity::from_u64(10000));
+    let first = current_default_account(&mut actual, 0, key);
+    let second = current_balance_claim(&mut actual, 1, id, key, quantity);
+    assert account && holding && first && second && actual == expected;
+    let legacy = default_account(&mut actual, 0, key);
+    assert legacy && actual != expected;
+    let restored = current_default_account(&mut actual, 0, key);
+    let prior = balance_claim(&mut actual, 1, id, key, quantity);
+    assert restored && prior && actual != expected;
+}
+
+#[test]
+fn current_absent_holding_matches_rust_distinct_mint() {
+    // The second holder has no secondary asset until the mint creates it.
+    let key = b"\x45\x08\xa0\x7a\xa9\x41\x70\x7f\x3e\xb2\xdb\x94\xc8\x89\x7a\x80\xb2\xc1\x19\x74\x76\xb6\xde\x21\x3a\xc2\x73\xdf\x7d\x86\xc4\xff";
+    let id = b"\x05\x05\x05\x05\x05\x05\x40\x05\x80\x05\x05\x05\x05\x05\x05\x06";
+    let assets = b"world.assets";
+    let asset_key = b"\x0b\xff\x4b\xb5\x37\xf5\xe9\x22\x69\xa8\xc6\x43\x77\x2a\x2a\x6c\x54\xe2\x23\x57\xb0\xea\xdb\x42\x75\x23\x11\xc8\x5f\x0b\x5b\x33";
+    let value = b"\x82\xde\xaa\x3e\xe9\xc2\x1a\xc6\x39\xc1\x1d\x53\xab\x49\x44\xc3\x87\x82\xcb\x81\xdb\xcc\x79\x77\x0e\x20\x7d\xad\xc0\x99\xbb\xb5";
+    let mut expected = [0u8; 96];
+    let mut actual = [0u8; 96];
+    let before = world_snapshot::claim(&mut expected, 0, &assets, asset_key, None);
+    let absent = current_balance_claim(&mut actual, 0, id, key, None);
+    assert before && absent && actual == expected;
+    let after = world_snapshot::claim(&mut expected, 0, &assets, asset_key, Some(value));
+    let present = current_balance_claim(&mut actual, 0, id, key, Some(quantity::from_u64(50)));
+    let past = current_default_account(&mut actual, 1, key);
+    let invalid = current_balance_claim(&mut actual, 0, [0u8; 16], key, None);
+    assert after && present && !past && !invalid && actual == expected;
+}
+
+#[test]
 fn positive_sign_pad_replaces_previous_buffer_bytes() {
     let mut encoded = [255u8; 75];
     let used = write_quantity(quantity::from_u64(128), &mut encoded);
@@ -845,7 +934,22 @@ pub fn default_account(claims: &mut [u8], index: usize, key: [u8; 32]) -> bool {
     if end != Some(79usize) {
         return false;
     }
-    let id = match world_snapshot::value_hash(&row, 0, 79) {
+    let claimed = default_row(&mut claims, index, &row);
+    claimed
+}
+
+pub fn current_default_account(claims: &mut [u8], index: usize, key: [u8; 32]) -> bool {
+    let mut row = [0u8; 58];
+    let encoded = current_account(&mut row, 0, key);
+    if !encoded {
+        return false;
+    }
+    let claimed = default_row(&mut claims, index, &row);
+    claimed
+}
+
+fn default_row(claims: &mut [u8], index: usize, row: &[u8]) -> bool {
+    let id = match world_snapshot::value_hash(&row, 0, row.len()) {
         Some(v) => v,
         None => {
             return false;

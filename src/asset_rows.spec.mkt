@@ -3,6 +3,8 @@ use quantity::Quantity;
 
 /// Baseline World schema qualified for these field encodings.
 pub fn baseline_schema() -> [u8; 32];
+/// Founded schema at Rust a1fce15b31. Use only with the commitment-based account profile.
+pub fn current_schema() -> [u8; 32];
 /// Check the definition UUID, precision, global balance policy and transparent policy
 /// in the original bare AssetDefinition and require its exact World table value.
 pub fn definition_claim(
@@ -33,6 +35,18 @@ pub fn balance_claim(
     balance: Option<Quantity>,
 ) -> bool;
 
+/// Require an exact Global balance or proven absence under current_schema().
+/// The 97-byte bare AssetId contains the 58-byte Compact committed Ed25519
+/// AccountId, definition UUID and Global tag. The caller authenticates account
+/// membership separately. This does not confer authority to spend the holding.
+pub fn current_balance_claim(
+    claims: &mut [u8],
+    index: usize,
+    id: [u8; 16],
+    key: [u8; 32],
+    balance: Option<Quantity>,
+) -> bool;
+
 /// Typed positions in the canonical compact transparent Global AssetDefinition.
 #[derive(Copy)]
 pub struct DefinitionFields {
@@ -54,6 +68,9 @@ pub fn write_quantity(q: Quantity, bytes: &mut [u8; 75]) -> Option<usize>;
 
 /// Require the exact stored default AccountValue for a selected Ed25519 mint recipient.
 pub fn default_account(claims: &mut [u8], index: usize, key: [u8; 32]) -> bool;
+/// Require the exact default AccountValue at the current Compact single-key
+/// Ed25519 commitment. The key preimage excludes the enclosing field length.
+pub fn current_default_account(claims: &mut [u8], index: usize, key: [u8; 32]) -> bool;
 
 /// Require the baseline World executor singleton to be the native Initial executor.
 pub fn initial_executor(claims: &mut [u8], index: usize) -> bool;

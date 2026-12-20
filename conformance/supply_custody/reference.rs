@@ -45,6 +45,23 @@ fn add(world: &mut World, field: &str, key: &str) -> Result<(), Box<dyn Error>> 
         .sort_by(|a, b| (&a.field_id, a.kind, a.key_hash).cmp(&(&b.field_id, b.kind, b.key_hash)));
     Ok(())
 }
+
+// Keep the malformed-handshake tests effective when the policy commitments change.
+fn change_last_digit(original: &str, field: &str, odd: bool) -> String {
+    let prefix = format!(r#""{field}":""#);
+    let at = original.find(&prefix).expect("missing handshake field") + prefix.len() + 63;
+    assert_eq!(original.as_bytes()[at + 1], b'"');
+    let mut changed = original.to_owned();
+    let digit = match (odd, original.as_bytes()[at]) {
+        (false, _) => "0",
+        (true, b'1') => "3",
+        (true, _) => "1",
+    };
+    changed.replace_range(at..=at, digit);
+    assert_ne!(changed, original);
+    changed
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = env::args().collect();
     let world = World::decode_bounded_canonical(&fs::read(&args[1])?)?;
@@ -95,6 +112,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         .ok_or("no selection")?
         .value_hash = hash(&42_u64)?;
     emit(&changed_selection, &params, &keys, false)?;
+    let mut changed_schema = world.clone();
+    changed_schema.schema_hash = hash(&43_u64)?;
+    emit(&changed_schema, &params, &keys, false)?;
     for (replacement, expected) in [
         (None, false),
         (Some(original.replace("Permissioned", "Npos")), true),
@@ -105,9 +125,22 @@ fn main() -> Result<(), Box<dyn Error>> {
             false,
         ),
         (Some(original.replace("global", "dataspace")), false),
-        (Some(original.replace("689BF4F", "689BF41")), true),
-        (Some(original.replace("689BF4F", "689BF40")), false),
-        (Some(original.replace("24740AAC1", "24740AACC")), false),
+        (
+            Some(change_last_digit(&original, "execution_policy_hash", true)),
+            true,
+        ),
+        (
+            Some(change_last_digit(&original, "execution_policy_hash", false)),
+            false,
+        ),
+        (
+            Some(change_last_digit(
+                &original,
+                "nexus_amx_context_hash",
+                false,
+            )),
+            false,
+        ),
         (Some(original.replace("reed_solomon16", "other")), false),
         (
             Some(original.replace("wire_protocol_version\":1", "wire_protocol_version\":2")),
