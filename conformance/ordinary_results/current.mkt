@@ -125,6 +125,10 @@ fn check(
             account: account,
             activation: activation,
             nonce: nonce,
+            second_code: [0u8; 32],
+            second_account: [0u8; 32],
+            second_activation: [0u8; 32],
+            second_nonce: [0u8; 32],
         };
     }
     let mut wire = [91u8; 1024];

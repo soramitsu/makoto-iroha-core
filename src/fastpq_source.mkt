@@ -828,10 +828,18 @@ fn signed_fee(
             if has_movement
                 || batch.authority != payer
                 || batch.fee_asset != asset
-                || !quantity::at_most(amount, batch.fee_limit)
-                || (transfer_input::deployment(&data, batch) == None
-                    && transfer_input::asset_grants(&data, batch) == None) {
+                || !quantity::at_most(amount, batch.fee_limit) {
                 return false;
+            }
+            // Native deploy and grant batches have a single fee and a
+            // single signed source, even when they create two subjects.
+            // Use the same complete projection as execution. Checking
+            // only the first three instructions would lose the suffix.
+            if transfer_input::deployment_at(&data, batch, 0) == None {
+                return match transfer_input::current_grant_groups(&data, envelope, source.network) {
+                    Some(groups) => groups.first.source == source.input,
+                    None => false,
+                };
             }
             let mut signed = compact_record::reader(&data, envelope);
             let signature = compact_record::field(&data, &mut signed);

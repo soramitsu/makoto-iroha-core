@@ -796,6 +796,7 @@ enum DeploymentEvent {
 
 fn deployment_leaf(
     part: DeploymentEvent,
+    nonce: u8,
     artifact: &[u8; 43],
     address: &[u8; 61],
     owner: &[u8; 58],
@@ -840,8 +841,8 @@ fn deployment_leaf(
             let key = encoder::begin_field(&mut w, &mut body);
             encoder::write_string(&mut w, &mut body, &name);
             encoder::finish_field(&mut w, &mut body, key);
-            let one = b"\x02\x011";
-            encoder::write_field(&mut w, &mut body, &one);
+            let json = [2u8, 1u8, 48u8 + nonce];
+            encoder::write_field(&mut w, &mut body, &json);
         }
     }
     // Only the bare payload enters the shared DataEvent envelope.
@@ -875,7 +876,9 @@ fn deployment_bytes(data: &[u8], source: Span, out: &mut [u8]) -> bool {
     true
 }
 
-pub fn current_deployment(
+fn emit_deployment(
+    nonce: u8,
+    register: bool,
     tree: &mut Frontier,
     data: &[u8],
     item: transfer_input::Deployment,
@@ -911,6 +914,10 @@ pub fn current_deployment(
     };
     let mut staged: Frontier = tree;
     let mut events = transfer_input::DeploymentEvents {
+        second_code: [0u8; 32],
+        second_account: [0u8; 32],
+        second_activation: [0u8; 32],
+        second_nonce: [0u8; 32],
         code: [0u8; 32],
         account: [0u8; 32],
         activation: [0u8; 32],
@@ -922,12 +929,20 @@ pub fn current_deployment(
         DeploymentEvent::Activation,
         DeploymentEvent::Nonce,
     ];
-    let mut index = 0usize;
+    let mut index = if register { 0usize } else { 1usize };
     while index < order.len()
         decreases order.len() - index
     {
         let part = order[index];
-        let leaf = match deployment_leaf(part, &artifact, &address, &account, &subject, &hash) {
+        let leaf = match deployment_leaf(
+            part,
+            nonce,
+            &artifact,
+            &address,
+            &account,
+            &subject,
+            &hash,
+        ) {
             Some(v) => v,
             None => {
                 return None;
@@ -953,6 +968,56 @@ pub fn current_deployment(
         }
         index += 1;
     }
+    tree = staged;
+    Some(events)
+}
+
+pub fn current_deployment(
+    tree: &mut Frontier,
+    data: &[u8],
+    item: transfer_input::Deployment,
+    owner: [u8; 32],
+    subject: [u8; 58],
+) -> Option<transfer_input::DeploymentEvents> {
+    let emitted = emit_deployment(1, true, &mut tree, &data, item, owner, subject);
+    emitted
+}
+
+pub fn current_pair(
+    tree: &mut Frontier,
+    data: &[u8],
+    first: transfer_input::Deployment,
+    second: transfer_input::Deployment,
+    owner: [u8; 32],
+    a: [u8; 58],
+    b: [u8; 58],
+) -> Option<transfer_input::DeploymentEvents> {
+    let mut left = [0u8; 32];
+    let mut right = [0u8; 32];
+    let l = deployment_bytes(&data, first.hash, &mut left);
+    let r = deployment_bytes(&data, second.hash, &mut right);
+    if !l || !r || a == b {
+        return None;
+    }
+    let mut staged: Frontier = tree;
+    let start = current_deployment(&mut staged, &data, first, owner, a);
+    let mut events = match start {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let end = emit_deployment(2, left != right, &mut staged, &data, second, owner, b);
+    let tail = match end {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    events.second_code = tail.code;
+    events.second_account = tail.account;
+    events.second_activation = tail.activation;
+    events.second_nonce = tail.nonce;
     tree = staged;
     Some(events)
 }
@@ -1369,6 +1434,27 @@ pub fn advance_events(
                             return None;
                         }
                         emitted += 4;
+                        // open_measured_current binds the instruction count,
+                        // duplicate registration rule and presence of every leaf.
+                        if batch.count == 6 {
+                            let registered = iroha_merkle::append(&mut tree, &events.second_code);
+                            if !registered {
+                                return None;
+                            }
+                            emitted += 1;
+                        }
+                        if batch.count == 4 || batch.count == 6 {
+                            let account = iroha_merkle::append(&mut tree, &events.second_account);
+                            let activated = iroha_merkle::append(
+                                &mut tree,
+                                &events.second_activation,
+                            );
+                            let advanced = iroha_merkle::append(&mut tree, &events.second_nonce);
+                            if !account || !activated || !advanced {
+                                return None;
+                            }
+                            emitted += 3;
+                        }
                     }
                 },
             }
@@ -1830,6 +1916,10 @@ fn first_direct_activation_matches_the_rust_binding_and_seven_event_root() {
     // Hash each independently captured event-0..3.bare before checking order
     // against the root in the signed block.
     let leaves = transfer_input::DeploymentEvents {
+        second_code: [0u8; 32],
+        second_account: [0u8; 32],
+        second_activation: [0u8; 32],
+        second_nonce: [0u8; 32],
         code: b"\x55\x4e\x81\x7c\x4d\xb5\xdb\x7f\xbe\x3a\xd0\xe3\xcd\xf8\x72\x5d\xd9\x61\x15\x09\x9c\x1e\x31\x05\xa1\x29\x62\x84\x54\xf7\xa1\xdb",
         account: b"\x1b\x63\xb6\xed\x49\x57\xd1\x2d\x3d\xb2\x20\x1b\x0a\x02\x4d\xcf\x78\xa6\x97\x06\x09\x34\x51\x6d\xc5\x80\x5b\xfa\xf5\xfd\x03\x91",
         activation: b"\xd2\xdd\x3f\x83\xbe\x11\x9b\x21\xc8\x13\x57\x2e\xe9\x27\xcc\x5f\xda\x54\x7b\x71\xfe\x9f\x04\x4f\x9b\x6e\xb7\x6d\x10\x53\xbb\x01",
@@ -1869,4 +1959,56 @@ fn first_direct_activation_matches_the_rust_binding_and_seven_event_root() {
     let truncated = current_deployment(&mut tree, &source, item, owner, subject);
     assert conflict == None && invalid == None && scoped == None && malformed == None;
     assert foreign == None && truncated == None && tree == before;
+}
+
+// Two independent direct lifecycle events from the H2 carrier signed
+// in Iroha 84ac1c57eb. The second alias increments the same owner's nonce.
+#[test]
+fn two_activations_publish_the_second_nonce_and_rollback_together() {
+    let owner = b"\x19\x7f\x6b\x23\xe1\x6c\x85\x32\xc6\xab\xc8\x38\xfa\xcd\x5e\xa7\x89\xbe\x0c\x76\xb2\x92\x03\x34\x03\x9b\xfa\x8b\x3d\x36\x8d\x61";
+    let a = b"\x32\x00\x00\x00\x00\x00\x00\x00\x14\x00\xa9\x4a\xbc\x0e\xf1\x80\x35\x39\x23\xba\x01\xc1\xeb\x1f\x08\xed\x6c\x29\x7b\x6b\x52\xb3\xeb\xb6\xa6\xf9\xc8\x66\x03\xd1\xa9\x77\xaa\xfd\xb3\xb7\x3e\x92\x3d\xdb\x5d\xe4\x12\x74\xfb\xdc\x09\x90";
+    let b = b"\x32\x00\x00\x00\x00\x00\x00\x00\x14\x00\xef\xa9\x1c\x04\xa0\x64\x0c\x48\x0d\x24\x3b\x51\x6d\x09\xe4\x6f\xe0\x8f\x9a\xef\xbc\x94\x4e\x91\x0e\x2d\x69\x8d\x0d\x4e\x12\xe4\x8e\xa7\x52\x1d\x3a\xb0\xec\x10\x2a\x70\xc6\x18\x56\x0b\xa2\xa5";
+    let mut data = b"\x09\x08\x00\x00\x00\x00\x00\x00\x00\x00\x20\xc1\xaa\x11\x5b\xfc\x85\x4b\x2f\x61\x7a\xf6\x7a\x24\xe1\xba\x88\x2a\x33\x90\x76\xca\x98\x2a\xf9\x18\xee\xc4\xad\x19\xc2\x24\xc7\x3c\x69\x72\x6f\x68\x61\x63\x31\x71\x79\x71\x71\x71\x71\x71\x71\x71\x71\x71\x71\x71\x71\x79\x35\x6a\x71\x61\x68\x37\x39\x68\x6c\x32\x38\x72\x72\x35\x70\x66\x37\x36\x35\x76\x38\x37\x77\x35\x79\x78\x37\x78\x73\x61\x70\x67\x33\x6c\x67\x37\x64\x72\xc1\xaa\x11\x5b\xfc\x85\x4b\x2f\x61\x7a\xf6\x7a\x24\xe1\xba\x88\x2a\x33\x90\x76\xca\x98\x2a\xf9\x18\xee\xc4\xad\x19\xc2\x24\xc7\x09\x08\x00\x00\x00\x00\x00\x00\x00\x00\x20\x4c\x69\x1b\xde\xd1\xe3\xd8\xae\x30\xe4\xba\x49\x74\x1c\x90\xa4\x02\x13\x36\x8e\x33\xb2\xbe\xee\xc4\x77\xf8\x30\xc6\x8d\xdf\x67\x3c\x69\x72\x6f\x68\x61\x63\x31\x71\x79\x71\x71\x71\x71\x71\x71\x71\x71\x71\x71\x71\x71\x79\x66\x6b\x36\x36\x68\x33\x70\x63\x6e\x78\x78\x34\x63\x70\x7a\x66\x39\x6d\x35\x71\x73\x36\x75\x6d\x7a\x73\x7a\x75\x78\x39\x6b\x67\x37\x6e\x6e\x6a\x67\x61\x4c\x69\x1b\xde\xd1\xe3\xd8\xae\x30\xe4\xba\x49\x74\x1c\x90\xa4\x02\x13\x36\x8e\x33\xb2\xbe\xee\xc4\x77\xf8\x30\xc6\x8d\xdf\x67";
+    let unused = Span { start: 0, end: 0 };
+    let first = transfer_input::Deployment {
+        artifact: Span { start: 0, end: 43 },
+        address: Span { start: 43, end: 104 },
+        hash: Span { start: 104, end: 136 },
+        code: unused,
+        manifest: unused,
+        alias: unused,
+    };
+    let second = transfer_input::Deployment {
+        artifact: Span { start: 136, end: 179 },
+        address: Span { start: 179, end: 240 },
+        hash: Span { start: 240, end: 272 },
+        code: unused,
+        manifest: unused,
+        alias: unused,
+    };
+    let mut tree = iroha_merkle::empty();
+    let pair = current_pair(&mut tree, &data, first, second, owner, a, b);
+    let expected = transfer_input::DeploymentEvents {
+        code: b"\xc2\xfb\x28\xc1\xda\x8e\x76\x6d\x69\x39\x3b\x3c\xc6\xe2\x49\x15\xb6\xeb\x3f\x11\x4d\x26\xfc\x23\x86\x2d\xb1\xf5\x0b\xbc\x38\x8f",
+        account: b"\x54\x2c\x6f\x6e\xac\xc8\xf0\x67\x4f\x72\x50\x8e\x31\xf2\x80\x69\xa4\xb9\x35\x9b\x95\x39\xd5\xa6\x25\x70\x94\x8a\xe5\x84\x34\x59",
+        activation: b"\x98\xe8\x69\xb1\x68\x75\x49\x5a\x42\x82\x3b\xb6\x56\x35\xaf\xc2\x0e\x52\xbf\x51\x18\xf0\x26\x3e\x45\x96\xc8\x84\x81\x69\x37\x1f",
+        nonce: b"\x19\xbb\xe9\xb8\x66\x1e\x2b\x76\x78\xf8\xaf\x0f\x59\xf3\x76\xa9\x99\x31\x12\x9d\x60\x70\xd4\xf1\x01\xdc\x07\xaa\x22\x82\x89\x3d",
+        second_code: b"\x45\xb7\x3e\x35\x0a\x44\xb1\xd7\x38\x15\xa5\xca\x44\x21\xb4\xe8\x9c\x44\x17\xee\x83\x87\x16\x6d\xb2\x3b\xcf\x41\x2e\xc4\x64\x91",
+        second_account: b"\xab\xc1\x15\x8f\xd3\x41\xd1\xc1\x4b\x4d\xe2\xcf\x3d\xb0\xb5\x54\x63\xd5\xe1\x34\x34\xd5\xb6\x64\x85\x0e\xc1\x4c\x83\x5c\xa4\xe5",
+        second_activation: b"\x1c\x7c\x76\xec\x0a\xa1\x08\x84\x22\xc5\x55\x38\xef\x06\x96\x91\x7b\x31\x55\xfc\x40\x8b\x45\xe8\x33\xb4\x2b\xd8\xd2\xf8\x4f\x51",
+        second_nonce: b"\xea\xc6\xcd\x29\x3d\x75\xd7\xab\x6e\x8d\xa6\xcc\x67\x4d\xff\xaa\xa1\x1f\x47\x80\x73\xdc\x57\x22\x56\x03\xba\xaf\xd5\x51\xa9\xbd",
+    };
+    assert pair == Some(expected);
+    let prior = tree;
+    data[240] = data[240] ^ 1;
+    let invalid = current_pair(&mut tree, &data, first, second, owner, a, b);
+    assert invalid == None && tree == prior;
+    let mut shared = second;
+    shared.artifact = first.artifact;
+    shared.hash = first.hash;
+    let common = current_pair(&mut tree, &data, first, shared, owner, a, b);
+    let mut one_image = expected;
+    one_image.second_code = [0u8; 32];
+    one_image.second_activation = b"\xae\x64\xf3\xf9\x14\x36\x79\x3d\x5e\xac\x5e\xc2\xde\x17\xd3\xf6\xfb\xf1\x03\x5a\xa9\xb0\x80\x2d\x2f\x1e\x4c\xc4\x1c\x18\xd5\x59";
+    assert common == Some(one_image);
 }

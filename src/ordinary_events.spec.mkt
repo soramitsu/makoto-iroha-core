@@ -40,6 +40,22 @@ pub fn current_deployment(
 ) -> Option<transfer_input::DeploymentEvents>
     ensures result == None ==> tree == old(tree);
 
+/// Iroha 84ac1c57eb, ledger-cross-targets H2 and its shared-image
+/// variant. The caller authenticates the two deployments, their aliases
+/// and the nonce order. Emit a registration only for a distinct second
+/// image. Always emit the second subject, activation and JSON nonce 2.
+/// Keep the earlier four leaves private until the whole batch succeeds.
+pub fn current_pair(
+    tree: &mut iroha_merkle::Frontier,
+    data: &[u8],
+    first: transfer_input::Deployment,
+    second: transfer_input::Deployment,
+    owner: [u8; 32],
+    a: [u8; 58],
+    b: [u8; 58],
+) -> Option<transfer_input::DeploymentEvents>
+    ensures result == None ==> tree == old(tree);
+
 /// Append the current direct fee burn after settling the transaction, including
 /// rejected transactions. A zero charge emits no leaves. For positive charges
 /// the caller supplies the fee currency's post-burn total and authenticated payer.

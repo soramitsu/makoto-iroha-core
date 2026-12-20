@@ -129,8 +129,11 @@ pub fn current_fee(
 ) -> Option<usize>
     ensures result == None ==> journal == old(journal);
 
-/// Complete 164-byte D7 manifest for one ordinary C10 deployment, direct grant or
-/// invocation with exactly one retained direct burn, even on rollback.
+/// Complete 164-byte D7 manifest for one ordinary C10 deployment batch,
+/// direct grant batch or invocation with exactly one retained direct
+/// burn, even on rollback. Iroha 84ac1c57eb ledger-cross-targets H2
+/// and H3 each charge one fee. Authenticate all registrations and both
+/// contiguous permission groups before accepting the original source.
 /// Authenticate the single External entry against its network, source
 /// digest, payer, fee currency and signed limit. Check the proposal
 /// height and commit the complete ordered versioned entry wire set.
