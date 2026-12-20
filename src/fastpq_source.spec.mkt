@@ -103,6 +103,59 @@ pub fn fee(
     facts: Facts,
 ) -> bool;
 
+/// Rust a1fce15b31, C10 direct deployments and calls. Hash the ordered
+/// complete versioned transaction entry wires, including the authority
+/// witnesses, under the AXT v1 domain. The input intent hash is separate.
+pub fn current_wire_set(proposal: &[u8], used: usize) -> Option<[u8; 32]>;
+
+/// Seal one FastpqExecutionEffectV1 and append it to an empty source.
+/// Require a positive retained fee with matching physical and supply
+/// deltas. Use the 58-byte committed AccountId in the authority digest and
+/// Global balance, and the containing 97-byte AssetId for the ordinary-burn
+/// supply authorization. The frame is scratch on failure.
+pub fn current_fee(
+    journal: &mut Journal,
+    asset: [u8; 16],
+    incarnation: [u8; 32],
+    payer: [u8; 32],
+    amount: quantity::Quantity,
+    facts: Facts,
+    out: &mut [u8],
+) -> Option<usize>
+    ensures result == None ==> journal == old(journal);
+
+/// Complete 164-byte D7 manifest for one ordinary C10 deployment or
+/// invocation with exactly one retained direct burn, even on rollback.
+/// Authenticate the single External entry against its network, source
+/// digest, payer, fee currency and signed limit. Check the proposal
+/// height and commit the complete ordered versioned entry wire set.
+/// The execution owner verifies header time and root, actual settlement,
+/// World quantities, lane and asset incarnations and the role projection.
+/// A changed time, permission root or lane changes the statement.
+pub fn current_fee_frame(
+    proposal: &[u8],
+    used: usize,
+    source: Entry,
+    asset: [u8; 16],
+    incarnation: [u8; 32],
+    payer: [u8; 32],
+    amount: quantity::Quantity,
+    facts: Facts,
+    time_ms: u64,
+    permission_root: [u8; 32],
+    out: &mut [u8],
+) -> Option<usize>;
+
+/// Authenticate the single fee definition's marked incarnation in
+/// world.axt_asset_incarnations against the complete current World.
+pub fn verify_current_incarnation(
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+    asset: [u8; 16],
+    inc: [u8; 32],
+) -> bool;
+
 /// Physical custody and total supply on either side of one original mint or burn.
 #[derive(Copy)]
 pub struct SupplyFacts {

@@ -1,0 +1,371 @@
+use payload::Layout;
+fn byte() -> u8
+    uses io
+{
+    match read_byte() {
+        Some(v) => v,
+        None => {
+            assert false;
+            return 0;
+        }
+    }
+}
+fn word() -> usize
+    uses io
+{
+    let mut number: usize = 0;
+    let mut i: usize = 0;
+    while i < 4
+        decreases 4 - i
+    {
+        let n = byte();
+        number |= (n as usize) << (i * 8) as u32;
+        i += 1;
+    }
+    number
+}
+fn read(data: &mut [u8], n: usize)
+    uses io
+{
+    assert n <= data.len();
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        let b = byte();
+        data[i] = b;
+        i += 1;
+    }
+}
+fn region(data: &mut [u8]) -> usize
+    uses io
+{
+    let n = word();
+    read(&mut data, n);
+    n
+}
+
+fn equal(a: &[u8], an: usize, b: &[u8], bn: usize) -> bool {
+    if an != bn || an > a.len() || bn > b.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < an
+        decreases an - i
+    {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+fn hash32() -> [u8; 32]
+    uses io
+{
+    let mut out = [0u8; 32];
+    read(&mut out, 32);
+    out
+}
+fn q() -> quantity::Quantity
+    uses io
+{
+    let v = word();
+    quantity::from_u64(v as u64)
+}
+// Construct the test-only FastpqExecutionEffectsV1 capture from the same
+// typed context and effect which participate in the source digest.
+fn bare(w: &mut encoder::Writer, out: &mut [u8], data: &[u8], used: usize) {
+    assert used > 40 && used <= data.len();
+    encoder::write_length(&mut w, &mut out, (used - 40) as u64);
+    let mut i: usize = 40;
+    while i < used
+        decreases used - i
+    {
+        encoder::write_word(&mut w, &mut out, 1, data[i] as u64);
+        i += 1;
+    }
+}
+
+fn capture(
+    source: fastpq_source::Entry,
+    effect: &[u8],
+    used: usize,
+    out: &mut [u8],
+) -> Option<usize> {
+    let mut ctx = [0u8; 256];
+    let context = fastpq_source::context(source, &mut ctx);
+    let n = match context {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut w = encoder::start(Layout::Compact, 8);
+    bare(&mut w, &mut out, &ctx, n);
+    let field = encoder::begin_field(&mut w, &mut out);
+    encoder::write_word(&mut w, &mut out, 8, 1);
+    bare(&mut w, &mut out, &effect, used);
+    encoder::finish_field(&mut w, &mut out, field);
+    let name = b"iroha_data_model::fastpq::FastpqExecutionEffectsV1";
+    let schema = sha256::schema_hash(&name);
+    let sealed = encoder::seal(&w, &mut out, &schema);
+    sealed
+}
+
+fn check(world: &mut [u8], proposal: &mut [u8]) -> u8
+    uses io
+{
+    let net = hash32();
+    let root = hash32();
+    let height = word() as u64;
+    let time = word() as u64;
+    let mut uid = [0u8; 16];
+    read(&mut uid, 16);
+    let inc = hash32();
+    let payer = hash32();
+    let lane = hash32();
+    let source = hash32();
+    let fee = q();
+    let fb = q();
+    let fa = q();
+    let sb = q();
+    let sa = q();
+    let zero = quantity::zero();
+    let facts = fastpq_source::Facts {
+        source_before: zero,
+        source_after: zero,
+        destination_before: zero,
+        destination_after: zero,
+        fee_before: fb,
+        fee_after: fa,
+        supply_before: sb,
+        supply_after: sa,
+    };
+    let row = fastpq_source::Entry {
+        network: net,
+        height: height,
+        lane_incarnation: lane,
+        input: source,
+    };
+    let wn = region(&mut world);
+    let n = region(&mut proposal);
+    if !fastpq_source::verify_current_incarnation(&world, wn, root, uid, inc) {
+        return 2;
+    }
+    let mut wrong_inc = inc;
+    wrong_inc[0] ^= 1;
+    let mut wrong_root = root;
+    wrong_root[0] ^= 1;
+    if fastpq_source::verify_current_incarnation(&world, wn, root, uid, wrong_inc)
+        || fastpq_source::verify_current_incarnation(&world, wn, wrong_root, uid, inc)
+        || fastpq_source::verify_current_incarnation(&world, wn - 1, root, uid, inc) {
+        return 3;
+    }
+    let mut original = [0u8; 1024];
+    let mut made = [0u8; 1024];
+    let entry = region(&mut original);
+    let first = fastpq_source::entry(row, &mut made);
+    if first != Some(entry) || !equal(&made, entry, &original, entry) {
+        return 4;
+    }
+    let mut journal = fastpq_source::begin(row);
+    let mut effect = [0u8; 1024];
+    let recorded = fastpq_source::current_fee(
+        &mut journal,
+        uid,
+        inc,
+        payer,
+        fee,
+        facts,
+        &mut effect,
+    );
+    let used = match recorded {
+        Some(v) => v,
+        None => {
+            return 5;
+        }
+    };
+    let expected = region(&mut original);
+    let complete = capture(row, &effect, used, &mut made);
+    if complete != Some(expected) || !equal(&made, expected, &original, expected) {
+        return 6;
+    }
+    let repeated = fastpq_source::current_fee(
+        &mut journal,
+        uid,
+        inc,
+        payer,
+        fee,
+        facts,
+        &mut effect,
+    );
+    if repeated != None {
+        return 7;
+    }
+    let digest = match fastpq_source::effects(journal) {
+        Some(v) => v,
+        None => {
+            return 8;
+        }
+    };
+    let txs = match fastpq_source::current_wire_set(&proposal, n) {
+        Some(v) => v,
+        None => {
+            return 9;
+        }
+    };
+    let permissions = [0u8; 32];
+    let leaf = fastpq_source::Statement {
+        entry: row,
+        position: 0,
+        ordinal: 0,
+        count: 1,
+        effects: digest,
+        time_ms: time,
+        permission_root: permissions,
+        wire_set: txs,
+    };
+    let size = region(&mut original);
+    let statement = fastpq_source::statement(leaf, &mut made);
+    if statement != Some(size) || !equal(&made, size, &original, size) {
+        return 10;
+    }
+    let total = region(&mut original);
+    let mut d7 = [0u8; 164];
+    let manifest = fastpq_source::current_fee_frame(
+        &proposal,
+        n,
+        row,
+        uid,
+        inc,
+        payer,
+        fee,
+        facts,
+        time,
+        permissions,
+        &mut d7,
+    );
+    if manifest != Some(total) || !equal(&d7, total, &original, total) {
+        return 11;
+    }
+    let mut short = [17u8; 163];
+    let cut = fastpq_source::current_fee_frame(
+        &proposal,
+        n,
+        row,
+        uid,
+        inc,
+        payer,
+        fee,
+        facts,
+        time,
+        permissions,
+        &mut short,
+    );
+    if cut != None || short != [17u8; 163] {
+        return 12;
+    }
+    let mut i = 0u8;
+    while i < 14
+        decreases 14 - i
+    {
+        let mut changed = row;
+        let mut key = payer;
+        let mut asset = uid;
+        let mut charge = fee;
+        let mut state = facts;
+        let mut bytes = n;
+        let mut epoch = inc;
+        let mut clock = time;
+        let mut perm = permissions;
+        if i == 0 {
+            changed.network[0] ^= 1;
+        }
+        if i == 1 {
+            changed.height += 1;
+        }
+        if i == 2 {
+            changed.input[0] ^= 1;
+        }
+        if i == 3 {
+            key[0] ^= 1;
+        }
+        if i == 4 {
+            asset[0] ^= 1;
+        }
+        if i == 5 {
+            state.supply_after = sb;
+        }
+        if i == 6 {
+            state.fee_after = fb;
+        }
+        if i == 7 {
+            charge = zero;
+            state.supply_after = sb;
+            state.fee_after = fb;
+        }
+        if i == 8 {
+            bytes -= 1;
+        }
+        if i == 9 {
+            epoch = wrong_inc;
+        }
+        if i == 10 {
+            changed.lane_incarnation[0] ^= 1;
+        }
+        if i == 11 {
+            clock += 1;
+        }
+        if i == 12 {
+            perm[31] = 1;
+        }
+        // All signed fee limits are 100000. A full-balance debit with
+        // matching supply delta conserves quantities but exceeds that cap.
+        if i == 13 {
+            charge = fb;
+            state.fee_after = zero;
+            state.supply_after = quantity::from_u64(1000);
+        }
+        let actual = fastpq_source::current_fee_frame(
+            &proposal,
+            bytes,
+            changed,
+            asset,
+            epoch,
+            key,
+            charge,
+            state,
+            clock,
+            perm,
+            &mut made,
+        );
+        if i < 9 || i == 13 {
+            if actual != None {
+                return 13 + i;
+            }
+        } else if actual != Some(total) || equal(&made, total, &original, total) {
+            return 13 + i;
+        }
+        i += 1;
+    }
+    0
+}
+
+fn main() -> u8
+    uses io
+{
+    let mut i: usize = 0;
+    while i < 7
+        decreases 7 - i
+    {
+        let failure = check(&mut scratch_bytes(131072), &mut scratch_bytes(8192));
+        if failure != 0 {
+            print_uint(i as u64);
+            println();
+            return failure;
+        }
+        i += 1;
+    }
+    if byte() == 0 { 0 } else { 1 }
+}

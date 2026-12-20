@@ -34,7 +34,15 @@ fn hash(s: &Stream) -> [u8; 32] {
     digest
 }
 pub fn wire_set(proposal: &[u8], used: usize) -> Option<[u8; 32]> {
-    let entries = match transfer_input::entries(&proposal, used) {
+    wire_digest(&proposal, used, transfer_input::entries(&proposal, used))
+}
+
+pub fn current_wire_set(proposal: &[u8], used: usize) -> Option<[u8; 32]> {
+    wire_digest(&proposal, used, transfer_input::entries_current(&proposal, used))
+}
+
+fn wire_digest(proposal: &[u8], used: usize, fields: Option<payload::Span>) -> Option<[u8; 32]> {
+    let entries = match fields {
         Some(v) => v,
         None => {
             return None;
@@ -382,7 +390,7 @@ fn string_field(w: &mut Writer, out: &mut [u8], text: &[u8]) {
     encoder::write_string(&mut w, &mut out, &text);
     encoder::finish_field(&mut w, &mut out, f);
 }
-fn authority(acc: [u8; 79]) -> [u8; 32] {
+fn authority(acc: &[u8]) -> [u8; 32] {
     let mut s = blake2::start();
     let d = b"iroha:fastpq:v1:authority|";
     let x = copy(&mut s, &d);
@@ -466,8 +474,8 @@ fn transfer_context(
     if a && b && c && e && f_len && f_body && aq && g { Some(hash(&state)) } else { None }
 }
 fn supply_context(
-    acc: [u8; 79],
-    id: [u8; 118],
+    acc: &[u8],
+    id: &[u8],
     q: quantity::Quantity,
     mint: bool,
     teardown: bool,
@@ -503,7 +511,7 @@ fn supply_context(
         None => None,
     }
 }
-fn balance(w: &mut Writer, out: &mut [u8], uid: [u8; 16], inc: [u8; 32], acc: [u8; 79]) {
+fn balance(w: &mut Writer, out: &mut [u8], uid: [u8; 16], inc: [u8; 32], acc: &[u8]) {
     let b = encoder::begin_field(&mut w, &mut out);
     let a = encoder::begin_field(&mut w, &mut out);
     let id = encoder::begin_field(&mut w, &mut out);
@@ -543,7 +551,7 @@ fn apply_effect(
         }
     };
     let purpose = if kind != Kind::Transfer {
-        supply_context(acc, id, q, kind == Kind::Mint, teardown)
+        supply_context(&acc, &id, q, kind == Kind::Mint, teardown)
     } else {
         let destination = match asset_rows::global_asset_id(asset, dest) {
             Some(v) => v,
@@ -559,10 +567,48 @@ fn apply_effect(
             return false;
         }
     };
-    let mut w = encoder::start(Layout::Compact, 8);
+    let from = account(holder);
+    let to = account(dest);
     let mut raw = [0u8; 1024];
+    let made = encode_effect(
+        &mut journal,
+        asset,
+        inc,
+        authority(&acc),
+        binding,
+        &from,
+        &to,
+        q,
+        balance_before,
+        balance_after,
+        other_before,
+        other_after,
+        kind,
+        &mut raw,
+    );
+    made != None
+}
+
+// The profile decides how to serialize accounts and bind authorization.
+// Ordinals, quantity fields, nested tags and the journal chain are shared.
+fn encode_effect(
+    journal: &mut Journal,
+    asset: [u8; 16],
+    inc: [u8; 32],
+    signer_hash: [u8; 32],
+    binding: [u8; 32],
+    holder: &[u8],
+    dest: &[u8],
+    q: quantity::Quantity,
+    balance_before: quantity::Quantity,
+    balance_after: quantity::Quantity,
+    other_before: quantity::Quantity,
+    other_after: quantity::Quantity,
+    kind: asset_amount_isi::Kind,
+    raw: &mut [u8],
+) -> Option<usize> {
+    let mut w = encoder::start(Layout::Compact, 8);
     word(&mut w, &mut raw, 4, journal.count as u64);
-    let signer_hash = authority(acc);
     encoder::write_field(&mut w, &mut raw, &signer_hash);
     encoder::write_field(&mut w, &mut raw, &binding);
     let variant = encoder::begin_field(&mut w, &mut raw);
@@ -573,9 +619,9 @@ fn apply_effect(
     };
     encoder::write_tag(&mut w, &mut raw, tag);
     let body = encoder::begin_field(&mut w, &mut raw);
-    balance(&mut w, &mut raw, asset, inc, account(holder));
+    balance(&mut w, &mut raw, asset, inc, &holder);
     if kind == Kind::Transfer {
-        balance(&mut w, &mut raw, asset, inc, account(dest));
+        balance(&mut w, &mut raw, asset, inc, &dest);
     }
     let a = amount(&mut w, &mut raw, q);
     let b = amount(&mut w, &mut raw, balance_before);
@@ -583,7 +629,7 @@ fn apply_effect(
     let d = amount(&mut w, &mut raw, other_before);
     let e = amount(&mut w, &mut raw, other_after);
     if !a || !b || !c || !d || !e {
-        return false;
+        return None;
     }
     encoder::finish_field(&mut w, &mut raw, body);
     encoder::finish_field(&mut w, &mut raw, variant);
@@ -592,11 +638,11 @@ fn apply_effect(
     let n = match made {
         Some(v) => v,
         None => {
-            return false;
+            return None;
         }
     };
     let ok = append_frame(&mut journal, &raw, n);
-    ok
+    if ok { Some(n) } else { None }
 }
 pub fn transfer(
     journal: &mut Journal,
@@ -654,6 +700,154 @@ pub fn fee(
     let ok = supply(&mut journal, asset, incarnation, payer, payer, amount, change, false);
     ok
 }
+pub fn current_fee(
+    journal: &mut Journal,
+    asset: [u8; 16],
+    incarnation: [u8; 32],
+    payer: [u8; 32],
+    amount: quantity::Quantity,
+    facts: Facts,
+    out: &mut [u8],
+) -> Option<usize> {
+    if journal.count != 0
+        || !valid(journal.source)
+        || (incarnation[31] & 1) == 0
+        || !quantity::valid(amount)
+        || amount == quantity::zero()
+        || quantity::checked_sub(facts.fee_before, amount) != Some(facts.fee_after)
+        || quantity::checked_sub(facts.supply_before, amount) != Some(facts.supply_after) {
+        return None;
+    }
+    let id = match asset_rows::current_global_asset_id(asset, payer) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    // The Global AssetId begins with the length-prefixed canonical AccountId.
+    // The authority digest and physical holder both commit the bare bytes.
+    let mut account = [0u8; 58];
+    let mut i: usize = 0;
+    while i < account.len()
+        decreases account.len() - i
+    {
+        account[i] = id[i + 1];
+        i += 1;
+    }
+    let binding = match supply_context(&account, &id, amount, false, false) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let made = encode_effect(
+        &mut journal,
+        asset,
+        incarnation,
+        authority(&account),
+        binding,
+        &account,
+        &account,
+        amount,
+        facts.fee_before,
+        facts.fee_after,
+        facts.supply_before,
+        facts.supply_after,
+        Kind::Burn,
+        &mut out,
+    );
+    made
+}
+
+fn signed_fee(
+    data: &[u8],
+    envelope: payload::Span,
+    source: Entry,
+    asset: [u8; 16],
+    payer: [u8; 32],
+    amount: quantity::Quantity,
+) -> bool {
+    match transfer_input::open_current(&data, envelope, source.network) {
+        Some(batch) => {
+            if batch.authority != payer
+                || batch.fee_asset != asset
+                || !quantity::at_most(amount, batch.fee_limit)
+                || transfer_input::deployment(&data, batch) == None {
+                return false;
+            }
+            let mut signed = compact_record::reader(&data, envelope);
+            let signature = compact_record::field(&data, &mut signed);
+            let body = compact_record::field(&data, &mut signed);
+            signed.ok && transaction::external_hash(&data, body) == Some(source.input)
+        }
+        None => match transfer_input::current_call(&data, envelope, source.network) {
+            Some(call) => call.source == source.input
+                && call.authority == payer
+                && call.fee_asset == asset
+                && quantity::at_most(amount, call.fee_limit),
+            None => false,
+        },
+    }
+}
+
+pub fn current_fee_frame(
+    proposal: &[u8],
+    used: usize,
+    source: Entry,
+    asset: [u8; 16],
+    incarnation: [u8; 32],
+    payer: [u8; 32],
+    amount: quantity::Quantity,
+    facts: Facts,
+    time_ms: u64,
+    permission_root: [u8; 32],
+    out: &mut [u8],
+) -> Option<usize> {
+    if !valid(source) || out.len() < 164 || !quantity::valid(amount) || amount == quantity::zero() {
+        return None;
+    }
+    let fields = match transfer_input::ordinary_fields_current(&proposal, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut r = compact_record::reader(&proposal, fields.entries);
+    let count = compact_record::count(&proposal, &mut r);
+    let item = compact_record::field(&proposal, &mut r);
+    if fields.height != source.height || count != 1 || !compact_record::done(&r) {
+        return None;
+    }
+    let envelope = match transfer_input::envelope(&proposal, item) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !signed_fee(&proposal, envelope, source, asset, payer, amount) {
+        return None;
+    }
+    let txs = match wire_digest(&proposal, used, Some(fields.entries)) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut journal = begin(source);
+    let mut frame = [0u8; 1024];
+    let recorded = current_fee(&mut journal, asset, incarnation, payer, amount, facts, &mut frame);
+    if recorded == None {
+        return None;
+    }
+    let mut c = census(source.network, source.height, 1);
+    let ok = observe(&mut c, source, journal, time_ms, permission_root, txs);
+    if !ok {
+        return None;
+    }
+    let n = close(c, &mut out);
+    n
+}
+
 pub fn supply(
     journal: &mut Journal,
     asset: [u8; 16],
@@ -788,6 +982,38 @@ pub fn verify_incarnations(
     fee_asset: [u8; 16],
     fee_inc: [u8; 32],
 ) -> bool {
+    check_incarnations(
+        &world,
+        used,
+        root,
+        asset_rows::baseline_schema(),
+        asset,
+        inc,
+        fee_asset,
+        fee_inc,
+    )
+}
+
+pub fn verify_current_incarnation(
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+    asset: [u8; 16],
+    inc: [u8; 32],
+) -> bool {
+    check_incarnations(&world, used, root, asset_rows::current_schema(), asset, inc, asset, inc)
+}
+
+fn check_incarnations(
+    world: &[u8],
+    used: usize,
+    root: [u8; 32],
+    schema: [u8; 32],
+    asset: [u8; 16],
+    inc: [u8; 32],
+    fee_asset: [u8; 16],
+    fee_inc: [u8; 32],
+) -> bool {
     let mut claims = [0u8; 192];
     let primary = incarnation(&mut claims, 0, asset, inc);
     if !primary {
@@ -805,7 +1031,7 @@ pub fn verify_incarnations(
         }
         num = 2;
     }
-    world_snapshot::verify(&world, used, asset_rows::baseline_schema(), root, &claims, num)
+    world_snapshot::verify(&world, used, schema, root, &claims, num)
 }
 
 pub fn permission_root(entries: &[u8], used: usize) -> Option<[u8; 32]> {

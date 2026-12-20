@@ -184,17 +184,21 @@ def main():
     for directory in (args.fixtures, args.fixtures / "height-3", args.fixtures / "height-4"):
         corpus.extend(vector(directory))
     corpus.append(0)
+    run(args.kamotsu, args.core, HERE / "driver.mkt", corpus)
+
+
+def run(kamotsu, core, driver, corpus):
     with tempfile.TemporaryDirectory(prefix="fastpq-source-") as temp:
         package = Path(temp).resolve()
         (package / "src").mkdir()
-        (package / "src/main.mkt").write_bytes((HERE / "driver.mkt").read_bytes())
-        dep = json.dumps(os.path.relpath(args.core.resolve(), package))
+        (package / "src/main.mkt").write_bytes(driver.read_bytes())
+        dep = json.dumps(os.path.relpath(core.resolve(), package))
         (package / "Kamotsu.toml").write_text(
             '[package]\nname="source_check"\nversion="0.1.0"\nedition="2027"\n'
             '[toolchain]\nmakoto="0.1.0"\n[capabilities]\nio=true\n'
             f'[dependencies]\niroha_core={{path={dep}}}\n'
         )
-        subprocess.run([args.kamotsu.resolve(), "--package", package, "build"], check=True)
+        subprocess.run([kamotsu.resolve(), "--package", package, "build"], check=True)
         subprocess.run([package / "target/debug/source_check"], input=corpus, check=True)
 
 
