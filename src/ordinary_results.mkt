@@ -52,6 +52,7 @@ fn receipt(
     gas: u64,
     policy: fee_receipt::Schedule,
     charge: Quantity,
+    current: bool,
 ) -> bool {
     word_field(&mut w, &mut wire, 2, 2);
     encoder::write_field(&mut w, &mut wire, &source);
@@ -62,15 +63,30 @@ fn receipt(
     word_field(&mut w, &mut wire, 4, 0);
     encoder::finish_field(&mut w, &mut wire, lane);
     word_field(&mut w, &mut wire, 8, height);
-    // FeeDebitSource::Account contains the bare single-key AccountId.
-    let mut account = [0u8; 79];
-    let key_end = peer_id::write_ed25519(&mut account, 4, &batch.authority);
-    if key_end != Some(79usize) {
-        return false;
-    }
     let debit = encoder::begin_field(&mut w, &mut wire);
     encoder::write_tag(&mut w, &mut wire, 0);
-    encoder::write_field(&mut w, &mut wire, &account);
+    // FeeDebitSource::Account uses the authenticated payer's AccountId.
+    if current {
+        let id = match account_commitment::single_id(0, &batch.authority, 0, 32) {
+            Some(v) => v,
+            None => {
+                return false;
+            }
+        };
+        let mut account = [0u8; 58];
+        let end = account_commitment::write(&mut account, 0, Layout::Compact, &id);
+        if end != Some(58usize) {
+            return false;
+        }
+        encoder::write_field(&mut w, &mut wire, &account);
+    } else {
+        let mut account = [0u8; 79];
+        let end = peer_id::write_ed25519(&mut account, 4, &batch.authority);
+        if end != Some(79usize) {
+            return false;
+        }
+        encoder::write_field(&mut w, &mut wire, &account);
+    }
     encoder::finish_field(&mut w, &mut wire, debit);
     let currency = encoder::begin_field(&mut w, &mut wire);
     encoder::write_array(&mut w, &mut wire, &policy.asset);
@@ -1161,12 +1177,50 @@ pub fn result_frame(
             return None;
         }
     };
-    let mut batch = match transfer_input::open_measured(&proposal, signed, network, measured) {
+    let batch = match transfer_input::open_measured(&proposal, signed, network, measured) {
         Some(v) => v,
         None => {
             return None;
         }
     };
+    let source = match external_input(&proposal, signed) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let row = encode_batch(
+        &proposal,
+        batch,
+        source,
+        height,
+        index,
+        policy,
+        decision,
+        rejected,
+        &mut wire,
+        &mut transfers,
+        false,
+    );
+    if row != None {
+        input_hash = source;
+    }
+    row
+}
+
+fn encode_batch(
+    proposal: &[u8],
+    batch: transfer_input::Batch,
+    source: [u8; 32],
+    height: u64,
+    index: u32,
+    policy: fee_receipt::Schedule,
+    decision: Option<u8>,
+    rejected: Failure,
+    wire: &mut [u8],
+    transfers: &mut u32,
+    current: bool,
+) -> Option<Span> {
     let op = match operation(&proposal, batch, decision) {
         Some(v) => v,
         None => {
@@ -1189,19 +1243,23 @@ pub fn result_frame(
         || !quantity::at_most(charge, batch.fee_limit) {
         return None;
     }
-    let source = match external_input(&proposal, signed) {
-        Some(v) => v,
-        None => {
-            return None;
-        }
-    };
     let mut w = encoder::start(Layout::Compact, 8);
     match decision {
         None => {
             if charge == quantity::zero() {
                 return None;
             }
-            let ok = receipt(&mut w, &mut wire, source, batch, height, gas, policy, charge);
+            let ok = receipt(
+                &mut w,
+                &mut wire,
+                source,
+                batch,
+                height,
+                gas,
+                policy,
+                charge,
+                current,
+            );
             if !ok {
                 return None;
             }
@@ -1224,7 +1282,17 @@ pub fn result_frame(
             } else {
                 encoder::write_word(&mut w, &mut wire, 1, 1);
                 let original = encoder::begin_field(&mut w, &mut wire);
-                let ok = receipt(&mut w, &mut wire, source, batch, height, gas, policy, charge);
+                let ok = receipt(
+                    &mut w,
+                    &mut wire,
+                    source,
+                    batch,
+                    height,
+                    gas,
+                    policy,
+                    charge,
+                    current,
+                );
                 if !ok {
                     return None;
                 }
@@ -1246,7 +1314,6 @@ pub fn result_frame(
             return None;
         }
     };
-    input_hash = source;
     transfers = op.transfers;
     Some(Span { start: frame::payload_start(Layout::Compact, 8), end: end })
 }
@@ -1396,11 +1463,11 @@ pub fn write_output_with_transfers_measured(
     size
 }
 
-fn at_height(proposal: &[u8], used: usize, height: u64) -> bool {
+fn proposal_header(proposal: &[u8], used: usize) -> Option<Span> {
     let outer = match compact_record::signed_block(&proposal, used) {
         Some(v) => v,
         None => {
-            return false;
+            return None;
         }
     };
     let mut signed = compact_record::reader(&proposal, outer);
@@ -1408,9 +1475,187 @@ fn at_height(proposal: &[u8], used: usize, height: u64) -> bool {
     let payload_fields = compact_record::field(&proposal, &mut signed);
     let mut body = compact_record::reader(&proposal, payload_fields);
     let header = compact_record::field(&proposal, &mut body);
+    if signed.ok && body.ok { Some(header) } else { None }
+}
+
+fn at_height(proposal: &[u8], used: usize, height: u64) -> bool {
+    let header = match proposal_header(&proposal, used) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
     let mut h = compact_record::reader(&proposal, header);
     let position = compact_record::field(&proposal, &mut h);
-    signed.ok && body.ok && h.ok && compact_record::word(&proposal, position, 8) == Some(height)
+    h.ok && compact_record::word(&proposal, position, 8) == Some(height)
+}
+
+fn single_root(hash: &[u8; 32]) -> Option<[u8; 32]> {
+    let mut tree = iroha_merkle::empty();
+    let added = iroha_merkle::append(&mut tree, &hash);
+    if added { iroha_merkle::root(&tree) } else { None }
+}
+
+// Field lengths can grow when the writer closes the surrounding captures.
+// Locate the receipt only after sealing, relative to the bare output.
+fn embedded_receipt(wire: &[u8], row: Span) -> Option<Span> {
+    let network = match compact_record::variant(&wire, row, 0) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut n = compact_record::reader(&wire, network);
+    let index = compact_record::field(&wire, &mut n);
+    let transaction = compact_record::field(&wire, &mut n);
+    let mut tx = compact_record::reader(&wire, transaction);
+    let decision = compact_record::field(&wire, &mut tx);
+    let legs = compact_record::field(&wire, &mut tx);
+    let optional = compact_record::field(&wire, &mut tx);
+    if !n.ok || !tx.ok {
+        return None;
+    }
+    let value = match payload::read_option(&wire, optional.start, optional.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if value.end != optional.end || value.start < row.start {
+        return None;
+    }
+    if value.tag == 0 {
+        return Some(Span { start: 0, end: 0 });
+    }
+    Some(Span { start: value.start - row.start, end: value.end - row.start })
+}
+
+pub fn current_result(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    height: u64,
+    policy: fee_receipt::Schedule,
+    measured: transfer_input::MeasuredCall,
+    verdict: u8,
+    wire: &mut [u8],
+) -> Option<CurrentResult> {
+    let fields = match transfer_input::ordinary_fields_current(&proposal, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut entries = compact_record::reader(&proposal, fields.entries);
+    let count = compact_record::count(&proposal, &mut entries);
+    let entry = compact_record::field(&proposal, &mut entries);
+    if fields.height != height || count != 1 || !compact_record::done(&entries) {
+        return None;
+    }
+    let envelope = match transfer_input::envelope(&proposal, entry) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let source = measured.source;
+    let input_root = match single_root(&source) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let header = match proposal_header(&proposal, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut raw = [0u8; 512];
+    let size = publish(&proposal, header.start, header.end, &mut raw);
+    let identity = match size {
+        Some(n) => block_header::decode(&raw, n),
+        None => None,
+    };
+    match identity {
+        Some(v) => {
+            if v.height != height || v.entry_root != input_root {
+                return None;
+            }
+        }
+        None => {
+            return None;
+        }
+    }
+    // The opener verifies the signature and binds measured.source to the
+    // External payload independently of the input commitment above.
+    let batch = match transfer_input::open_measured_current(
+        &proposal,
+        envelope,
+        network,
+        Some(measured),
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let rejected = if verdict == decision_code::DEPLOYMENT_ALIAS_DENIED { 3u32 } else { 0u32 };
+    let mut scratch = [0u8; 1024];
+    let mut transfers = 0u32;
+    let encoded = encode_batch(
+        &proposal,
+        batch,
+        source,
+        height,
+        0,
+        policy,
+        Some(verdict),
+        failure(rejected),
+        &mut scratch,
+        &mut transfers,
+        true,
+    );
+    let row = match encoded {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let fee = match embedded_receipt(&scratch, row) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let digest = match iroha_hash::hash_range(&scratch, row.start, row.end - row.start) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let output_root = match single_root(&digest) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let copied = publish(&scratch, row.start, row.end, &mut wire);
+    let n = match copied {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    Some(CurrentResult {
+        entry: entry,
+        output: Span { start: 0, end: n },
+        receipt: fee,
+        input_hash: source,
+        output_hash: digest,
+        input_root: input_root,
+        output_root: output_root,
+    })
 }
 
 pub fn roots(

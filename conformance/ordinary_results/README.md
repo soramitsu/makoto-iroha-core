@@ -23,3 +23,43 @@ RUSTUP_TOOLCHAIN=1.99.1 MAKOTO_BLST_PREFIX="$PWD/.toolchain/host-libs/blst" \
 ELAN_HOME="$PWD/.toolchain/elan" .toolchain/target-observer/release/kamotsu \
   --package libraries/iroha_core prove --item ordinary_results::publish
 ```
+
+## Current measured C10 results
+
+`current.py` checks seven original signed proposals using a1fce15b31 IVM images.
+Unit deploys at height 2 and succeeds at height 3. Height 4 is a paid
+OutOfGas fault at PC 36. Bool deploys and runs with both values. An independent
+network denies the Unit deployment at the final alias instruction. Gas comes
+from the measured execution and the fee policy comes from the opening Parameters.
+The check compares each original input, receipt and output byte for byte and
+checks both typed hashes and both single-leaf roots. It also checks that a
+short output buffer, wrong height, changed network, inconsistent verdict,
+wrong measured source, excessive gas, wrong fee asset or truncated block
+leave the destination untouched.
+
+Run from the node checkout with a working `MAKOTO_BLST_PREFIX`.
+
+```sh
+python3 -B libraries/iroha_core/conformance/ordinary_results/current.py \
+  --kamotsu .toolchain/target-observer/release/kamotsu
+```
+
+The offline corpus uses the signed World export from
+`makoto_certified_world_execution`. Follow the node's
+`tools/check_current_contract.py` instructions for the isolated example
+driver at 431517d743 plus `tools/current_contract.patch`. Supply the Unit and
+Bool images from the corresponding `ivm_artifact_admission` executable
+fixtures. The three export directories must be distinct.
+
+```sh
+C10_SIGNED_IMAGE="$UNIT" "$DRIVER" "$UNIT_DIR" --contract-state
+C10_BOOL_IMAGE="$BOOL" "$DRIVER" "$BOOL_DIR" --contract-state
+C10_SIGNED_IMAGE="$UNIT" "$DRIVER" "$DENIED_DIR" --contract-no-grant
+python3 -B libraries/iroha_core/conformance/ordinary_results/current.py \
+  --kamotsu .toolchain/target-observer/release/kamotsu \
+  --rust "$UNIT_DIR" "$BOOL_DIR" "$DENIED_DIR" --regenerate
+```
+
+Without `--regenerate`, `--rust` requires the captures to match the
+recorded data. The script only replaces the fixture after all comparisons
+succeed.

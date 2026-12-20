@@ -35,8 +35,8 @@ pub fn add_gas(total: u64, cost: u64) -> Option<u64>
 
 /// Sum the gas for every signed instruction in order, including the suffix after a rejection.
 /// Only successful transactions publish their transfer transcripts.
-/// First deployment bills three instructions and 576 gas on success and on the
-/// final alias denial. Local decision 181 identifies that denial at instruction
+/// First deployment bills three instructions and 719 gas (576 for the historical
+/// profile) on success and final alias denial. Decision 181 identifies instruction
 /// three. The wire carries the native validation invariant and signed alias text.
 #[derive(Copy)]
 pub struct Operation {
@@ -48,6 +48,48 @@ pub fn operation(
     batch: transfer_input::Batch,
     decision: Option<u8>,
 ) -> Option<Operation>;
+
+/// One Network ExecutionOutputV1 at source index zero. The original entry
+/// is a span in the proposal, including the complete signed envelope. The
+/// output starts at wire[0] and contains the optional bare V2 burn receipt.
+/// An absent receipt has both offsets zero.
+/// Both receipt and output spans refer to wire and exclude field lengths.
+#[derive(Copy)]
+pub struct CurrentResult {
+    pub entry: Span,
+    pub output: Span,
+    pub receipt: Span,
+    pub input_hash: [u8; 32],
+    pub output_hash: [u8; 32],
+    pub input_root: [u8; 32],
+    pub output_root: [u8; 32],
+}
+
+/// Rust a1fce15b31, specs/account_id_commitment.md §5.8 and the certified
+/// C10 World captures. Require a single ordinary External transaction at the
+/// supplied height and authenticate the Ed25519 witness on this network.
+/// Bind the executor's measurement and verdict to that exact payload. The
+/// caller establishes the parent fee policy, balance, admission quote,
+/// deployment authority or call result, and the authority to publish.
+///
+/// The input hash covers the External tag and compact payload field. The
+/// receipt bills the payload frame plus the bare witness. Its account uses
+/// the 50-byte authority commitment. The final alias denial and paid call
+/// fault carry the same settlement fields as a success. A zero fee omits
+/// the receipt. The output hash covers the full bare row, including the
+/// typed error and empty auxiliary lists. Each root commits one typed leaf.
+/// A 1024-byte output buffer suffices for this profile.
+pub fn current_result(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    height: u64,
+    policy: fee_receipt::Schedule,
+    measured: transfer_input::MeasuredCall,
+    verdict: u8,
+    wire: &mut [u8],
+) -> Option<CurrentResult>
+    ensures result == None ==> wire == old(wire);
 
 /// Write the bare V2 Global direct-burn fee receipt from an authority-signed
 /// quantity-instruction batch or ordinary Log and the authenticated parent fee schedule.
