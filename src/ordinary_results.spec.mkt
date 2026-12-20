@@ -129,7 +129,11 @@ pub fn write_receipt(
 /// typed traps) encode the registered code hash, entrypoint zero and the
 /// precise initialization, executable byte or return position. Numeric and
 /// pointer faults carry their nested ABI discriminant. Each carries the
-/// measured fee and no rejected instruction. Alias failure 181
+/// measured fee and no rejected instruction. The baseline executor at
+/// 07ff34887b cannot express ControlFlowViolation in IvmFaultKindV1.
+/// Its paid verdict 183 carries Validation(2), IvmAdmission(1) and
+/// BytecodeDecodingFailed(10) with "protected control-flow violation".
+/// There is no site on that wire. Alias failure 181
 /// remains the third deployment instruction and carries its signed alias text.
 /// Initial rejects post-genesis code management delegation (165), missing code
 /// management authority (166), direct-only AMX approvals (167) and recognized
