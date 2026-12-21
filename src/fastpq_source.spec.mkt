@@ -71,7 +71,7 @@ pub fn close(c: Census, out: &mut [u8]) -> Option<usize>;
 /// the direct charge, after any explicit burns on the fee currency. Fee supply
 /// spans the entire transaction, including explicit movements and direct charge.
 /// A separate primary supply is carried by BusinessAsset. For routed
-/// transfers only the payer's primary endpoints appear here. Both
+/// transfers only the first business holder's primary endpoints appear here. Both
 /// destination fields must be zero. Each leg has its own opening pair.
 #[derive(Copy)]
 pub struct Facts {
@@ -175,8 +175,8 @@ pub struct BusinessAsset {
 /// supply and transfer instructions. A routed leg retains its source
 /// balance and either the credit opening or that asset's supply opening.
 /// A route can select an additional independent definition. Its ID and
-/// incarnation remain zero when absent. The deployed subject's bare
-/// AccountId authorizes every movement. Keep the full coefficient and
+/// incarnation remain zero when absent. Each deployed subject's bare
+/// AccountId authorizes its own movements. Keep the full coefficient and
 /// decimal scale of every quantity.
 #[derive(Copy)]
 pub struct ContractTransfer {
@@ -197,6 +197,9 @@ pub struct ContractTransfer {
     route_keys: [u8; 1024],
     route_openings: [u8; 4096],
     route_scales: [u32; 64],
+    route_bound: usize,
+    route_holders: [u8; 1024],
+    route_subjects: [u8; 1856],
 }
 
 pub fn empty_transfers() -> ContractTransfer
@@ -227,7 +230,7 @@ pub fn push_route(
     ensures !result ==> effect == old(effect)
     ensures result ==> effect.count as int == old(effect).count as int + 1 && effect.count <= 32;
 /// Retain the exact mint or burn ordinal. Supply changes emit no transfer
-/// transcript and must change both the payer and the selected total equally.
+/// transcript and must change both the holder and the selected total equally.
 pub fn push_route_supply(
     effect: &mut ContractTransfer,
     operation: MovementKind,
@@ -250,12 +253,30 @@ pub fn push_route_fee_burn(
     ensures !result ==> effect == old(effect)
     ensures result ==> effect.count as int == old(effect).count as int + 1 && effect.count <= 32;
 pub fn routed(effect: &ContractTransfer) -> bool;
+/// Bind the nonempty range [start, count) just appended by one successful
+/// call. The execution owner authenticates the deployment, holder and grants.
+/// Bind every item in order, or leave the entire route unbound to use the
+/// original single subject and holder. A contract cannot change its holder
+/// within a transaction. The first subject is also retained in effect.subject.
+pub fn bind_route_authority(
+    effect: &mut ContractTransfer,
+    start: usize,
+    holder: [u8; 32],
+    subject: [u8; 58],
+) -> bool
+    ensures !result ==> effect == old(effect)
+    ensures result ==> effect.count == old(effect).count;
+/// Unbound or out-of-range movements use default_key and effect.subject.
+pub fn route_holder(effect: &ContractTransfer, default_key: [u8; 32], index: usize) -> [u8; 32];
+pub fn route_subject(effect: &ContractTransfer, index: usize) -> [u8; 58];
 pub fn route_recipient(effect: &ContractTransfer, index: usize) -> Option<[u8; 32]>;
 pub fn route_additional(effect: &ContractTransfer, index: usize) -> bool;
-/// Verify the complete route before hashing. Every debit continues the
-/// payer's balance on that definition. Each repeated recipient starts at
-/// the last credit to that same holding. Check the primary payer's actual
-/// endpoints, both supply chains and the separate fee burn. A route
+/// Verify the complete route before hashing. Every debit and credit
+/// continues the last change to that holder on the same definition.
+/// An earlier credit can fund another subject's debit within one Batch.
+/// Check the first holder's primary endpoints, both supply chains and
+/// the separate fee burn. Multiple holders require a distinct fee asset
+/// with only the signed direct charge. A route
 /// spending only the additional definition has equal primary endpoints,
 /// including when the primary is charged the automatic fee afterward.
 pub fn valid_routes(
@@ -363,8 +384,9 @@ pub fn current_asset_journal(
     facts: Facts,
 ) -> Option<Journal>;
 
-/// Rust ledger-cross-payers. Bind the signed fee to payer while every
-/// routed business movement uses the independently authenticated holder.
+/// Bind the signed fee to payer while each routed business movement
+/// uses its own authenticated holder and contract subject. The holder
+/// argument supplies the default for routes without explicit bindings.
 /// A different payer needs a separate fee currency and cannot authorize
 /// an explicit fee burn. Paid rejections retain only the direct charge.
 pub fn current_holder_journal(

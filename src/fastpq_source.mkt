@@ -874,6 +874,9 @@ pub fn empty_transfers() -> ContractTransfer {
         route_keys: [0u8; 1024],
         route_openings: [0u8; 4096],
         route_scales: [0u32; 64],
+        route_bound: 0,
+        route_holders: [0u8; 1024],
+        route_subjects: [0u8; 1856],
     }
 }
 
@@ -924,6 +927,86 @@ pub fn routed(effect: &ContractTransfer) -> bool {
         && effect.count <= effect.kinds.len()
         && effect.kinds[0] >= 5
         && effect.kinds[0] <= 11
+}
+
+fn contract_subject(subject: [u8; 58]) -> bool {
+    match account_commitment::read(&subject, 0, 58, Layout::Compact) {
+        Some(id) => id[0] == 20,
+        None => false,
+    }
+}
+
+pub fn bind_route_authority(
+    effect: &mut ContractTransfer,
+    start: usize,
+    holder: [u8; 32],
+    subject: [u8; 58],
+) -> bool {
+    if !routed(&effect)
+        || start != effect.route_bound
+        || start >= effect.count
+        || holder == [0u8; 32]
+        || !contract_subject(subject) {
+        return false;
+    }
+    let mut i = 0usize;
+    while i < start
+        decreases start - i
+    {
+        if route_subject(&effect, i) == subject && route_holder(&effect, holder, i) != holder {
+            return false;
+        }
+        i += 1;
+    }
+    while i < effect.count
+        decreases effect.count - i
+    {
+        let mut j = 0usize;
+        while j < 58
+            decreases 58 - j
+        {
+            if j < 32 {
+                effect.route_holders[32 * i + j] = holder[j];
+            }
+            effect.route_subjects[58 * i + j] = subject[j];
+            j += 1;
+        }
+        i += 1;
+    }
+    effect.route_bound = effect.count;
+    let first = route_subject(&effect, 0);
+    effect.subject = first;
+    true
+}
+
+pub fn route_holder(effect: &ContractTransfer, default_key: [u8; 32], index: usize) -> [u8; 32] {
+    if index >= effect.route_bound || index >= effect.count || index >= 32 {
+        return default_key;
+    }
+    let mut key = [0u8; 32];
+    let mut j = 0usize;
+    while j < 32
+        decreases 32 - j
+    {
+        key[j] = effect.route_holders[32 * index + j];
+        j += 1;
+    }
+    key
+}
+
+pub fn route_subject(effect: &ContractTransfer, index: usize) -> [u8; 58] {
+    if index >= effect.route_bound || index >= effect.count || index >= 32 {
+        return effect.subject;
+    }
+    let mut subject = [0u8; 58];
+    let mut j = 0usize;
+    while j < 58
+        decreases 58 - j
+    {
+        subject[j] = effect.route_subjects[58 * index + j];
+        j += 1;
+    }
+    subject
 }
 
 pub fn push_route(
@@ -1165,7 +1248,7 @@ pub fn route_step(
             return None;
         }
     };
-    let same = payer == recipient;
+    let same = route_holder(&effect, payer, index) == recipient;
     if same && debit != credit {
         return None;
     }
@@ -1182,31 +1265,40 @@ pub fn route_step(
     Some(amount)
 }
 
-// Each non-payer holding only receives credits. Find its immediately
-// preceding credit. The first opening is authenticated by the executor.
-fn follows_credit(
+// An earlier recipient can be this item's source and vice versa. Recover
+// the latest closing quantity for this exact (definition, account) pair.
+// For a self transfer the credit is applied after the debit.
+fn follows_holding(
     effect: &ContractTransfer,
+    payer: [u8; 32],
     index: usize,
-    recipient: [u8; 32],
+    key: [u8; 32],
     opening: quantity::Quantity,
+    facts: Facts,
 ) -> bool {
+    let extra = route_additional(&effect, index);
     let mut previous = index;
     while previous > 0
         decreases previous
     {
         previous -= 1;
-        if effect.kinds[previous] == effect.kinds[index]
-            && route_recipient(&effect, previous) == Some(recipient) {
-            let amount = match transfer_amount(&effect, previous) {
-                Some(v) => v,
-                None => {
+        if !secondary_burn(&effect, previous) && route_additional(&effect, previous) == extra {
+            let credited = route_recipient(&effect, previous) == Some(key);
+            if credited || route_holder(&effect, payer, previous) == key {
+                let mut prior = facts;
+                let applied = route_step(&effect, payer, previous, &mut prior);
+                if applied == None {
                     return false;
                 }
-            };
-            let start = route_opening(&effect, previous * 2 + 1);
-            return quantity::checked_add(start, amount) == Some(opening);
+                return if credited {
+                    prior.destination_after == opening
+                } else {
+                    prior.source_after == opening
+                };
+            }
         }
     }
+    // The execution owner authenticates the first opening against the World.
     true
 }
 
@@ -1217,11 +1309,14 @@ pub fn valid_routes(
     facts: Facts,
     shared: bool,
 ) -> bool {
+    let first = route_holder(&effect, payer, 0);
     if !routed(&effect)
+        || (effect.route_bound != 0
+            && (effect.route_bound != effect.count || route_subject(&effect, 0) != effect.subject))
         || !transfer_input::valid_definition(primary)
         || facts.destination_before != quantity::zero()
         || facts.destination_after != quantity::zero()
-        || (shared && facts.source_after != facts.fee_before) {
+        || (shared && (first != payer || facts.source_after != facts.fee_before)) {
         return false;
     }
     let charge = match quantity::checked_sub(facts.fee_before, facts.fee_after) {
@@ -1236,7 +1331,8 @@ pub fn valid_routes(
     let mut fee_balance: Option<quantity::Quantity> = None;
     let mut changed = false;
     let mut balance = facts.source_before;
-    let mut other: Option<quantity::Quantity> = None;
+    let mut additional = false;
+    let mut mixed = false;
     let mut leg = facts;
     let mut i = 0usize;
     while i < effect.count
@@ -1248,6 +1344,21 @@ pub fn valid_routes(
         }
         let extra = route_additional(&effect, i);
         let fee = secondary_burn(&effect, i);
+        let holder = route_holder(&effect, payer, i);
+        mixed = mixed || holder != first;
+        additional = additional || extra;
+        if mixed && (shared || fee || fee_balance != None) {
+            return false;
+        }
+        if !fee {
+            if !extra && holder == first {
+                if balance != leg.source_before {
+                    return false;
+                }
+            } else if !follows_holding(&effect, payer, i, holder, leg.source_before, facts) {
+                return false;
+            }
+        }
         let mut after = leg.source_after;
         if movement_kind(&effect, i) == Some(MovementKind::Transfer) {
             let recipient = match route_recipient(&effect, i) {
@@ -1256,13 +1367,26 @@ pub fn valid_routes(
                     return false;
                 }
             };
-            if payer == recipient {
+            if holder == recipient {
                 after = leg.destination_after;
-            } else if !follows_credit(&effect, i, recipient, leg.destination_before) {
+            } else if !extra && recipient == first {
+                if balance != leg.destination_before {
+                    return false;
+                }
+                balance = leg.destination_after;
+            } else if !follows_holding(
+                &effect,
+                payer,
+                i,
+                recipient,
+                leg.destination_before,
+                facts,
+            ) {
                 return false;
             }
         } else if fee {
             if shared
+                || holder != payer
                 || fee_total != leg.supply_before
                 || (fee_balance != None && fee_balance != Some(leg.fee_before)) {
                 return false;
@@ -1281,15 +1405,7 @@ pub fn valid_routes(
             supply = leg.supply_after;
             changed = true;
         }
-        if extra {
-            if other != None && other != Some(leg.source_before) {
-                return false;
-            }
-            other = Some(after);
-        } else if !fee {
-            if balance != leg.source_before {
-                return false;
-            }
+        if !extra && !fee && holder == first {
             balance = after;
         }
         i += 1;
@@ -1306,7 +1422,7 @@ pub fn valid_routes(
         || quantity::checked_sub(fee_supply, charge) != Some(facts.supply_after) {
         return false;
     }
-    if other == None {
+    if !additional {
         effect.additional_asset == [0u8; 16] && effect.additional_incarnation == [0u8; 32]
     } else {
         effect.additional_asset != primary
@@ -1519,7 +1635,9 @@ fn current_movements(
     } else if effect.additional_asset != [0u8; 16] || effect.additional_incarnation != [0u8; 32] {
         return false;
     }
-    let authority_hash = authority(&effect.subject);
+    let mut subject = effect.subject;
+    let mut authority_hash = authority(&subject);
+    let mut holder = payer;
     let mut source = [0u8; 97];
     let mut destination = [0u8; 97];
     let mut from = [0u8; 58];
@@ -1533,8 +1651,14 @@ fn current_movements(
         decreases effect.count - i
     {
         if i == 0 || routes {
+            let signer = route_subject(&effect, i);
+            if signer != subject {
+                subject = signer;
+                authority_hash = authority(&subject);
+            }
+            let key = route_holder(&effect, payer, i);
             let recipient = if routes && movement_kind(&effect, i) != Some(MovementKind::Transfer) {
-                payer
+                key
             } else if routes {
                 match route_recipient(&effect, i) {
                     Some(v) => v,
@@ -1547,21 +1671,22 @@ fn current_movements(
             };
             let additional = route_additional(&effect, i);
             let selected = if additional { effect.additional_asset } else { business.asset };
-            if i == 0 || selected != asset {
+            if i == 0 || selected != asset || key != holder {
+                holder = key;
                 asset = selected;
                 incarnation = if additional {
                     effect.additional_incarnation
                 } else {
                     business.incarnation
                 };
-                source = match asset_rows::current_global_asset_id(asset, payer) {
+                source = match asset_rows::current_global_asset_id(asset, holder) {
                     Some(v) => v,
                     None => {
                         return false;
                     }
                 };
             }
-            destination = if recipient == payer {
+            destination = if recipient == holder {
                 source
             } else {
                 match asset_rows::current_global_asset_id(asset, recipient) {
@@ -1604,8 +1729,8 @@ fn current_movements(
                 &mut journal,
                 fee.asset,
                 fee.incarnation,
-                payer,
-                Some(effect.subject),
+                holder,
+                Some(subject),
                 q,
                 change,
                 false,
@@ -1628,7 +1753,7 @@ fn current_movements(
             let mut before = leg.destination_before;
             let mut after = leg.destination_after;
             let context = if kind == Kind::Transfer {
-                transfer_context(&effect.subject, &source, &destination, q)
+                transfer_context(&subject, &source, &destination, q)
             } else {
                 let mint = kind == Kind::Mint;
                 if routes {
@@ -1655,7 +1780,7 @@ fn current_movements(
                     };
                     after = total;
                 }
-                supply_context(&effect.subject, &source, q, mint, false)
+                supply_context(&subject, &source, q, mint, false)
             };
             let binding = match context {
                 Some(v) => v,
@@ -1940,8 +2065,9 @@ fn holder_journal(
     }
     match movement {
         Some(effect) => {
-            if holder != payer {
-                if !routed(&effect) {
+            let first = route_holder(&effect, holder, 0);
+            if holder != payer || first != payer {
+                if business == None || !routed(&effect) {
                     return None;
                 }
                 let mut i = 0usize;
@@ -1954,13 +2080,7 @@ fn holder_journal(
                     i += 1;
                 }
             }
-            let id = match account_commitment::read(&effect.subject, 0, 58, Layout::Compact) {
-                Some(v) => v,
-                None => {
-                    return None;
-                }
-            };
-            if id[0] != 20 {
+            if !contract_subject(effect.subject) {
                 return None;
             }
             // Recover the closing supply just before the direct burn.
@@ -3939,4 +4059,75 @@ fn a_new_fee_payer_keeps_the_original_business_holder() {
         explicit,
     );
     assert shared == None && added && secondary == None;
+}
+
+#[test]
+fn bound_items_continue_the_last_credit_or_debit_on_each_holder() {
+    let a = [11u8; 32];
+    let b = [13u8; 32];
+    let payer = [15u8; 32];
+    let primary = b"\x05\x05\x05\x05\x05\x05@\x05\x80\x05\x05\x05\x05\x05\x05\x05";
+    let mut first = [0u8; 58];
+    first[0] = 50;
+    first[8] = 20;
+    first[10] = 7;
+    let mut second = first;
+    second[10] = 9;
+    let hundred = quantity::from_u64(100);
+    let seventy = quantity::from_u64(70);
+    let eighty = quantity::from_u64(80);
+    let ninety = quantity::from_u64(90);
+    let mut effect = empty_transfers();
+    let sent = push_route(&mut effect, quantity::from_u64(30), b, false, hundred, seventy);
+    let fallback = route_holder(&effect, payer, 0);
+    let bad = bind_route_authority(&mut effect, 0, a, [0u8; 58]);
+    let blank = bind_route_authority(&mut effect, 0, [0u8; 32], first);
+    let bound = bind_route_authority(&mut effect, 0, a, first);
+    let repeat = bind_route_authority(&mut effect, 0, a, first);
+    let empty = bind_route_authority(&mut effect, 1, a, first);
+    assert sent && fallback == payer && !bad && !blank && bound && !repeat && !empty;
+    let self_sent = push_route(&mut effect, quantity::from_u64(20), b, false, hundred, hundred);
+    let returned = push_route(&mut effect, quantity::from_u64(10), a, false, hundred, seventy);
+    let prior = effect;
+    let gap = bind_route_authority(&mut effect, 2, b, second);
+    let conflict = bind_route_authority(&mut effect, 1, b, first);
+    assert self_sent && returned && !gap && !conflict && effect == prior;
+    let middle = bind_route_authority(&mut effect, 1, b, second);
+    let again = push_route(&mut effect, quantity::from_u64(15), b, false, eighty, ninety);
+    let facts = Facts {
+        source_before: hundred,
+        source_after: quantity::from_u64(65),
+        destination_before: quantity::zero(),
+        destination_after: quantity::zero(),
+        fee_before: quantity::from_u64(65),
+        fee_after: quantity::from_u64(60),
+        supply_before: quantity::from_u64(500),
+        supply_after: quantity::from_u64(495),
+    };
+    let incomplete = valid_routes(&effect, payer, primary, facts, false);
+    let end = bind_route_authority(&mut effect, 3, a, first);
+    let ok = valid_routes(&effect, payer, primary, facts, false);
+    let shared = valid_routes(&effect, a, primary, facts, true);
+    assert middle && again && !incomplete && end && ok && !shared;
+    let mut leg = facts;
+    let amount = route_step(&effect, payer, 1, &mut leg);
+    let twenty = quantity::from_u64(20);
+    assert amount == Some(twenty)
+        && leg.source_after == eighty
+        && leg.destination_before == eighty
+        && leg.destination_after == hundred;
+    let original = effect;
+    // Mutate each of B's first debit, the credit back to A, A's next
+    // debit, and the credit to B following B's debit.
+    let offsets = [128usize, 320, 384, 448];
+    let mut i = 0usize;
+    while i < offsets.len()
+        decreases offsets.len() - i
+    {
+        effect = original;
+        effect.route_openings[offsets[i]] = 69;
+        let stale = valid_routes(&effect, payer, primary, facts, false);
+        assert !stale;
+        i += 1;
+    }
 }
