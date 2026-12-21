@@ -120,6 +120,9 @@ pub fn write_current(
 /// commitments in both balance positions. Verify the map shape,
 /// execution identity, and absence on rejection. The owner supplies
 /// the original bytes from the same authorized ledger overlay.
+/// In Rust ledger-cross-owners-batch-missing the failing item
+/// identifies the absent holding by its own deployer. The enclosing
+/// signature still determines the charge and the single result hash.
 pub fn write_current_transfer(
     transcripts: &[u8],
     transcript_size: usize,
@@ -130,6 +133,7 @@ pub fn write_current_transfer(
     policy: fee_receipt::Schedule,
     measured: transfer_input::MeasuredCall,
     verdict: u8,
+    holder: Option<[u8; 32]>,
     predecessor: &[u8],
     predecessor_size: usize,
     parent_world: [u8; 32],

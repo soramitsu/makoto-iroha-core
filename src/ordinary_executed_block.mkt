@@ -907,6 +907,7 @@ pub fn write_current(
         policy,
         measured,
         verdict,
+        None,
         &predecessor,
         predecessor_size,
         parent_world,
@@ -946,6 +947,7 @@ pub fn write_current_transfer(
     policy: fee_receipt::Schedule,
     measured: transfer_input::MeasuredCall,
     verdict: u8,
+    holder: Option<[u8; 32]>,
     predecessor: &[u8],
     predecessor_size: usize,
     parent_world: [u8; 32],
@@ -989,6 +991,7 @@ pub fn write_current_transfer(
         policy,
         measured,
         verdict,
+        holder,
         &mut row,
     );
     let report = match encoded {

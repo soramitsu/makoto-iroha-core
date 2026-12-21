@@ -79,6 +79,9 @@ pub struct CurrentResult {
 /// the receipt. The output hash covers the full bare row, including the
 /// typed error and empty auxiliary lists. Each root commits one typed leaf.
 /// A 1024-byte output buffer suffices for this profile.
+/// In Rust ledger-cross-owners-batch-missing the failing item
+/// identifies the absent holding by its own deployer. The enclosing
+/// signature still determines the charge and the single result hash.
 pub fn current_result(
     proposal: &[u8],
     used: usize,
@@ -87,6 +90,7 @@ pub fn current_result(
     policy: fee_receipt::Schedule,
     measured: transfer_input::MeasuredCall,
     verdict: u8,
+    holder: Option<[u8; 32]>,
     wire: &mut [u8],
 ) -> Option<CurrentResult>
     ensures result == None ==> wire == old(wire);

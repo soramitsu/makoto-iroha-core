@@ -1584,6 +1584,7 @@ pub fn current_result(
     policy: fee_receipt::Schedule,
     measured: transfer_input::MeasuredCall,
     verdict: u8,
+    holder: Option<[u8; 32]>,
     wire: &mut [u8],
 ) -> Option<CurrentResult> {
     let fields = match transfer_input::ordinary_fields_current(&proposal, used) {
@@ -1627,7 +1628,7 @@ pub fn current_result(
             return None;
         }
     }
-    let report = current_entry(
+    let report = current_entry_with_holder(
         &proposal,
         entry,
         network,
@@ -1637,6 +1638,7 @@ pub fn current_result(
         measured,
         verdict,
         &mut wire,
+        holder,
     );
     report
 }
