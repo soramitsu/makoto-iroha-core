@@ -1156,7 +1156,8 @@ pub fn write_current_many(
 ) -> Option<CurrentBlock> {
     let transcripts = [0u8; 8];
     let counts = [0u8; 128];
-    let built = write_current_many_with_transfers(
+    let holders = [0u8; 0];
+    let built = write_current_rows(
         &proposal,
         used,
         network,
@@ -1173,6 +1174,7 @@ pub fn write_current_many(
         &transcripts,
         8,
         &counts,
+        &holders,
     );
     built
 }
@@ -1248,6 +1250,60 @@ pub fn write_current_many_with_transfers(
     transcripts: &[u8],
     transcript_size: usize,
     counts: &[u8],
+    holders: &[u8],
+) -> Option<CurrentBlock> {
+    if holders.len() == 0 {
+        return None;
+    }
+    let built = write_current_rows(
+        &proposal,
+        used,
+        network,
+        height,
+        policy,
+        measured,
+        &verdicts,
+        &predecessor,
+        predecessor_size,
+        parent_world,
+        &mut row_wire,
+        &mut scratch,
+        &mut out,
+        &transcripts,
+        transcript_size,
+        &counts,
+        &holders,
+    );
+    built
+}
+
+fn holder_at(holders: &[u8], n: usize, index: usize) -> Option<[u8; 32]> {
+    if n > 128 || index >= n || (holders.len() != n * 32 && holders.len() != 4096) {
+        return None;
+    }
+    let mut key = [0u8; 32];
+    copy(&mut key, 0, &holders, index * 32, index * 32 + 32);
+    Some(key)
+}
+
+fn write_current_rows(
+    proposal: &[u8],
+    used: usize,
+    network: [u8; 32],
+    height: u64,
+    policy: fee_receipt::Schedule,
+    measured: transfer_input::MeasuredCall,
+    verdicts: &[u8],
+    predecessor: &[u8],
+    predecessor_size: usize,
+    parent_world: [u8; 32],
+    row_wire: &mut [u8],
+    scratch: &mut [u8],
+    out: &mut [u8],
+    transcripts: &[u8],
+    transcript_size: usize,
+    counts: &[u8],
+    holders: &[u8],
 ) -> Option<CurrentBlock> {
     if !empty_axt(&predecessor, predecessor_size, asset_rows::current_schema(), parent_world) {
         return None;
@@ -1296,7 +1352,6 @@ pub fn write_current_many_with_transfers(
     }
     let mut reports = empty_reports();
     let mut first: Option<ordinary_results::CurrentResult> = None;
-    let mut holder = [0u8; 32];
     let mut inputs = iroha_merkle::empty();
     let mut outputs = iroha_merkle::empty();
     let mut w = encoder::start(Layout::Compact, 8);
@@ -1318,6 +1373,16 @@ pub fn write_current_many_with_transfers(
                 return None;
             }
         };
+        let holder: Option<[u8; 32]> = if holders.len() == 0 {
+            None
+        } else {
+            match holder_at(&holders, n, i) {
+                Some(v) => Some(v),
+                None => {
+                    return None;
+                }
+            }
+        };
         let built = ordinary_results::current_entry_with_holder(
             &proposal,
             entry,
@@ -1328,7 +1393,7 @@ pub fn write_current_many_with_transfers(
             payment,
             verdicts[i],
             &mut row,
-            &mut holder,
+            holder,
         );
         let report = match built {
             Some(v) => v,
@@ -1426,6 +1491,32 @@ pub fn write_current_many_with_transfers(
         }
     };
     Some(CurrentBlock { row: report, size: size, count: n, reports: reports })
+}
+
+#[test]
+fn business_holders_select_rows_in_proposal_order_even_on_repeated_targets() {
+    let mut packed = [0u8; 96];
+    let a = [5u8; 32];
+    let b = [9u8; 32];
+    copy(&mut packed, 0, &b, 0, 32);
+    copy(&mut packed, 32, &a, 0, 32);
+    copy(&mut packed, 64, &b, 0, 32);
+    let first = holder_at(&packed, 3, 0);
+    let middle = holder_at(&packed, 3, 1);
+    let last = holder_at(&packed, 3, 2);
+    assert first == Some(b) && middle == Some(a) && last == Some(b);
+    let short = holder_at(&packed, 4, 0);
+    let trailing = holder_at(&packed, 2, 1);
+    let past = holder_at(&packed, 3, 3);
+    assert short == None && trailing == None && past == None;
+    let mut full = [0u8; 4096];
+    copy(&mut full, 0, &packed, 0, 96);
+    copy(&mut full, 4064, &a, 0, 32);
+    let second = holder_at(&full, 3, 1);
+    let outside = holder_at(&full, 3, 127);
+    let end = holder_at(&full, 128, 127);
+    let over = holder_at(&full, 129, 0);
+    assert second == Some(a) && outside == None && end == Some(a) && over == None;
 }
 
 #[test]

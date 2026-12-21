@@ -1652,7 +1652,6 @@ pub fn current_entry(
     verdict: u8,
     wire: &mut [u8],
 ) -> Option<CurrentResult> {
-    let mut holder = [0u8; 32];
     let row = current_entry_with_holder(
         &proposal,
         entry,
@@ -1663,7 +1662,7 @@ pub fn current_entry(
         measured,
         verdict,
         &mut wire,
-        &mut holder,
+        None,
     );
     row
 }
@@ -1678,7 +1677,7 @@ pub fn current_entry_with_holder(
     measured: transfer_input::MeasuredCall,
     verdict: u8,
     wire: &mut [u8],
-    holder: &mut [u8; 32],
+    holder: Option<[u8; 32]>,
 ) -> Option<CurrentResult> {
     if transfer_input::payment_count(&measured) != 1 {
         return None;
@@ -1713,9 +1712,15 @@ pub fn current_entry_with_holder(
         return None;
     }
     let rejected = if verdict == decision_code::DEPLOYMENT_ALIAS_DENIED { 3u32 } else { 0u32 };
-    // The first authenticated signer is the deployer in this ledger
-    // profile. Later signers settle their own fees against batch.authority.
-    let owner = if index == 0 || holder == [0u8; 32] { batch.authority } else { holder };
+    // A queued effect can select a different source from its fee payer,
+    // even in the first transaction.
+    let owner = match holder {
+        Some(v) => v,
+        None => batch.authority,
+    };
+    if verdict == decision_code::TRANSFER_SOURCE_MISSING && owner == [0u8; 32] {
+        return None;
+    }
     let mut scratch = [0u8; 1024];
     let mut transfers = 0u32;
     let encoded = encode_batch(
@@ -1763,7 +1768,6 @@ pub fn current_entry_with_holder(
             return None;
         }
     };
-    holder = owner;
     Some(CurrentResult {
         entry: entry,
         output: Span { start: 0, end: n },
