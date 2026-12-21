@@ -154,7 +154,11 @@ pub fn write_receipt(
 /// are committed, including empty trigger, batch receipt and emission lists. A zero
 /// computed charge encodes the fee receipt as None, for either business outcome.
 /// Also return the typed external entrypoint digest, which binds the signed
-/// payload and excludes signatures. Mint and burn permission refusals (137 and 138) carry
+/// payload and excludes signatures. A measured contract dispatch can reject
+/// a missing or unexpected record, an incompatible record or a reservation
+/// exceeding the gas left. Encode Validation/NotPermitted with the exact
+/// Rust executor message, omitting the instruction index and VM fault.
+/// Mint and burn permission refusals (137 and 138) carry
 /// the initial executor's exact NotPermitted reason. For local outcomes 131 through 141 the one-based
 /// rejected position selects the original instruction. Repetition embeds its AccountId and
 /// a missing metadata key embeds its original Name. A duplicate grant (139) embeds its Permission

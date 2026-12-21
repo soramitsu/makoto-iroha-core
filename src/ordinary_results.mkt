@@ -355,6 +355,10 @@ fn outcome(
     let mut id = Span { start: 0, end: 0 };
     let mut missing_holding = [0u8; 118];
     let mut current_missing = [0u8; 97];
+    let argument_refused = verdict == decision_code::ARGUMENT_MISSING
+        || verdict == decision_code::ARGUMENT_DECODE
+        || verdict == decision_code::ARGUMENT_GAS
+        || verdict == decision_code::ARGUMENT_UNEXPECTED;
     if verdict == decision_code::DEPLOYMENT_ALIAS_DENIED {
         if rejected != 3 || batch.count != 3 {
             return false;
@@ -366,12 +370,13 @@ fn outcome(
             return false;
         }
     } else if batch.count == 0
-        && (verdict == decision_code::TRANSFER_FOREIGN
+        && (argument_refused
+            || verdict == decision_code::TRANSFER_FOREIGN
             || verdict == decision_code::TRANSFER_SOURCE_MISSING
             || verdict == decision_code::MINT_DENIED
             || verdict == decision_code::BURN_DENIED) {
-        // The queued effect belongs to the contract, so the rejection
-        // carries no top-level instruction index and no VM fault site.
+        // Argument preparation and queued effects are part of dispatch.
+        // Neither has a top-level instruction index or a VM fault site.
         if rejected != 0 || transfer_input::measured_verdict(batch) != Some(verdict) {
             return false;
         }
@@ -587,7 +592,8 @@ fn outcome(
     let reason = encoder::begin_field(&mut w, &mut wire);
     encoder::write_tag(&mut w, &mut wire, 2); // Validation
     let validation = encoder::begin_field(&mut w, &mut wire);
-    if verdict == decision_code::ACCOUNT_RESERVED_METADATA
+    if argument_refused
+        || verdict == decision_code::ACCOUNT_RESERVED_METADATA
         || verdict == decision_code::METADATA_SET_DENIED
         || verdict == decision_code::METADATA_REMOVE_DENIED
         || verdict == decision_code::MINT_DENIED
@@ -714,6 +720,18 @@ fn outcome(
             encoder::write_string(&mut w, &mut wire, &message);
         } else if verdict == decision_code::BURN_DENIED {
             let message = b"authority cannot burn this resource";
+            encoder::write_string(&mut w, &mut wire, &message);
+        } else if verdict == decision_code::ARGUMENT_UNEXPECTED {
+            let message = b"zero-parameter entrypoint must not carry an argument record";
+            encoder::write_string(&mut w, &mut wire, &message);
+        } else if verdict == decision_code::ARGUMENT_MISSING {
+            let message = b"parameterized entrypoint requires an argument record";
+            encoder::write_string(&mut w, &mut wire, &message);
+        } else if verdict == decision_code::ARGUMENT_DECODE {
+            let message = b"invalid contract argument record: instruction decode error";
+            encoder::write_string(&mut w, &mut wire, &message);
+        } else if verdict == decision_code::ARGUMENT_GAS {
+            let message = b"invalid contract argument record: out of gas";
             encoder::write_string(&mut w, &mut wire, &message);
         } else if verdict == decision_code::METADATA_REMOVE_DENIED {
             let message = b"authority cannot remove this metadata";
@@ -2159,6 +2177,36 @@ fn a_missing_domain_writes_rusts_find_reason() {
     let own = occurs_in(&missing_rust, &b, eb);
     let other = occurs_in(&cycles_rust, &b, eb) || occurs_in(&cap_rust, &b, eb);
     assert own && !other;
+}
+
+#[test]
+fn only_measured_calls_can_claim_a_paid_argument_refusal() {
+    let signed = captured_denied();
+    let instruction = match opened(&signed) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    let mut wire = [0u8; 512];
+    let codes = [
+        decision_code::ARGUMENT_MISSING,
+        decision_code::ARGUMENT_UNEXPECTED,
+        decision_code::ARGUMENT_DECODE,
+        decision_code::ARGUMENT_GAS,
+    ];
+    let mut i = 0usize;
+    while i < codes.len()
+        decreases codes.len() - i
+    {
+        let ordinary = reason_end(codes[i], &signed, instruction, 1, &mut wire);
+        let mut unrelated = instruction;
+        unrelated.count = 0;
+        let unmeasured = reason_end(codes[i], &signed, unrelated, 0, &mut wire);
+        assert ordinary == None && unmeasured == None;
+        i += 1;
+    }
 }
 
 #[test]
