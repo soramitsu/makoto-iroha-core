@@ -1,6 +1,23 @@
 use payload::Layout;
 use byteorder::Endian;
 
+fn digest_at(data: &[u8], at: usize) -> [u8; 32]
+    requires at + 32 <= data.len()
+    ensures result[31] == data[at + 31]
+{
+    let mut out = [0u8; 32];
+    let mut i: usize = 0;
+    while i < 32
+        invariant i <= 32
+        invariant forall |j in 0..i| out[j] == data[at + j]
+        decreases 32 - i
+    {
+        out[i] = data[at + i];
+        i += 1;
+    }
+    out
+}
+
 pub fn marker(data: &[u8], used: usize) -> Option<Tip> {
     if used > 1024 {
         return None;
@@ -66,18 +83,13 @@ pub fn marker(data: &[u8], used: usize) -> Option<Tip> {
     }
     let mut hash = [0u8; 32];
     if tip.tag == 1 {
-        if tip.end - tip.start != 32 || (data[tip.end - 1] & 1) == 0 {
+        if tip.end - tip.start != 32 || (data[tip.start + 31] & 1) == 0 {
             return None;
         }
-        let mut i: usize = 0;
-        while i < 32
-            invariant i <= 32
-            decreases 32 - i
-        {
-            hash[i] = data[tip.start + i];
-            i += 1;
-        }
+        hash = digest_at(&data, tip.start);
+        assert (hash[31] & 1) != 0;
     }
+    assert height.value != 0 ==> (hash[31] & 1) != 0;
     Some(Tip { height: height.value, hash: hash })
 }
 
@@ -124,64 +136,4 @@ pub fn extends_tip(tip: &Tip, next: &Identity, journal: &[u8; 32], genesis: &[u8
         return tip.hash == empty && next.hash == genesis;
     }
     (tip.hash[31] & 1) == 1
-}
-
-#[test]
-fn resident_extents() {
-    let mut data = [0u8; 16];
-    data[1] = 1;
-    data[8] = 42;
-    let slot = resident_index(&data);
-    let mut i: usize = 0;
-    while i < 8
-        invariant i <= 8
-        decreases 8 - i
-    {
-        data[i] = 255;
-        i += 1;
-    }
-    let evicted = resident_index(&data);
-    data[8] = 0;
-    let omitted = resident_index(&data);
-    assert slot == Some(Extent { start: 256, length: 42 }) && evicted == None && omitted == None;
-}
-
-#[test]
-fn empty_marker_and_wrong_count() {
-    let name = b"iroha_core::kura::BlockStoreCommitMarker";
-    let schema = sha256::schema_hash(&name);
-    let mut data = [0u8; 56];
-    data[40] = 4;
-    data[41] = 1;
-    data[45] = 8;
-    data[54] = 1;
-    let a = frame::seal_frame(&mut data, &schema, Layout::Compact, 8, 56);
-    let ok = marker(&data, 56);
-    data[46] = 1;
-    let b = frame::seal_frame(&mut data, &schema, Layout::Compact, 8, 56);
-    let bad = marker(&data, 56);
-    let zero = [0u8; 32];
-    assert a == Some(56)
-        && b == Some(56)
-        && ok == Some(Tip { height: 0, hash: zero })
-        && bad == None;
-}
-
-#[test]
-fn pinned_genesis_and_journal() {
-    let zero = [0u8; 32];
-    let hash = [1u8; 32];
-    let tip = Tip { height: 0, hash: zero };
-    let first = Identity {
-        entry_root: zero,
-        height: 1,
-        hash: hash,
-        parent: zero,
-        creation_time_ms: 1,
-        view: 0,
-    };
-    let ok = extends_tip(&tip, &first, &hash, &hash);
-    let wrong_pin = extends_tip(&tip, &first, &hash, &zero);
-    let wrong_journal = extends_tip(&tip, &first, &zero, &hash);
-    assert ok && !wrong_pin && !wrong_journal;
 }

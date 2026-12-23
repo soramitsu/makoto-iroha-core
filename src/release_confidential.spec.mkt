@@ -1,11 +1,71 @@
+// Big-endian bytes of a word, up to position n.
+spec fn be_bytes(word: u64, n: int) -> [u8; 8]
+    requires 0 <= n <= 8
+    decreases n
+{
+    if n == 0 {
+        [0u8; 8]
+    } else {
+        be_bytes(word, n - 1).update(
+            n - 1,
+            ((word >> ((8 * (8 - n)) as u32)) & 255) as u8
+        )
+    }
+}
+spec fn confidential_digest(zk: [u8; 32], external: [u8; 32]) -> [u8; 32] {
+    sha2::finished(
+        sha2::appended(sha2::appended(
+            sha2::appended(sha2::appended(
+                sha2::appended(sha2::appended(sha2::initial(), be_bytes(28, 8)),
+                    b"iroha:confidential-policy:v1"),
+                be_bytes(32, 8)), zk),
+            be_bytes(32, 8)), external)
+    )
+}
+// The SCCP wrapper over a light-client policy digest.
+spec fn sccp_digest(policy: [u8; 32]) -> [u8; 32] {
+    sha2::finished(
+        sha2::appended(sha2::appended(
+            sha2::appended(sha2::appended(sha2::initial(), be_bytes(20, 8)),
+                b"iroha:sccp:policy:v1"),
+            be_bytes(32, 8)), policy)
+    )
+}
 /// The default first-release consensus ZK parameters from the Rust state owner.
-pub fn default_zk() -> [u8; 32];
+pub fn default_zk() -> [u8; 32]
+    ensures result == ZK_RUST;
 /// SHA-256 wrapper binding the Keccak-256 active SCCP light-client selection.
-pub fn sccp(active: &light_client_profile::Active) -> [u8; 32];
+pub fn sccp(active: &light_client_profile::Active) -> [u8; 32]
+    ensures active == STOCK ==> result == SCCP_RUST;
 /// Combine the two separately domain-bound policy commitments.
-pub fn combine(zk: &[u8; 32], external: &[u8; 32]) -> [u8; 32];
+pub fn combine(zk: &[u8; 32], external: &[u8; 32]) -> [u8; 32]
+    ensures result == confidential_digest(zk, external);
 /// Compute the confidential handshake policy of the compiled genesis release
 /// from the default rules and four version-one external light-client profiles.
-pub fn genesis() -> [u8; 32];
+pub fn genesis() -> [u8; 32]
+    ensures result == CONFIDENTIAL_RUST;
 /// First-release confidential rule version advertised alongside the policy.
-pub fn rules_version() -> u32;
+pub fn rules_version() -> u32
+    ensures result == 1;
+
+// The stock Rust owners' digests, formerly asserted by an in-module test.
+const ZK_RUST: [u8; 32] = b"\x90\x6f\x92\x0b\xdb\x19\xd6\xa0\x03\x44\x91\x0d\xf5\x56\x1b\x1d\x19\xfa\x9b\x18\xee\x94\x80\xb0\xc5\x10\xf4\x0e\x55\xf1\x48\x55";
+const SCCP_RUST: [u8; 32] = b"\x7b\xdd\x1a\x8c\x9b\x97\x94\x19\x68\x5f\xcf\x3e\xac\xb5\x82\x24\xd8\x31\x1d\xfa\xc3\x77\xab\x4b\xfe\xc0\xc0\x1f\x40\xbe\x82\xf5";
+const CONFIDENTIAL_RUST: [u8; 32] = b"\x57\x20\x15\x71\x11\x78\x92\x4f\xaa\x83\x15\x49\xa6\x73\xad\x45\x25\x3a\xce\x53\xb2\x2a\x58\xcd\xac\x58\xc9\x1a\xe2\x45\x36\x79";
+example default_zk() == ZK_RUST;
+example default_zk() != CONFIDENTIAL_RUST;
+example combine(ZK_RUST, SCCP_RUST) == CONFIDENTIAL_RUST;
+example combine(ZK_RUST, SCCP_RUST) != ZK_RUST;
+const STOCK_POLICY: [u8; 32] = b"\xf7\x6d\xe8\x7d\xc6\xc9\x38\x4d\x98\x46\xb2\x6b\xd1\x80\x9a\xb7\x72\x95\xe6\x93\xaa\xe0\xde\x85\x8a\x34\x0c\x30\x50\xd7\x14\x93";
+const STOCK: light_client_profile::Active = light_client_profile::Active {
+    ethereum: light_client_profile::Selection { version: 1, profile_hash: b"\xe7\xe0\x4e\xc6\x5e\x85\x12\x48\x55\xe0\xc7\x50\xa6\x3d\xe3\x7a\x44\x85\xbe\xcc\x8e\xc6\x98\x83\x5f\x58\x9e\x6e\x61\x8b\x43\x1c" },
+    bsc: light_client_profile::Selection { version: 1, profile_hash: b"\x19\x54\x89\xd8\xf3\xc2\x95\x20\x84\x67\x4e\x3a\x86\x55\xb9\xf5\xed\xb6\xf6\x62\x9c\xec\xe8\xdc\x04\xaf\x94\xa0\x91\x7a\xee\x96" },
+    ton: light_client_profile::Selection { version: 1, profile_hash: b"\x9d\x86\xa6\x6b\x3c\xda\x9a\x87\x6b\x31\x9c\xe1\xb8\x5f\x75\xed\x50\xcb\xdb\x0c\x23\xff\x87\x4b\xd4\xbe\x79\x97\x2d\x93\xc1\xa8" },
+    ton_testnet: light_client_profile::Selection { version: 1, profile_hash: b"\x24\xb3\xc7\x8f\xcd\xf4\x09\xc2\x87\x0e\x4e\x32\xaa\x84\x00\x47\x2b\xa2\x19\x60\x75\x43\x73\x90\xe2\x9f\x33\xac\xce\xc1\x6d\x18" },
+};
+example sccp(STOCK) == SCCP_RUST;
+example sccp(STOCK) != ZK_RUST;
+example genesis() == CONFIDENTIAL_RUST;
+example genesis() != ZK_RUST;
+example rules_version() == 1;
+example rules_version() != 0;

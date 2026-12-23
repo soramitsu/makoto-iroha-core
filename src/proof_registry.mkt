@@ -18,14 +18,24 @@ fn same(a: &[u8], s: Span, b: &[u8], t: Span) -> bool {
     }
     true
 }
-fn text(data: &[u8], s: Span) -> Option<Span> {
+fn text(data: &[u8], s: Span) -> Option<Span>
+    ensures match result {
+        Some(v) => s.start < v.start && v.start <= v.end && v.end == s.end && s.end <= data.len(),
+        None => true,
+    }
+{
     let decoded = payload::read_string(&data, s.start, s.end, Layout::Compact);
     match decoded {
         Some(v) => { if v.end == s.end { Some(v) } else { None } },
         None => None,
     }
 }
-fn blob(data: &[u8], s: Span) -> Option<Span> {
+fn blob(data: &[u8], s: Span) -> Option<Span>
+    ensures match result {
+        Some(v) => s.start <= v.start && v.start <= v.end && v.end == s.end && s.end <= data.len(),
+        None => true,
+    }
+{
     let n = match payload::read_count(&data, s.start, s.end, Layout::Compact) {
         Some(v) => v,
         None => {
@@ -37,7 +47,12 @@ fn blob(data: &[u8], s: Span) -> Option<Span> {
     }
     Some(Span { start: n.next, end: s.end })
 }
-fn optional(data: &[u8], s: Span) -> Option<Span> {
+fn optional(data: &[u8], s: Span) -> Option<Span>
+    ensures match result {
+        Some(v) => s.start < v.start && v.start <= v.end && v.end == s.end && s.end <= data.len(),
+        None => true,
+    }
+{
     let v = match payload::read_option(&data, s.start, s.end, Layout::Compact) {
         Some(v) => v,
         None => {
@@ -74,14 +89,18 @@ fn raw(data: &[u8], s: Span) -> Option<[u8; 32]> {
     }
     Some(x)
 }
-fn range_hash(state: &mut sha2::Sha256, data: &[u8], s: Span) {
+fn range_hash(state: &mut sha2::Sha256, data: &[u8], s: Span)
+    requires s.start <= s.end && s.end <= data.len()
+{
     let mut at = s.start;
     while s.end - at >= 64
+        invariant s.start <= at && at <= s.end
         decreases s.end - at
     {
         let mut chunk = [0u8; 64];
         let mut i: usize = 0;
         while i < 64
+            invariant i <= 64
             decreases 64usize - i
         {
             chunk[i] = data[at + i];
@@ -91,6 +110,7 @@ fn range_hash(state: &mut sha2::Sha256, data: &[u8], s: Span) {
         at += 64;
     }
     while at < s.end
+        invariant at <= s.end
         decreases s.end - at
     {
         let one = [data[at]];
@@ -102,6 +122,7 @@ fn size_hash(state: &mut sha2::Sha256, n: usize) {
     let mut words = [0u8; 8];
     let mut i: usize = 0;
     while i < 8
+        invariant i <= 8
         decreases 8usize - i
     {
         words[7 - i] = ((n as u64 >> ((8 * i) as u32)) & 255) as u8;
@@ -109,7 +130,10 @@ fn size_hash(state: &mut sha2::Sha256, n: usize) {
     }
     sha2::update(&mut state, &words);
 }
-fn zk_hash(domain: &[u8], data: &[u8], label: Span, original: Span) -> [u8; 32] {
+fn zk_hash(domain: &[u8], data: &[u8], label: Span, original: Span) -> [u8; 32]
+    requires label.start <= label.end && label.end <= data.len()
+    requires original.start <= original.end && original.end <= data.len()
+{
     let mut s = sha2::new();
     sha2::update(&mut s, &domain);
     size_hash(&mut s, label.end - label.start);
@@ -118,7 +142,9 @@ fn zk_hash(domain: &[u8], data: &[u8], label: Span, original: Span) -> [u8; 32] 
     range_hash(&mut s, &data, original);
     sha2::finalize(&s)
 }
-fn packed_id(data: &[u8], backend: Span, hash: [u8; 32]) -> Option<[u8; 32]> {
+fn packed_id(data: &[u8], backend: Span, hash: [u8; 32]) -> Option<[u8; 32]>
+    requires backend.start <= backend.end && backend.end <= data.len()
+{
     let mut body = [0u8; 320];
     let len = backend.end - backend.start;
     let offset = payload::write_length(&mut body, 0, Layout::Compact, len as u64);
@@ -128,11 +154,12 @@ fn packed_id(data: &[u8], backend: Span, hash: [u8; 32]) -> Option<[u8; 32]> {
             return None;
         }
     };
-    if len + start + 33 > body.len() {
+    if start > 287 || len > 287 - start {
         return None;
     }
     let mut i: usize = 0;
     while i < len
+        invariant i <= len
         decreases len - i
     {
         body[start + i] = data[backend.start + i];
@@ -142,6 +169,7 @@ fn packed_id(data: &[u8], backend: Span, hash: [u8; 32]) -> Option<[u8; 32]> {
     body[end] = 32;
     i = 0;
     while i < 32
+        invariant i <= 32
         decreases 32usize - i
     {
         body[end + 1 + i] = hash[i];
@@ -149,11 +177,22 @@ fn packed_id(data: &[u8], backend: Span, hash: [u8; 32]) -> Option<[u8; 32]> {
     }
     world_snapshot::value_hash(&body, 0, end + 33)
 }
+fn within(data: &[u8], s: Span) -> bool
+    ensures result == (s.start <= s.end && s.end <= data.len())
+{
+    s.start <= s.end && s.end <= data.len()
+}
 pub fn read(data: &[u8], used: usize) -> Option<Attachment> {
     let fields = match proof_attachment::read(&data, Span { start: 0, end: used }) {
         Some(v) => v,
         None => { return None; }
     };
+    // The attachment reader takes these spans from this buffer.
+    if !within(&data, fields.backend)
+        || !within(&data, fields.envelope)
+        || !within(&data, fields.backend_field) {
+        return None;
+    }
     let domain = b"iroha:zk:v1:proof";
     let hash = zk_hash(&domain, &data, fields.backend, fields.envelope);
     let canonical = match packed_id(&data, fields.backend_field, hash) {
@@ -279,6 +318,8 @@ fn choose(
     let mut ends = [0usize; 17];
     let mut i: usize = 0;
     while i < 17
+        invariant i <= 17
+        invariant forall |j in 0..17| starts[j] <= ends[j] && ends[j] <= registry.len()
         decreases 17usize - i
     {
         let s = compact_record::field(&registry, &mut r);
@@ -340,7 +381,8 @@ fn choose(
     }
     let original_len = compact_record::word(&registry, Span { start: starts[8], end: ends[8] }, 4);
     let limit = match compact_record::word(&registry, Span { start: starts[9], end: ends[9] }, 4) {
-        Some(v) => v as u32,
+        // A four-byte word always fits.
+        Some(v) => v as% u32,
         None => {
             return None;
         }
@@ -415,6 +457,7 @@ pub fn select(
     let mut found = count;
     let mut i: usize = 0;
     while i < count
+        invariant i <= count
         decreases count - i
     {
         let bytes = compact_record::field(&registry, &mut r);
@@ -459,6 +502,7 @@ pub fn select(
     };
     i = 0;
     while i < count
+        invariant i <= count
         decreases count - i
     {
         let other = Span { start: names_start[i], end: names_end[i] };
@@ -551,25 +595,9 @@ pub fn receipt(
     }
     world_snapshot::verify(&world, world_used, asset_rows::baseline_schema(), root, &claims, 1)
 }
-#[test]
-fn original_is_bounded_before_any_nested_decode() {
-    let a = [0xffu8; 4];
-    let x = read(&a, 4);
-    let y = read(&a, 5);
-    assert x == None && y == None;
-}
 
-#[test]
-fn content_uris_require_bounded_portable_path_segments() {
-    let a = b"!ipfs://Ab9/foo.v1!";
-    let b = b"cid:a/../b";
-    let c = b"cid:/q";
-    let result566 = content_uri(&a, Span { start: 1, end: 18 });
-    assert result566;
-    let result567 = content_uri(&b, Span { start: 0, end: 10 });
-    assert !result567;
-    let result568 = content_uri(&c, Span { start: 0, end: 6 });
-    assert !result568;
-    let result569 = content_uri(&a, Span { start: 1, end: 20 });
-    assert !result569;
-}
+// The former in-module test: bounded portable path segments.
+example content_uri(b"!ipfs://Ab9/foo.v1!", Span { start: 1, end: 18 }) == true;
+example content_uri(b"cid:a/../b", Span { start: 0, end: 10 }) == false;
+example content_uri(b"cid:/q", Span { start: 0, end: 6 }) == false;
+example content_uri(b"!ipfs://Ab9/foo.v1!", Span { start: 1, end: 20 }) == false;

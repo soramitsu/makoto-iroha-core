@@ -2,7 +2,8 @@
 /// an empty subject map, allowing unbound subjects admits both participants and
 /// requiring a binding rejects the transfer. None denotes an unsupported policy
 /// or malformed definition. Authenticate the original definition before use.
-pub fn permits_unbound_transfer(definition: &[u8], used: usize) -> Option<bool>;
+pub fn permits_unbound_transfer(definition: &[u8], used: usize) -> Option<bool>
+    ensures result != None ==> used <= definition.len();
 
 /// Neutral issuer permissions for the supplied list of authenticated account keys.
 #[derive(Copy)]
@@ -20,4 +21,10 @@ pub fn subjects(
     chain: u32,
     keys: &[u8],
     count: usize,
-) -> Option<Subjects>;
+) -> Option<Subjects>
+    ensures result != None ==> used <= definition.len() && count <= 128 && count <= keys.len() / 32;
+
+example permits_unbound_transfer(b"{}", 2) == None;
+example permits_unbound_transfer(b"{}", 3) != Some(true);
+example subjects(b"", 0, 753, b"", 1) == None;
+example subjects(b"", 0, 753, b"", 1) != Some(Subjects { required: false, bound: [false; 128] });

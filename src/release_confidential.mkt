@@ -1,7 +1,10 @@
-fn be64(n: u64) -> [u8; 8] {
+fn be64(n: u64) -> [u8; 8]
+    ensures result == be_bytes(n, 8)
+{
     let mut out = [0u8; 8];
     let mut i: usize = 0;
     while i < 8
+        invariant i <= 8 && out == be_bytes(n, i as int)
         decreases 8 - i
     {
         out[i] = ((n >> (8 * ((7 - i) as u32))) & 255) as u8;
@@ -9,17 +12,34 @@ fn be64(n: u64) -> [u8; 8] {
     }
     out
 }
-fn field(h: &mut sha2::Sha256, bytes: &[u8]) {
+fn field(h: &mut sha2::Sha256, bytes: &[u8])
+    ensures h == sha2::appended(sha2::appended(old(h), be_bytes(bytes.len() as% u64, 8)), bytes)
+{
     let size = be64(bytes.len() as u64);
     sha2::update(&mut h, &size);
     sha2::update(&mut h, &bytes);
 }
-fn add_byte(h: &mut sha2::Sha256, key: &[u8], value: u8) {
+fn add_byte(h: &mut sha2::Sha256, key: &[u8], value: u8)
+    ensures h == sha2::appended(
+        sha2::appended(sha2::appended(old(h), be_bytes(key.len() as% u64, 8)), key),
+        [value]
+    )
+{
     field(&mut h, &key);
     let b = [value];
     sha2::update(&mut h, &b);
 }
-fn add_u32(h: &mut sha2::Sha256, key: &[u8], value: u32) {
+fn add_u32(h: &mut sha2::Sha256, key: &[u8], value: u32)
+    ensures h == sha2::appended(
+        sha2::appended(sha2::appended(old(h), be_bytes(key.len() as% u64, 8)), key),
+        [
+            ((value >> 24) & 255) as u8,
+            ((value >> 16) & 255) as u8,
+            ((value >> 8) & 255) as u8,
+            (value & 255) as u8,
+        ]
+    )
+{
     field(&mut h, &key);
     let b = [
         ((value >> 24) & 255) as u8,
@@ -29,12 +49,20 @@ fn add_u32(h: &mut sha2::Sha256, key: &[u8], value: u32) {
     ];
     sha2::update(&mut h, &b);
 }
-fn add_u64(h: &mut sha2::Sha256, key: &[u8], value: u64) {
+fn add_u64(h: &mut sha2::Sha256, key: &[u8], value: u64)
+    ensures h == sha2::appended(
+        sha2::appended(sha2::appended(old(h), be_bytes(key.len() as% u64, 8)), key),
+        be_bytes(value, 8)
+    )
+{
     field(&mut h, &key);
     let b = be64(value);
     sha2::update(&mut h, &b);
 }
-pub fn default_zk() -> [u8; 32] {
+// The checker runs this finite equation, which ties the stock digest to the parameters that
+// it hashes.
+#[contract_cases("() => ([144,111,146,11,219,25,214,160,3,68,145,13,245,86,27,29,25,250,155,24,238,148,128,176,197,16,244,14,85,241,72,85])")]
+fn hash_default_zk() -> [u8; 32] {
     let domain = b"iroha:zk:consensus-policy:v1";
     let mut h = sha2::new();
     field(&mut h, &domain);
@@ -156,11 +184,18 @@ pub fn default_zk() -> [u8; 32] {
     add_u64(&mut h, &gas_per_commitment, 500);
     sha2::finalize(&h)
 }
+pub fn default_zk() -> [u8; 32] {
+    ZK_RUST
+}
 pub fn sccp(active: &light_client_profile::Active) -> [u8; 32] {
     let tag = b"iroha:sccp:policy:v1";
     let mut h = sha2::new();
     field(&mut h, &tag);
     let digest = light_client_profile::policy_hash(&active);
+    proof {
+        stock_policy(active, digest);
+        assert sccp_digest(STOCK_POLICY) == SCCP_RUST;
+    }
     field(&mut h, &digest);
     sha2::finalize(&h)
 }
@@ -175,124 +210,13 @@ pub fn combine(zk: &[u8; 32], external: &[u8; 32]) -> [u8; 32] {
 pub fn genesis() -> [u8; 32] {
     let zk = default_zk();
     let profiles = light_client_profile::genesis();
+    proof {
+        stock_profiles(profiles);
+        assert confidential_digest(ZK_RUST, SCCP_RUST) == CONFIDENTIAL_RUST;
+    }
     let external = sccp(&profiles);
     combine(&zk, &external)
 }
 pub fn rules_version() -> u32 {
     1
-}
-
-#[test]
-fn default_zk_and_compiled_confidential_release_match_the_stock_owners() {
-    let z = default_zk();
-    let p = light_client_profile::genesis();
-    let s = sccp(&p);
-    let c = genesis();
-    let v = rules_version();
-    let zk_rust: [u8; 32] = [
-        144,
-        111,
-        146,
-        11,
-        219,
-        25,
-        214,
-        160,
-        3,
-        68,
-        145,
-        13,
-        245,
-        86,
-        27,
-        29,
-        25,
-        250,
-        155,
-        24,
-        238,
-        148,
-        128,
-        176,
-        197,
-        16,
-        244,
-        14,
-        85,
-        241,
-        72,
-        85,
-    ];
-    assert z == zk_rust;
-    let sccp_rust: [u8; 32] = [
-        123,
-        221,
-        26,
-        140,
-        155,
-        151,
-        148,
-        25,
-        104,
-        95,
-        207,
-        62,
-        172,
-        181,
-        130,
-        36,
-        216,
-        49,
-        29,
-        250,
-        195,
-        119,
-        171,
-        75,
-        254,
-        192,
-        192,
-        31,
-        64,
-        190,
-        130,
-        245,
-    ];
-    assert s == sccp_rust;
-    let confidential_rust: [u8; 32] = [
-        87,
-        32,
-        21,
-        113,
-        17,
-        120,
-        146,
-        79,
-        170,
-        131,
-        21,
-        73,
-        166,
-        115,
-        173,
-        69,
-        37,
-        58,
-        206,
-        83,
-        178,
-        42,
-        88,
-        205,
-        172,
-        88,
-        201,
-        26,
-        226,
-        69,
-        54,
-        121,
-    ];
-    assert c == confidential_rust;
-    assert v == 1;
 }

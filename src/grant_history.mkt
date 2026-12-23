@@ -8,7 +8,12 @@ use payload::Layout;
 pub fn empty() -> Candidates {
     Candidates { count: 0, bytes: 0, starts: [0usize; 512], ends: [0usize; 512] }
 }
-fn copy(data: &[u8], span: Span, out: &mut [u8], at: usize) -> Option<usize> {
+fn copy(data: &[u8], span: Span, out: &mut [u8], at: usize) -> Option<usize>
+    ensures match result {
+        Some(v) => v == at + (span.end - span.start) && v <= out.len(),
+        None => true,
+    }
+{
     if span.start > span.end
         || span.end > data.len()
         || at > out.len()
@@ -25,7 +30,12 @@ fn copy(data: &[u8], span: Span, out: &mut [u8], at: usize) -> Option<usize> {
     }
     Some(at + n)
 }
-fn put(data: &[u8], span: Span, out: &mut [u8], at: usize) -> Option<usize> {
+fn put(data: &[u8], span: Span, out: &mut [u8], at: usize) -> Option<usize>
+    ensures match result {
+        Some(v) => at <= v && v <= out.len(),
+        None => true,
+    }
+{
     if span.start > span.end {
         return None;
     }
@@ -35,11 +45,15 @@ fn put(data: &[u8], span: Span, out: &mut [u8], at: usize) -> Option<usize> {
         None => None,
     }
 }
-fn compare(a: &[u8], left: Span, b: &[u8], right: Span) -> u8 {
+fn compare(a: &[u8], left: Span, b: &[u8], right: Span) -> u8
+    requires left.start <= left.end && left.end <= a.len()
+    requires right.start <= right.end && right.end <= b.len()
+{
     let n = left.end - left.start;
     let m = right.end - right.start;
     let mut i: usize = 0;
     while i < n && i < m
+        invariant i <= n && i <= m
         decreases n - i
     {
         if a[left.start + i] < b[right.start + i] {
@@ -60,7 +74,10 @@ fn same(data: &[u8], name: Span, value: &[u8]) -> bool {
 }
 
 // Permission keys are ordered by the Ident and the canonical JSON string. RoleId is a compact Name.
-fn order(data: &[u8], row: Span, roles: bool, other: &[u8], prior: Span) -> Option<u8> {
+fn order(data: &[u8], row: Span, roles: bool, other: &[u8], prior: Span) -> Option<u8>
+    ensures result != None ==> row.start <= row.end && row.end <= data.len()
+    ensures result != None ==> prior.start <= prior.end && prior.end <= other.len()
+{
     let mut a = reader(&data, row);
     let mut b = reader(&other, prior);
     let mut id = field(&data, &mut a);
@@ -117,8 +134,12 @@ fn order(data: &[u8], row: Span, roles: bool, other: &[u8], prior: Span) -> Opti
     Some(compare(&data, aj, &other, bj))
 }
 // Reclaim the discarded record so repeated grant/revoke cycles consume only live storage.
-fn erase(found: &mut Candidates, arena: &mut [u8], index: usize) -> bool {
-    if index >= found.count || found.bytes > arena.len() {
+fn erase(found: &mut Candidates, arena: &mut [u8], index: usize) -> bool
+    ensures result ==> index < old(found).count && found.count == old(found).count - 1
+    ensures result ==> old(found).count <= 512
+{
+    // No operation in this module leaves more than 512 candidates.
+    if index >= found.count || found.count > 512 || found.bytes > arena.len() {
         return false;
     }
     let start = found.starts[index];
@@ -129,6 +150,7 @@ fn erase(found: &mut Candidates, arena: &mut [u8], index: usize) -> bool {
     let size = end - start;
     let mut i = end;
     while i < found.bytes
+        invariant size <= i && i <= found.bytes && found.bytes <= arena.len()
         decreases found.bytes - i
     {
         arena[i - size] = arena[i];
@@ -136,16 +158,21 @@ fn erase(found: &mut Candidates, arena: &mut [u8], index: usize) -> bool {
     }
     let mut j: usize = 0;
     while j < found.count
+        invariant j <= found.count && found.count == old(found).count
+        invariant found.bytes == old(found).bytes
         decreases found.count - j
     {
         if found.starts[j] >= end {
             found.starts[j] -= size;
-            found.ends[j] -= size;
+            // Each candidate ends after it starts, so this cannot wrap.
+            found.ends[j] = found.ends[j] -% size;
         }
         j += 1;
     }
     j = index + 1;
     while j < found.count
+        invariant 1 <= j && j <= found.count && found.count == old(found).count
+        invariant found.bytes == old(found).bytes
         decreases found.count - j
     {
         found.starts[j - 1] = found.starts[j];
@@ -172,6 +199,8 @@ fn item(
     let mut equal = false;
     let mut placed = false;
     while i < found.count && !placed
+        invariant i <= found.count && (placed ==> i < found.count)
+        invariant equal ==> placed && found.starts[i] <= found.ends[i]
         decreases found.count - i + if placed { 0 } else { 1 }
     {
         let prior = Span { start: found.starts[i], end: found.ends[i] };
@@ -193,7 +222,8 @@ fn item(
         let prior_size = found.ends[i] - found.starts[i];
         if !remove
             && (found.bytes > arena.len()
-                || row.end - row.start > arena.len() - found.bytes + prior_size) {
+                || (row.end - row.start > arena.len() - found.bytes
+                    && row.end - row.start - (arena.len() - found.bytes) > prior_size)) {
             return false;
         }
         let erased = erase(&mut found, &mut arena, i);
@@ -217,6 +247,7 @@ fn item(
     {
         let mut j = found.count;
         while j > i
+            invariant i <= j && j <= found.count && found.count < 511
             decreases j - i
         {
             found.starts[j] = found.starts[j - 1];
@@ -256,6 +287,7 @@ fn stamped(
         return None;
     }
     while i < n
+        invariant i <= n
         decreases n - i
     {
         let perm = field(&data, &mut p);
@@ -316,9 +348,20 @@ fn add_stamped(
     };
     item(&mut found, &mut arena, &original, Span { start: 0, end: used }, true, false)
 }
-fn role_index(data: &[u8], id: Span, found: &Candidates, arena: &[u8]) -> Option<usize> {
+fn role_index(data: &[u8], id: Span, found: &Candidates, arena: &[u8]) -> Option<usize>
+    requires id.start <= id.end && id.end <= data.len()
+    ensures match result {
+        Some(v) => v < found.count && found.count <= 512,
+        None => true,
+    }
+{
+    // No operation in this module leaves more than 512 candidates.
+    if found.count > 512 {
+        return None;
+    }
     let mut i: usize = 0;
     while i < found.count
+        invariant i <= found.count
         decreases found.count - i
     {
         let mut row = reader(&arena, Span { start: found.starts[i], end: found.ends[i] });
@@ -343,7 +386,9 @@ fn rewrite_role(
     role: Span,
     out: &mut [u8],
     set_bytes: &mut [u8],
-) -> Option<usize> {
+) -> Option<usize>
+    requires token.start <= token.end && token.end <= data.len()
+{
     let mut r = reader(&arena, role);
     let id = field(&arena, &mut r);
     let perms = field(&arena, &mut r);
@@ -411,6 +456,8 @@ fn rewrite_role(
     let mut at = prefix + 18;
     i = 0;
     while i < total
+        invariant i <= total && written <= i && scanned <= m
+        invariant prefix + 18 <= at && at <= out.len()
         decreases total - i
     {
         let perm = field(&set_bytes, &mut list);
@@ -420,6 +467,7 @@ fn rewrite_role(
         let mut stamp = 0u64;
         let mut decided = false;
         while scanned < m && !decided
+            invariant scanned <= m
             decreases m - scanned + if decided { 0 } else { 1 }
         {
             let mut look = ep;
@@ -489,8 +537,13 @@ fn rewrite_role(
             return None;
         }
     };
+    // The length prefix takes at most the ten bytes left for it.
+    if start > prefix + 10 {
+        return None;
+    }
     i = 0;
     while i < bytes
+        invariant i <= bytes
         decreases bytes - i
     {
         out[start + i] = out[prefix + 10 + i];
@@ -916,6 +969,7 @@ pub fn ingest(
     let mut leading: usize = 0;
     let mut network = false;
     while leading < output_count && !network
+        invariant leading <= output_count
         decreases output_count - leading + if network { 0 } else { 1 }
     {
         let mut probe = outcomes;
@@ -1018,6 +1072,7 @@ pub fn finish(found: &Candidates, arena: &[u8], out: &mut [u8]) -> Option<usize>
     let mut at: usize = 8;
     let mut i: usize = 0;
     while i < found.count
+        invariant 8 <= at && at <= out.len()
         decreases found.count - i
     {
         let wrote = put(&arena, Span { start: found.starts[i], end: found.ends[i] }, &mut out, at);
@@ -1031,204 +1086,58 @@ pub fn finish(found: &Candidates, arena: &[u8], out: &mut [u8]) -> Option<usize>
     }
     Some(at)
 }
-#[test]
-fn empty_or_incomplete_grant_history() {
-    let mut s = empty();
-    let mut out = [0u8; 8];
-    let no = [0u8; 0];
-    let empty_size = finish(&s, &no, &mut out);
-    assert empty_size == Some(8usize);
-    let bad = b"!";
-    let mut roles = [0u8; 0];
-    let mut epochs = [0u8; 0];
-    let invalid = ingest(&bad, 1, 1, None, &mut s, &mut out, &mut roles, &mut epochs);
-    assert !invalid;
-}
 
-#[test]
-fn sorted_direct_grants_deduplicate_and_revoke() {
-    // Typed records with names of different lengths prevent length-prefixed ordering.
-    let short = b"\x02\x01Z\x06\x05\x04null";
-    let longer = b"\x03\x02AA\x06\x05\x04null";
-    let mismatch = b"\x04\x07Z";
-    let mut set = empty();
-    let mut arena = [0u8; 128];
-    let mut out = [0u8; 128];
-    let add_short = item(
-        &mut set,
-        &mut arena,
-        &short,
-        Span { start: 0, end: short.len() },
-        false,
-        false,
-    );
-    let add_long = item(
-        &mut set,
-        &mut arena,
-        &longer,
-        Span { start: 0, end: longer.len() },
-        false,
-        false,
-    );
-    let repeated = item(
-        &mut set,
-        &mut arena,
-        &short,
-        Span { start: 0, end: short.len() },
-        false,
-        false,
-    );
-    let size = finish(&set, &arena, &mut out);
-    assert add_short
-        && add_long
-        && repeated
-        && size == Some(31usize)
-        && set.count == 2
-        && out[11] == 65;
-    let bad = item(
-        &mut set,
-        &mut arena,
-        &mismatch,
-        Span { start: 0, end: mismatch.len() },
-        false,
-        false,
-    );
-    let revoked = item(
-        &mut set,
-        &mut arena,
-        &longer,
-        Span { start: 0, end: longer.len() },
-        false,
-        true,
-    );
-    let remains = finish(&set, &arena, &mut out);
-    assert !bad && revoked && remains == Some(19usize) && out[11] == 90;
+// The former in-module tests, as examples.
+const Z: [u8; 10] = b"\x02\x01\x5a\x06\x05\x04\x6e\x75\x6c\x6c";
+const AA: [u8; 11] = b"\x03\x02\x41\x41\x06\x05\x04\x6e\x75\x6c\x6c";
+spec fn one_grant() -> Candidates {
+    Candidates { count: 1, bytes: 10, starts: [0usize; 512], ends: [0usize; 512].update(0, 10) }
 }
-
-#[test]
-fn role_updates_preserve_surviving_epochs_and_reclaim_revoked_entries() {
-    let blank = b"\x03\x02\x01R\x08\0\0\0\0\0\0\0\0\x08\0\0\0\0\0\0\0\0";
-    let z = b"\x02\x01Z\x06\x05\x04null";
-    let a = b"\x03\x02AA\x06\x05\x04null";
-    let mut early = [0u8; 256];
-    let mut late = [0u8; 256];
-    let mut latest = [0u8; 256];
-    let mut scratch = [0u8; 256];
-    let first = rewrite_role(
-        &z,
-        Span { start: 0, end: z.len() },
-        2,
-        false,
-        &blank,
-        Span { start: 0, end: blank.len() },
-        &mut early,
-        &mut scratch,
-    );
-    let n = match first {
-        Some(v) => v,
-        None => {
-            assert false;
-            return;
-        }
-    };
-    let second = rewrite_role(
-        &a,
-        Span { start: 0, end: a.len() },
-        65,
-        false,
-        &early,
-        Span { start: 0, end: n },
-        &mut late,
-        &mut scratch,
-    );
-    let m = match second {
-        Some(v) => v,
-        None => {
-            assert false;
-            return;
-        }
-    };
-    let shape = role_shape(&late, Span { start: 0, end: m });
-    assert shape;
-    let mut r = reader(&late, Span { start: 0, end: m });
-    let id = field(&late, &mut r);
-    let set = field(&late, &mut r);
-    let map = field(&late, &mut r);
-    let mut ep = reader(&late, map);
-    let number = count(&late, &mut ep);
-    let akey = field(&late, &mut ep);
-    let first_stamp = field(&late, &mut ep);
-    let zkey = field(&late, &mut ep);
-    let second_stamp = field(&late, &mut ep);
-    let updated = number == 2
-        && same(&late, akey, &a)
-        && same(&late, zkey, &z)
-        && compact_record::word(&late, first_stamp, 8) == Some(65u64)
-        && compact_record::word(&late, second_stamp, 8) == Some(2u64)
-        && done(&ep);
-    assert updated;
-    let third = rewrite_role(
-        &z,
-        Span { start: 0, end: z.len() },
-        66,
-        true,
-        &late,
-        Span { start: 0, end: m },
-        &mut latest,
-        &mut scratch,
-    );
-    let k = match third {
-        Some(v) => v,
-        None => {
-            assert false;
-            return;
-        }
-    };
-    let mut small = reader(&latest, Span { start: 0, end: k });
-    let sid = field(&latest, &mut small);
-    let sset = field(&latest, &mut small);
-    let smap = field(&latest, &mut small);
-    let mut remaining = reader(&latest, smap);
-    let ones = count(&latest, &mut remaining);
-    let key = field(&latest, &mut remaining);
-    let stamp = field(&latest, &mut remaining);
-    let survived = ones == 1
-        && same(&latest, key, &a)
-        && compact_record::word(&latest, stamp, 8) == Some(65u64)
-        && done(&remaining);
-    assert survived;
-    latest[stamp.start] = 0;
-    let damaged = !role_shape(&latest, Span { start: 0, end: k });
-    assert damaged;
+const ONE_GRANT: [u8; 128] = b"\x02\x01\x5a\x06\x05\x04\x6e\x75\x6c\x6c\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00";
+spec fn two_grants() -> Candidates {
+    Candidates { count: 2, bytes: 21, starts: [0usize; 512].update(0, 10), ends: [0usize; 512].update(0, 21).update(1, 10) }
 }
-
-#[test]
-fn alternating_grants_reuse_the_live_set_arena() {
-    let token = b"\x02\x01A\x06\x05\x04null";
-    let mut arena = [0u8; 10];
-    let mut current = empty();
-    let mut h: usize = 0;
-    while h < 193
-        decreases 193 - h
-    {
-        let add = item(
-            &mut current,
-            &mut arena,
-            &token,
-            Span { start: 0, end: token.len() },
-            false,
-            false,
-        );
-        assert add && current.count == 1 && current.bytes == token.len();
-        let removed = item(
-            &mut current,
-            &mut arena,
-            &token,
-            Span { start: 0, end: token.len() },
-            false,
-            true,
-        );
-        assert removed && current.count == 0 && current.bytes == 0;
-        h += 1;
-    }
+const TWO_GRANTS: [u8; 128] = b"\x02\x01\x5a\x06\x05\x04\x6e\x75\x6c\x6c\x03\x02\x41\x41\x06\x05\x04\x6e\x75\x6c\x6c\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00";
+const TWO_OUT: [u8; 128] = b"\x02\x00\x00\x00\x00\x00\x00\x00\x0b\x03\x02\x41\x41\x06\x05\x04\x6e\x75\x6c\x6c\x0a\x02\x01\x5a\x06\x05\x04\x6e\x75\x6c\x6c\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00";
+spec fn one_left() -> Candidates {
+    Candidates { count: 1, bytes: 10, starts: [0usize; 512], ends: [0usize; 512].update(0, 10).update(1, 10) }
 }
+const ONE_LEFT: [u8; 128] = b"\x02\x01\x5a\x06\x05\x04\x6e\x75\x6c\x6c\x03\x02\x41\x41\x06\x05\x04\x6e\x75\x6c\x6c\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00";
+const ONE_OUT: [u8; 128] = b"\x01\x00\x00\x00\x00\x00\x00\x00\x0a\x02\x01\x5a\x06\x05\x04\x6e\x75\x6c\x6c\x6c\x0a\x02\x01\x5a\x06\x05\x04\x6e\x75\x6c\x6c\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00";
+const TOKEN: [u8; 10] = b"\x02\x01\x41\x06\x05\x04\x6e\x75\x6c\x6c";
+spec fn granted() -> Candidates {
+    Candidates { count: 1, bytes: 10, starts: [0usize; 512], ends: [0usize; 512].update(0, 10) }
+}
+spec fn revoked() -> Candidates {
+    Candidates { count: 0, bytes: 0, starts: [0usize; 512], ends: [0usize; 512].update(0, 10) }
+}
+const BLANK_ROLE: [u8; 22] = b"\x03\x02\x01\x52\x08\x00\x00\x00\x00\x00\x00\x00\x00\x08\x00\x00\x00\x00\x00\x00\x00\x00";
+const EARLY_SET: [u8; 256] = b"\x01\x00\x00\x00\x00\x00\x00\x00\x0a\x02\x01\x5a\x06\x05\x04\x6e\x75\x6c\x6c\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00";
+const EARLY: [u8; 256] = b"\x03\x02\x01\x52\x13\x01\x00\x00\x00\x00\x00\x00\x00\x0a\x02\x01\x5a\x06\x05\x04\x6e\x75\x6c\x6c\x1c\x01\x00\x00\x00\x00\x00\x00\x00\x0a\x02\x01\x5a\x06\x05\x04\x6e\x75\x6c\x6c\x08\x02\x00\x00\x00\x00\x00\x00\x00\x08\x02\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00";
+const LATE_SET: [u8; 256] = b"\x02\x00\x00\x00\x00\x00\x00\x00\x0b\x03\x02\x41\x41\x06\x05\x04\x6e\x75\x6c\x6c\x0a\x02\x01\x5a\x06\x05\x04\x6e\x75\x6c\x6c\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00";
+const LATE: [u8; 256] = b"\x03\x02\x01\x52\x1f\x02\x00\x00\x00\x00\x00\x00\x00\x0b\x03\x02\x41\x41\x06\x05\x04\x6e\x75\x6c\x6c\x0a\x02\x01\x5a\x06\x05\x04\x6e\x75\x6c\x6c\x31\x02\x00\x00\x00\x00\x00\x00\x00\x0b\x03\x02\x41\x41\x06\x05\x04\x6e\x75\x6c\x6c\x08\x41\x00\x00\x00\x00\x00\x00\x00\x0a\x02\x01\x5a\x06\x05\x04\x6e\x75\x6c\x6c\x08\x02\x00\x00\x00\x00\x00\x00\x00\x08\x02\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00";
+const LATEST_SET: [u8; 256] = b"\x01\x00\x00\x00\x00\x00\x00\x00\x0b\x03\x02\x41\x41\x06\x05\x04\x6e\x75\x6c\x6c\x0a\x02\x01\x5a\x06\x05\x04\x6e\x75\x6c\x6c\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00";
+const LATEST: [u8; 256] = b"\x03\x02\x01\x52\x14\x01\x00\x00\x00\x00\x00\x00\x00\x0b\x03\x02\x41\x41\x06\x05\x04\x6e\x75\x6c\x6c\x1d\x01\x00\x00\x00\x00\x00\x00\x00\x0b\x03\x02\x41\x41\x06\x05\x04\x6e\x75\x6c\x6c\x08\x41\x00\x00\x00\x00\x00\x00\x00\x08\x41\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00";
+// Names of different lengths prevent length-prefixed ordering. A repeated grant changes
+// nothing, and a malformed name is refused.
+example item(blank() => one_grant(), [0u8; 128] => ONE_GRANT, Z, Span { start: 0, end: 10 }, false, false) == true;
+example item(one_grant() => two_grants(), ONE_GRANT => TWO_GRANTS, AA, Span { start: 0, end: 11 }, false, false) == true;
+example item(two_grants() => two_grants(), TWO_GRANTS => TWO_GRANTS, Z, Span { start: 0, end: 10 }, false, false) == true;
+example finish(two_grants(), TWO_GRANTS, [0u8; 128] => TWO_OUT) == Some(31);
+example item(two_grants() => two_grants(), TWO_GRANTS => TWO_GRANTS, b"\x04\x07\x5a", Span { start: 0, end: 3 }, false, false) == false;
+example item(two_grants() => one_left(), TWO_GRANTS => ONE_LEFT, AA, Span { start: 0, end: 11 }, false, true) == true;
+example finish(one_left(), ONE_LEFT, TWO_OUT => ONE_OUT) == Some(19);
+// Granting and revoking in an arena of one record returns to the same two states, so any
+// number of alternations fits.
+example item(blank() => granted(), [0u8; 10] => TOKEN, TOKEN, Span { start: 0, end: 10 }, false, false) == true;
+example item(granted() => revoked(), TOKEN => TOKEN, TOKEN, Span { start: 0, end: 10 }, false, true) == true;
+example item(revoked() => granted(), TOKEN => TOKEN, TOKEN, Span { start: 0, end: 10 }, false, false) == true;
+// A role update preserves the surviving epochs and removes a revoked entry. EARLY holds Z
+// at 2, LATE holds AA at 65 and Z at 2, and LATEST holds AA at 65.
+example rewrite_role(Z, Span { start: 0, end: 10 }, 2, false, BLANK_ROLE, Span { start: 0, end: 22 }, [0u8; 256] => EARLY, [0u8; 256] => EARLY_SET) == Some(53);
+example rewrite_role(AA, Span { start: 0, end: 11 }, 65, false, EARLY, Span { start: 0, end: 53 }, [0u8; 256] => LATE, EARLY_SET => LATE_SET) == Some(86);
+example role_shape(LATE, Span { start: 0, end: 86 }) == true;
+example rewrite_role(Z, Span { start: 0, end: 10 }, 66, true, LATE, Span { start: 0, end: 86 }, [0u8; 256] => LATEST, LATE_SET => LATEST_SET) == Some(55);
+example role_shape(LATEST, Span { start: 0, end: 55 }) == true;
+// A zero epoch is never stored.
+example role_shape(LATEST.update(47, 0), Span { start: 0, end: 55 }) == false;

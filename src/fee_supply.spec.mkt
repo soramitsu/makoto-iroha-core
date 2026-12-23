@@ -1,7 +1,11 @@
 use quantity::Quantity;
 
 /// Read total_quantity from the canonical transparent Global fee asset definition.
-pub fn opening(definition: &[u8], used: usize, id: [u8; 16]) -> Option<Quantity>;
+pub fn opening(definition: &[u8], used: usize, id: [u8; 16]) -> Option<Quantity>
+    ensures match result {
+        Some(q) => used <= definition.len() && q.scale <= 28,
+        None => true,
+    };
 
 /// Require the definition's exact World value after deducting cumulative direct fees.
 /// The input must be the original authenticated at the opening cut.
@@ -12,7 +16,10 @@ pub fn claim(
     used: usize,
     id: [u8; 16],
     burned: Quantity,
-) -> bool;
+) -> bool
+    ensures result ==> index < 512 && index < claims.len() / 96
+    ensures !result ==> claims == old(claims)
+    ensures result ==> used <= definition.len() && burned.scale <= 28;
 
 /// Require the stored Global definition with only total_quantity changed by authenticated execution.
 /// The query-materialized alias is normalized to the stored form.
@@ -23,4 +30,29 @@ pub fn claim_total(
     used: usize,
     id: [u8; 16],
     total: Quantity,
-) -> bool;
+) -> bool
+    ensures result ==> index < 512 && index < claims.len() / 96
+    ensures !result ==> claims == old(claims)
+    ensures result ==> used <= definition.len() && total.scale <= 28;
+
+spec fn amount(n: u64, scale: u32) -> Quantity {
+    Quantity { magnitude: quantity::integral(n, 8), scale: scale }
+}
+
+// The former in-module test, as examples the checker evaluates. FindAssetDefinitionById at
+// height 2 includes xor#universal in the query view, and the World value excludes it.
+const QUERIED: [u8; 199] = b"\x20\x01\x87\x01\x5a\x01\x0d\x01\xfb\x01\x59\x01\x98\x01\x41\x01\x67\x01\x92\x01\xb1\x01\x6e\x01\x30\x01\x82\x01\x95\x01\x37\x01\x2d\x04\x03\x58\x4f\x52\x01\x00\x11\x01\x0f\x0e\x0d\x78\x6f\x72\x23\x75\x6e\x69\x76\x65\x72\x73\x61\x6c\x06\x01\x04\x09\x00\x00\x00\x04\x00\x00\x00\x00\x01\x00\x08\x00\x00\x00\x00\x00\x00\x00\x00\x04\x00\x00\x00\x00\x01\x00\x4f\x00\x00\x00\x00\x4a\x21\x00\x00\x00\x00\x00\x00\x00\x01\x00\x01\xaa\x01\x26\x01\x19\x01\xc7\x01\x82\x01\x44\x01\xe7\x01\x7c\x01\x79\x01\x47\x01\xa7\x01\xe7\x01\x8a\x01\x96\x01\xa6\x01\x1b\x01\x39\x01\x7a\x01\x17\x01\x69\x01\xd4\x01\x06\x01\xbf\x01\x71\x01\x79\x01\x6d\x01\x73\x01\x8e\x01\xf6\x01\x70\x01\xbd\x01\x90\x10\x0a\x06\x00\x00\x00\xc7\xf8\x86\x10\xf3\x5a\x04\x05\x00\x00\x00\x0d\x04\x00\x00\x00\x00\x01\x00\x01\x00\x01\x00\x01\x00";
+const FEE_ID: [u8; 16] = b"\x87\x5a\x0d\xfb\x59\x98\x41\x67\x92\xb1\x6e\x30\x82\x95\x37\x2d";
+const BURNED: [u8; 96] = b"\x76\xdd\xea\xa9\xac\x06\x3d\x56\xaa\x46\xed\x63\x36\xa7\xc3\x0c\x92\x9c\x98\x9c\x78\x42\x21\xb9\x40\x12\xa7\xfe\x69\x0b\xd6\x29\xca\x4b\x53\x82\x22\x7f\x9a\xc7\x2f\xa9\x2d\x71\x25\x15\x5e\x9a\x86\xcb\x20\x56\xc0\x57\x76\x0f\x9b\x91\x41\x05\x26\xfc\x68\xa9\x4e\xcb\x68\xbf\x94\xb7\x98\x83\xb1\x86\x58\xd9\x9a\x78\x9d\xd5\xa0\x88\x0a\xc6\xd9\x01\xc4\x39\x09\xe1\x68\xcb\x47\x52\xc3\x85";
+example opening(QUERIED, 199, FEE_ID) == Some(amount(100000000833735, 5));
+example opening(QUERIED, 199, [0u8; 16]) == None;
+example opening(QUERIED, 198, FEE_ID) == None;
+example opening(QUERIED, 200, FEE_ID) != Some(amount(100000000833735, 5));
+// A direct fee of 0.05, then the same total stated outright.
+example claim([0u8; 96] => BURNED, 0, QUERIED, 199, FEE_ID, amount(5, 2)) == true;
+example claim_total([0u8; 96] => BURNED, 0, QUERIED, 199, FEE_ID, amount(100000000828735, 5)) == true;
+// More than the supply, and an amount finer than the definition admits.
+example claim(BURNED => BURNED, 0, QUERIED, 199, FEE_ID, amount(1000000009, 0)) == false;
+example claim(BURNED => BURNED, 0, QUERIED, 199, FEE_ID, amount(1, 10)) == false;
+example claim(BURNED => BURNED, 1, QUERIED, 199, FEE_ID, amount(5, 2)) != true;
+example claim_total(BURNED => BURNED, 1, QUERIED, 199, FEE_ID, amount(5, 2)) != true;

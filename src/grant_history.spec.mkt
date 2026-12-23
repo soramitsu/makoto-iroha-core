@@ -9,7 +9,9 @@ pub struct Candidates {
     ends: [usize; 512],
 }
 /// Begin a new candidate sequence with an empty archive workspace.
-pub fn empty() -> Candidates;
+pub fn empty() -> Candidates
+    ensures result
+        == (Candidates { count: 0, bytes: 0, starts: [0usize; 512], ends: [0usize; 512] });
 /// Restore a complete strictly ordered compact role table or direct permission set into an empty
 /// candidate workspace. The final certified World must independently authenticate its output.
 pub fn restore(
@@ -18,7 +20,8 @@ pub fn restore(
     roles: bool,
     found: &mut Candidates,
     arena: &mut [u8],
-) -> bool;
+) -> bool
+    ensures result ==> size <= original.len() && old(found).count == 0 && old(found).bytes == 0;
 
 /// Read a complete SignedBlockWire at its declared height. Collect committed direct grants and
 /// revocations, role registrations and removals, and grants or revocations of permissions on roles.
@@ -33,6 +36,24 @@ pub fn ingest(
     arena: &mut [u8],
     role_buf: &mut [u8],
     epochs_buf: &mut [u8],
-) -> bool;
+) -> bool
+    ensures result ==> height != 0 && 41 <= used && used <= wire.len();
 /// Write the ordered compact Vec<Role> or direct Permissions candidate accumulated so far.
-pub fn finish(found: &Candidates, arena: &[u8], out: &mut [u8]) -> Option<usize>;
+pub fn finish(found: &Candidates, arena: &[u8], out: &mut [u8]) -> Option<usize>
+    ensures match result {
+        Some(n) => 8 <= n && n <= out.len() && found.count <= 511,
+        None => true,
+    };
+
+spec fn blank() -> Candidates {
+    Candidates { count: 0, bytes: 0, starts: [0usize; 512], ends: [0usize; 512] }
+}
+example empty() == blank();
+example empty() != Candidates { count: 1, bytes: 0, starts: [0usize; 512], ends: [0usize; 512] };
+// An empty table restores to no candidates and is written back unchanged.
+example restore([0u8; 8], 8, false, blank() => blank(), b"" => b"") == true;
+example restore([0u8; 8], 9, false, blank() => blank(), b"" => b"") != true;
+example ingest(b"!", 1, 1, None, blank() => blank(), [0u8; 8] => [0u8; 8], b"" => b"", b"" => b"") == false;
+example ingest(b"!", 1, 1, None, blank() => blank(), [0u8; 8] => [0u8; 8], b"" => b"", b"" => b"") != true;
+example finish(blank(), b"", [0u8; 8] => [0u8; 8]) == Some(8);
+example finish(blank(), b"", b"" => b"") != Some(8);

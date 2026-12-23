@@ -6,7 +6,8 @@ pub fn keys_proven(
     root: [u8; 32],
     keys: &[u8],
     keys_used: usize,
-) -> bool;
+) -> bool
+    ensures result ==> used <= world.len() && keys_used <= keys.len() && keys_used <= 1048576;
 
 /// Require the ordinary public supply profile with no registered custody obligations.
 /// The Parameters original authenticates the Global lane-zero route. Callers separately
@@ -19,4 +20,11 @@ pub fn verify(
     params_used: usize,
     keys: &[u8],
     keys_used: usize,
-) -> bool;
+) -> bool
+    ensures result ==> used <= world.len() && keys_used <= keys.len() && keys_used <= 1048576
+    ensures result ==> params_used <= parameters.len();
+
+example keys_proven(b"", 0, [0u8; 32], b"", 1) == false;
+example keys_proven(b"", 0, [0u8; 32], b"", 1) != true;
+example verify(b"", 0, [0u8; 32], b"", 1, b"", 0) == false;
+example verify(b"", 0, [0u8; 32], b"", 1, b"", 0) != true;

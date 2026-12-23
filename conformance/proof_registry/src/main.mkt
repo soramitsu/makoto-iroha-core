@@ -1,5 +1,5 @@
 fn load(arg: usize, out: &mut [u8]) -> Option<usize>
-    uses io
+    uses io, fs, env
 {
     let mut path = [0u8; 1024];
     let n = os_arg(arg, &mut path);
@@ -32,7 +32,7 @@ fn load(arg: usize, out: &mut [u8]) -> Option<usize>
 }
 
 fn run_registry(source: &mut [u8], rows: &mut [u8], world: &mut [u8]) -> u8
-    uses io
+    uses io, fs, env
 {
     let a = load(2, &mut source);
     let n = match a {
@@ -113,7 +113,7 @@ fn run_registry(source: &mut [u8], rows: &mut [u8], world: &mut [u8]) -> u8
     if match_status { 0 } else { 6 }
 }
 fn main() -> u8
-    uses io
+    uses io, alloc, fs, env
 {
     let exit_status = run_registry(
         &mut scratch_bytes(16777216),

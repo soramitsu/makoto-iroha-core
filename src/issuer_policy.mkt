@@ -37,14 +37,22 @@ fn unbound(data: &[u8], s: Span) -> Option<bool> {
     None
 }
 
-fn selected_key(keys: &[u8], count: usize, key: [u8; 32]) -> Option<usize> {
+fn selected_key(keys: &[u8], count: usize, key: [u8; 32]) -> Option<usize>
+    requires 32 * count <= keys.len()
+    ensures match result {
+        Some(i) => i < count,
+        None => true,
+    }
+{
     let mut i: usize = 0;
     while i < count
+        invariant i <= count
         decreases count - i
     {
         let mut equal = true;
         let mut j: usize = 0;
         while j < 32
+            invariant j <= 32
             decreases 32 - j
         {
             equal = equal && keys[32 * i + j] == key[j];
@@ -57,7 +65,9 @@ fn selected_key(keys: &[u8], count: usize, key: [u8; 32]) -> Option<usize> {
     }
     None
 }
-fn prefix(data: &[u8], at: usize, end: usize, pattern: &[u8]) -> bool {
+fn prefix(data: &[u8], at: usize, end: usize, pattern: &[u8]) -> bool
+    ensures result ==> at <= end && end <= data.len() && pattern.len() <= end - at
+{
     if at > end || end > data.len() || pattern.len() > end - at {
         return false;
     }
@@ -66,7 +76,10 @@ fn prefix(data: &[u8], at: usize, end: usize, pattern: &[u8]) -> bool {
 
 // This parser consumes only neutral bindings in canonical sorted Json text.
 // Other policy shapes need alias, domain or data space lookups at the same cut.
-fn policy(data: &[u8], s: Span, chain: u32, keys: &[u8], count: usize) -> Option<Subjects> {
+fn policy(data: &[u8], s: Span, chain: u32, keys: &[u8], count: usize) -> Option<Subjects>
+    requires s.start <= s.end && s.end <= data.len()
+    requires count <= 128 && 32 * count <= keys.len()
+{
     let mut subjects = Subjects { required: false, bound: [false; 128] };
     let known = unbound(&data, s);
     match known {
@@ -95,6 +108,7 @@ fn policy(data: &[u8], s: Span, chain: u32, keys: &[u8], count: usize) -> Option
     at += bindings.len();
     let mut entries: usize = 0;
     while at < s.end && data[at] == 34
+        invariant at <= s.end && entries <= count
         decreases s.end - at
     {
         if entries >= count {
@@ -103,6 +117,7 @@ fn policy(data: &[u8], s: Span, chain: u32, keys: &[u8], count: usize) -> Option
         let start = at + 1;
         at = start;
         while at < s.end && data[at] != 34
+            invariant start <= at && at <= s.end
             decreases s.end - at
         {
             at += 1;
@@ -126,6 +141,7 @@ fn policy(data: &[u8], s: Span, chain: u32, keys: &[u8], count: usize) -> Option
         let value = at + 2;
         at = value + 1;
         while at < s.end && data[at] != 125
+            invariant value < at && at <= s.end
             decreases s.end - at
         {
             at += 1;
@@ -168,7 +184,9 @@ fn metadata_subjects(
     chain: u32,
     keys: &[u8],
     count: usize,
-) -> Option<Subjects> {
+) -> Option<Subjects>
+    requires count <= 128 && 32 * count <= keys.len()
+{
     let mut entries = match collections::open_sequence(
         &data,
         metadata.start,
@@ -287,64 +305,22 @@ pub fn permits_unbound_transfer(definition: &[u8], used: usize) -> Option<bool> 
     }
 }
 
-#[test]
-fn policy_from_canonical_metadata_matches_the_rust_issuer_record() {
-    // Exact Metadata field of the Rust definition after installing the issuer policy.
-    let mut stored = b"\x01\x00\x00\x00\x00\x00\x00\x00]#\"iroha:asset_issuer_usage_policy_v1876{\"require_subject_binding\":true,\"subject_bindings\":{}}";
-    let full = Span { start: 0, end: stored.len() };
-    let keys = b"";
-    let denied = metadata_subjects(&stored, full, 65536, &keys, 0);
-    assert denied == Some(Subjects { required: true, bound: [false; 128] });
-    let truncated = metadata_subjects(
-        &stored,
-        Span { start: 0, end: stored.len() - 1 },
-        65536,
-        &keys,
-        0,
-    );
-    assert truncated == None;
-    stored[11] = 120;
-    let other_name = metadata_subjects(&stored, full, 65536, &keys, 0);
-    assert other_name == Some(Subjects { required: false, bound: [false; 128] });
-    let empty = [0u8; 8];
-    let missing = metadata_subjects(&empty, Span { start: 0, end: empty.len() }, 65536, &keys, 0);
-    assert missing == Some(Subjects { required: false, bound: [false; 128] });
-}
-
-#[test]
-fn unbound_requires_the_exact_supported_policy() {
-    let defaulted = b"{}";
-    let open = b"{\"require_subject_binding\":false,\"subject_bindings\":{}}";
-    let closed = b"{\"require_subject_binding\":true}";
-    let scoped = b"{\"require_subject_binding\":true,\"subject_bindings\":{\"some-id\":{}}}";
-    let absent = unbound(&defaulted, Span { start: 0, end: defaulted.len() });
-    let allow = unbound(&open, Span { start: 0, end: open.len() });
-    let deny = unbound(&closed, Span { start: 0, end: closed.len() });
-    let unknown = unbound(&scoped, Span { start: 0, end: scoped.len() });
-    let malformed = permits_unbound_transfer(&defaulted, defaulted.len());
-    assert absent == Some(true)
-        && allow == Some(true)
-        && deny == Some(false)
-        && unknown == None
-        && malformed == None;
-}
-
-#[test]
-fn selected_rust_subject_requires_a_matching_network_and_both_participants() {
-    let json = b"{\x22require_subject_binding\x22:true,\x22subject_bindings\x22:{\x22sorau\xef\xbe\x9b1Nk\xef\xbe\x8d\xef\xbe\x92RA\xef\xbe\x8c\xef\xbe\x8ezLs\xef\xbe\x89aPg53\xef\xbe\x8a\xef\xbe\x90p6S\xef\xbe\x8f\xef\xbe\x85\xef\xbe\x8fcgNJs\xef\xbe\x87zkj\xef\xbe\x83U\xef\xbd\xbdA\xef\xbe\x97MUUXV1\x22:{\x22allowed_dataspaces\x22:[],\x22allowed_domains\x22:[]}}}";
-    let keys = b"\x0bQ:\xd9\xb4\x92@\x15\xca\x09\x02\xed\x07\x90D\xd3\xac]\xbe\xc20o\x06\x94\x8c\x10\xda\x8e\xb6\xe3\x9f-wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww";
-    let span = Span { start: 0, end: json.len() };
-    let selected = policy(&json, span, 753, &keys, 2);
-    let checked = match selected {
-        Some(p) => p,
-        None => {
-            assert false;
-            return;
-        }
-    };
-    assert checked.required && checked.bound[0] && !checked.bound[1];
-    let other_chain = policy(&json, span, 369, &keys, 2);
-    let missing = policy(&json, span, 65536, &keys, 2);
-    let foreign = policy(&json, span, 753, &keys, 0);
-    assert other_chain == None && missing == None && foreign == None;
-}
+// The former in-module tests, as examples.
+const RUST_POLICY: [u8; 185] = b"\x7b\x22\x72\x65\x71\x75\x69\x72\x65\x5f\x73\x75\x62\x6a\x65\x63\x74\x5f\x62\x69\x6e\x64\x69\x6e\x67\x22\x3a\x74\x72\x75\x65\x2c\x22\x73\x75\x62\x6a\x65\x63\x74\x5f\x62\x69\x6e\x64\x69\x6e\x67\x73\x22\x3a\x7b\x22\x73\x6f\x72\x61\x75\xef\xbe\x9b\x31\x4e\x6b\xef\xbe\x8d\xef\xbe\x92\x52\x41\xef\xbe\x8c\xef\xbe\x8e\x7a\x4c\x73\xef\xbe\x89\x61\x50\x67\x35\x33\xef\xbe\x8a\xef\xbe\x90\x70\x36\x53\xef\xbe\x8f\xef\xbe\x85\xef\xbe\x8f\x63\x67\x4e\x4a\x73\xef\xbe\x87\x7a\x6b\x6a\xef\xbe\x83\x55\xef\xbd\xbd\x41\xef\xbe\x97\x4d\x55\x55\x58\x56\x31\x22\x3a\x7b\x22\x61\x6c\x6c\x6f\x77\x65\x64\x5f\x64\x61\x74\x61\x73\x70\x61\x63\x65\x73\x22\x3a\x5b\x5d\x2c\x22\x61\x6c\x6c\x6f\x77\x65\x64\x5f\x64\x6f\x6d\x61\x69\x6e\x73\x22\x3a\x5b\x5d\x7d\x7d\x7d";
+const RUST_KEYS: [u8; 64] = b"\x0b\x51\x3a\xd9\xb4\x92\x40\x15\xca\x09\x02\xed\x07\x90\x44\xd3\xac\x5d\xbe\xc2\x30\x6f\x06\x94\x8c\x10\xda\x8e\xb6\xe3\x9f\x2d\x77\x77\x77\x77\x77\x77\x77\x77\x77\x77\x77\x77\x77\x77\x77\x77\x77\x77\x77\x77\x77\x77\x77\x77\x77\x77\x77\x77\x77\x77\x77\x77";
+// Exact Metadata field of the Rust definition after installing the issuer policy.
+example metadata_subjects(b"\x01\x00\x00\x00\x00\x00\x00\x00\x5d\x23\x22\x69\x72\x6f\x68\x61\x3a\x61\x73\x73\x65\x74\x5f\x69\x73\x73\x75\x65\x72\x5f\x75\x73\x61\x67\x65\x5f\x70\x6f\x6c\x69\x63\x79\x5f\x76\x31\x38\x37\x36\x7b\x22\x72\x65\x71\x75\x69\x72\x65\x5f\x73\x75\x62\x6a\x65\x63\x74\x5f\x62\x69\x6e\x64\x69\x6e\x67\x22\x3a\x74\x72\x75\x65\x2c\x22\x73\x75\x62\x6a\x65\x63\x74\x5f\x62\x69\x6e\x64\x69\x6e\x67\x73\x22\x3a\x7b\x7d\x7d", Span { start: 0, end: 102 }, 65536, b"", 0) == Some(Subjects { required: true, bound: [false; 128] });
+example metadata_subjects(b"\x01\x00\x00\x00\x00\x00\x00\x00\x5d\x23\x22\x69\x72\x6f\x68\x61\x3a\x61\x73\x73\x65\x74\x5f\x69\x73\x73\x75\x65\x72\x5f\x75\x73\x61\x67\x65\x5f\x70\x6f\x6c\x69\x63\x79\x5f\x76\x31\x38\x37\x36\x7b\x22\x72\x65\x71\x75\x69\x72\x65\x5f\x73\x75\x62\x6a\x65\x63\x74\x5f\x62\x69\x6e\x64\x69\x6e\x67\x22\x3a\x74\x72\x75\x65\x2c\x22\x73\x75\x62\x6a\x65\x63\x74\x5f\x62\x69\x6e\x64\x69\x6e\x67\x73\x22\x3a\x7b\x7d\x7d", Span { start: 0, end: 101 }, 65536, b"", 0) == None;
+// Another metadata name, then no metadata at all.
+example metadata_subjects(b"\x01\x00\x00\x00\x00\x00\x00\x00\x5d\x23\x22\x78\x72\x6f\x68\x61\x3a\x61\x73\x73\x65\x74\x5f\x69\x73\x73\x75\x65\x72\x5f\x75\x73\x61\x67\x65\x5f\x70\x6f\x6c\x69\x63\x79\x5f\x76\x31\x38\x37\x36\x7b\x22\x72\x65\x71\x75\x69\x72\x65\x5f\x73\x75\x62\x6a\x65\x63\x74\x5f\x62\x69\x6e\x64\x69\x6e\x67\x22\x3a\x74\x72\x75\x65\x2c\x22\x73\x75\x62\x6a\x65\x63\x74\x5f\x62\x69\x6e\x64\x69\x6e\x67\x73\x22\x3a\x7b\x7d\x7d", Span { start: 0, end: 102 }, 65536, b"", 0) == Some(Subjects { required: false, bound: [false; 128] });
+example metadata_subjects([0u8; 8], Span { start: 0, end: 8 }, 65536, b"", 0) == Some(Subjects { required: false, bound: [false; 128] });
+example unbound(b"\x7b\x7d", Span { start: 0, end: 2 }) == Some(true);
+example unbound(b"\x7b\x22\x72\x65\x71\x75\x69\x72\x65\x5f\x73\x75\x62\x6a\x65\x63\x74\x5f\x62\x69\x6e\x64\x69\x6e\x67\x22\x3a\x66\x61\x6c\x73\x65\x2c\x22\x73\x75\x62\x6a\x65\x63\x74\x5f\x62\x69\x6e\x64\x69\x6e\x67\x73\x22\x3a\x7b\x7d\x7d", Span { start: 0, end: 55 }) == Some(true);
+example unbound(b"\x7b\x22\x72\x65\x71\x75\x69\x72\x65\x5f\x73\x75\x62\x6a\x65\x63\x74\x5f\x62\x69\x6e\x64\x69\x6e\x67\x22\x3a\x74\x72\x75\x65\x7d", Span { start: 0, end: 32 }) == Some(false);
+example unbound(b"\x7b\x22\x72\x65\x71\x75\x69\x72\x65\x5f\x73\x75\x62\x6a\x65\x63\x74\x5f\x62\x69\x6e\x64\x69\x6e\x67\x22\x3a\x74\x72\x75\x65\x2c\x22\x73\x75\x62\x6a\x65\x63\x74\x5f\x62\x69\x6e\x64\x69\x6e\x67\x73\x22\x3a\x7b\x22\x73\x6f\x6d\x65\x2d\x69\x64\x22\x3a\x7b\x7d\x7d\x7d", Span { start: 0, end: 66 }) == None;
+// One neutral binding of the first of two keys. Another network prefix, no prefix and
+// no selected key are refused.
+example policy(RUST_POLICY, Span { start: 0, end: 185 }, 753, RUST_KEYS, 2) == Some(Subjects { required: true, bound: [false; 128].update(0, true) });
+example policy(RUST_POLICY, Span { start: 0, end: 185 }, 369, RUST_KEYS, 2) == None;
+example policy(RUST_POLICY, Span { start: 0, end: 185 }, 65536, RUST_KEYS, 2) == None;
+example policy(RUST_POLICY, Span { start: 0, end: 185 }, 753, RUST_KEYS, 0) == None;

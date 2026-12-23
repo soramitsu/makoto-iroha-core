@@ -1,0 +1,37 @@
+// A Keccak-256 relation determines its digest.
+lemma one_digest(a: [u8; 32], b: [u8; 32], message: [u8; 255], len: int)
+    requires 0 <= len <= 255
+    requires light_client_profile::is_keccak256(a, message, len)
+    requires light_client_profile::is_keccak256(b, message, len)
+    ensures a == b
+{
+}
+lemma stock_policy(active: light_client_profile::Active, digest: [u8; 32])
+    requires light_client_profile::is_keccak256(digest, light_client_profile::policy_message(active, 170), 170)
+    ensures active == STOCK ==> digest == STOCK_POLICY
+{
+    if active == STOCK {
+        assert light_client_profile::is_keccak256(STOCK_POLICY, light_client_profile::policy_message(STOCK, 170), 170);
+        one_digest(digest, STOCK_POLICY, light_client_profile::policy_message(STOCK, 170), 170);
+    }
+}
+lemma stock_profiles(active: light_client_profile::Active)
+    requires active.ethereum.version == 1
+    requires active.bsc.version == 1
+    requires active.ton.version == 1
+    requires active.ton_testnet.version == 1
+    requires light_client_profile::is_keccak256(active.ethereum.profile_hash, light_client_profile::ethereum_message(light_client_profile::GENESIS_ETHEREUM, 255), 255)
+    requires light_client_profile::is_keccak256(active.bsc.profile_hash, light_client_profile::bsc_message(light_client_profile::GENESIS_BSC, 86), 86)
+    requires light_client_profile::is_keccak256(active.ton.profile_hash, light_client_profile::ton_message(light_client_profile::GENESIS_TON, 130), 130)
+    requires light_client_profile::is_keccak256(active.ton_testnet.profile_hash, light_client_profile::ton_message(light_client_profile::GENESIS_TON_TESTNET, 130), 130)
+    ensures active == STOCK
+{
+    assert light_client_profile::is_keccak256(STOCK.ethereum.profile_hash, light_client_profile::ethereum_message(light_client_profile::GENESIS_ETHEREUM, 255), 255);
+    one_digest(active.ethereum.profile_hash, STOCK.ethereum.profile_hash, light_client_profile::ethereum_message(light_client_profile::GENESIS_ETHEREUM, 255), 255);
+    assert light_client_profile::is_keccak256(STOCK.bsc.profile_hash, light_client_profile::bsc_message(light_client_profile::GENESIS_BSC, 86), 86);
+    one_digest(active.bsc.profile_hash, STOCK.bsc.profile_hash, light_client_profile::bsc_message(light_client_profile::GENESIS_BSC, 86), 86);
+    assert light_client_profile::is_keccak256(STOCK.ton.profile_hash, light_client_profile::ton_message(light_client_profile::GENESIS_TON, 130), 130);
+    one_digest(active.ton.profile_hash, STOCK.ton.profile_hash, light_client_profile::ton_message(light_client_profile::GENESIS_TON, 130), 130);
+    assert light_client_profile::is_keccak256(STOCK.ton_testnet.profile_hash, light_client_profile::ton_message(light_client_profile::GENESIS_TON_TESTNET, 130), 130);
+    one_digest(active.ton_testnet.profile_hash, STOCK.ton_testnet.profile_hash, light_client_profile::ton_message(light_client_profile::GENESIS_TON_TESTNET, 130), 130);
+}

@@ -27,7 +27,8 @@ pub struct Selected {
 /// Read a canonical bare stock VerifyProof instruction for the native PIPA-R family.
 /// The caller authenticates the typed instruction and supplies its original bytes.
 /// Generic VerifyProof preserves the original optional lane witness for its owning consumer.
-pub fn read(data: &[u8], used: usize) -> Option<Attachment>;
+pub fn read(data: &[u8], used: usize) -> Option<Attachment>
+    ensures result != None ==> 0 < used && used <= data.len() && used <= 16777216;
 /// Check a complete, hashed-key-ordered Vec<(VerifyingKeyId, VerifyingKeyRecord)>
 /// against a certified baseline World. Select the exact key id, derive the active
 /// circuit/version inverse and require the proof id to be absent. Supports 510
@@ -41,7 +42,9 @@ pub fn select(
     world: &[u8],
     world_used: usize,
     root: [u8; 32],
-) -> Option<Selected>;
+) -> Option<Selected>
+    ensures result != None ==> height != 0 && used <= data.len()
+        && size <= registry.len() && size <= 16777216 && world_used <= world.len();
 /// Confirm the exact retained Rust ProofRecord for an independently determined
 /// verification result in the given successor State. The original generic
 /// instruction gives this proof id no monetary authority.
@@ -56,4 +59,28 @@ pub fn receipt(
     world: &[u8],
     world_used: usize,
     root: [u8; 32],
-) -> bool;
+) -> bool
+    ensures result ==> height != 0 && used <= data.len()
+        && n <= record.len() && n <= 1048576 && world_used <= world.len();
+
+const NONE: Span = Span { start: 0, end: 0 };
+// A one-byte opaque envelope with consistent backend and key labels.
+const BARE: [u8; 58] = b"\x39\x0d\x0c\x70\x69\x70\x61\x2d\x72\x2f\x70\x61\x73\x74\x61\x18\x0d\x0c\x70\x69\x70\x61\x2d\x72\x2f\x70\x61\x73\x74\x61\x09\x01\x00\x00\x00\x00\x00\x00\x00\x07\x11\x0d\x0c\x70\x69\x70\x61\x2d\x72\x2f\x70\x61\x73\x74\x61\x02\x01\x61";
+const READ: Attachment = Attachment {
+    backend: Span { start: 3, end: 15 },
+    envelope: Span { start: 39, end: 40 },
+    key_id: Span { start: 41, end: 58 },
+    lane_witness: NONE,
+    proof_id_hash: b"\xdf\x07\x1c\x04\x61\x4b\x92\x73\x72\xb3\x28\x83\xec\x96\x0c\x9f\x35\x60\x3b\x4c\x66\xe1\xcb\x2e\xf0\x1c\x0b\xc2\x0a\x44\xd4\x1f",
+    proof_hash: b"\x5f\xca\x46\x16\xe3\xc7\x67\x28\x34\x70\x21\x32\xb5\x49\xbb\xd6\x0d\x7d\xde\x93\x53\x28\x4a\x55\x7f\xcb\x08\x69\xfa\x43\x84\xa9",
+    key_hash_present: false,
+    requested_key: [0u8; 32],
+};
+example read([255u8; 4], 4) == None;
+example read([255u8; 4], 5) == None;
+example read([255u8; 4], 5) != Some(READ);
+example read(BARE, 58) == Some(READ);
+example select(BARE, 58, b"", 0, 0, b"", 0, [0u8; 32]) == None;
+example select(BARE, 58, b"", 0, 0, b"", 0, [0u8; 32]) != Some(Selected { key: NONE, backend: NONE, circuit: NONE, schema: [0u8; 32], commitment: [0u8; 32], max_proof_bytes: 0 });
+example receipt(BARE, 58, b"", 0, [0u8; 32], 0, true, b"", 0, [0u8; 32]) == false;
+example receipt(BARE, 58, b"", 0, [0u8; 32], 0, true, b"", 0, [0u8; 32]) != true;

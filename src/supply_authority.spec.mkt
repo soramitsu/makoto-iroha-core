@@ -10,7 +10,10 @@ pub fn direct(
     set: Span,
     signer: [u8; 32],
     target: Target,
-) -> bool;
+) -> bool
+    ensures result ==> index < 512 && index < claims.len() / 96
+    ensures !result ==> claims == old(claims)
+    ensures result ==> set.start <= set.end && set.end <= original.len();
 
 /// Construct both exact world.roles and world.account_roles rows, including the signer's role assignment.
 /// The complete original Role commits to every permission and grant epoch. The caller verifies both rows.
@@ -21,7 +24,10 @@ pub fn role(
     record: Span,
     signer: [u8; 32],
     target: Target,
-) -> bool;
+) -> bool
+    ensures result ==> index < 511 && claims.len() / 96 - index >= 2
+    ensures result ==> record.start <= record.end && record.end <= original.len()
+    ensures !result ==> claims == old(claims);
 
 /// Verify a complete typed FindPermissionsByAccountId response against the signer's direct permission set.
 pub fn permissions_original(
@@ -31,7 +37,8 @@ pub fn permissions_original(
     signer: [u8; 32],
     original: &[u8],
     size: usize,
-) -> bool;
+) -> bool
+    ensures result ==> size <= original.len() && used <= world.len();
 
 /// Verify a complete unpaginated FindRoles result, all original Role values and the certified table count.
 pub fn roles_original(
@@ -40,4 +47,16 @@ pub fn roles_original(
     root: [u8; 32],
     original: &[u8],
     size: usize,
-) -> bool;
+) -> bool
+    ensures result ==> size <= original.len() && used <= world.len();
+
+// An incomplete grant or role leaves the claim buffer alone.
+const TARGET: Target = Target { mint: true, definition: [0u8; 16], holder: [0u8; 32], chain: 753 };
+example direct([42u8; 192] => [42u8; 192], 0, b"", Span { start: 0, end: 0 }, [0u8; 32], TARGET) == false;
+example direct([42u8; 192] => [42u8; 192], 512, b"", Span { start: 0, end: 0 }, [0u8; 32], TARGET) != true;
+example role([42u8; 192] => [42u8; 192], 0, b"", Span { start: 0, end: 0 }, [0u8; 32], TARGET) == false;
+example role([42u8; 192] => [42u8; 192], 512, b"", Span { start: 0, end: 0 }, [0u8; 32], TARGET) != true;
+example permissions_original(b"", 0, [0u8; 32], [0u8; 32], b"", 1) == false;
+example permissions_original(b"", 0, [0u8; 32], [0u8; 32], b"", 1) != true;
+example roles_original(b"", 0, [0u8; 32], b"", 1) == false;
+example roles_original(b"", 0, [0u8; 32], b"", 1) != true;

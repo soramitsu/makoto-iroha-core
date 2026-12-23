@@ -15,11 +15,65 @@ pub struct Extent {
 }
 
 /// Decode exactly one V1 blocks.count.norito publication marker.
-pub fn marker(data: &[u8], used: usize) -> Option<Tip>;
+pub fn marker(data: &[u8], used: usize) -> Option<Tip>
+    ensures match result {
+        Some(t) => 40 < used && used <= 1024 && used <= data.len(),
+        None => true,
+    }
+    ensures match result {
+        Some(t) => t.height == 0 ==> t.hash == [0u8; 32],
+        None => true,
+    }
+    ensures match result {
+        Some(t) => t.height != 0 ==> (t.hash[31] & 1) != 0,
+        None => true,
+    };
 
 /// Read the two little-endian words of a blocks.index record.
-pub fn resident_index(record: &[u8]) -> Option<Extent>;
+pub fn resident_index(record: &[u8]) -> Option<Extent>
+    ensures match result {
+        Some(e) => record.len() == 16
+            && 41 < e.length
+            && e.length <= 67108905
+            && e.start as int + e.length as int <= u64::MAX,
+        None => true,
+    };
 
 /// Require a contiguous header, a matching hash journal and the pinned genesis.
 /// The caller publishes a batch only after its final tip matches the durable marker.
-pub fn extends_tip(tip: &Tip, next: &Identity, journal: &[u8; 32], genesis: &[u8; 32]) -> bool;
+pub fn extends_tip(tip: &Tip, next: &Identity, journal: &[u8; 32], genesis: &[u8; 32]) -> bool
+    ensures result == (tip.height as int + 1 == next.height as int
+        && next.parent == tip.hash
+        && (next.hash[31] & 1) != 0
+        && next.hash == journal
+        && (if tip.height == 0 {
+            tip.hash == [0u8; 32] && next.hash == genesis
+        } else {
+            (tip.hash[31] & 1) == 1
+        }));
+
+// The former in-module tests, as examples the checker evaluates.
+example resident_index(b"\x00\x01\x00\x00\x00\x00\x00\x00\x2a\x00\x00\x00\x00\x00\x00\x00") == Some(Extent { start: 256, length: 42 });
+// An evicted slot carries the reserved start and an omitted one no length.
+example resident_index(b"\xff\xff\xff\xff\xff\xff\xff\xff\x2a\x00\x00\x00\x00\x00\x00\x00") == None;
+example resident_index(b"\xff\xff\xff\xff\xff\xff\xff\xff\x00\x00\x00\x00\x00\x00\x00\x00") == None;
+example resident_index(b"\xff\xff\xff\xff\xff\xff\xff\xff\x00\x00\x00\x00\x00\x00\x00\x00") != Some(Extent { start: 0, length: 0 });
+
+// A sealed marker of height zero without a hash, then one whose height is one.
+example marker(b"\x4e\x52\x54\x30\x00\x00\x30\xfb\x99\xa8\xd8\x2c\xa1\xa1\xd2\x16\x22\xf9\xb2\x2e\x9a\x16\x00\x10\x00\x00\x00\x00\x00\x00\x00\xb3\x3f\x51\x6a\xf4\x26\xa4\xa4\x02\x04\x01\x00\x00\x00\x08\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00", 56) == Some(Tip { height: 0, hash: [0u8; 32] });
+example marker(b"\x4e\x52\x54\x30\x00\x00\x30\xfb\x99\xa8\xd8\x2c\xa1\xa1\xd2\x16\x22\xf9\xb2\x2e\x9a\x16\x00\x10\x00\x00\x00\x00\x00\x00\x00\x85\x5b\xd5\x52\xac\xa7\x43\xf7\x02\x04\x01\x00\x00\x00\x08\x01\x00\x00\x00\x00\x00\x00\x00\x01\x00", 56) == None;
+example marker(b"\x4e\x52\x54\x30\x00\x00\x30\xfb\x99\xa8\xd8\x2c\xa1\xa1\xd2\x16\x22\xf9\xb2\x2e\x9a\x16\x00\x10\x00\x00\x00\x00\x00\x00\x00\x85\x5b\xd5\x52\xac\xa7\x43\xf7\x02\x04\x01\x00\x00\x00\x08\x01\x00\x00\x00\x00\x00\x00\x00\x01\x00", 56) != Some(Tip { height: 0, hash: [1u8; 32] });
+
+const EMPTY_TIP: Tip = Tip { height: 0, hash: [0u8; 32] };
+const FIRST: Identity = Identity {
+    entry_root: [0u8; 32],
+    height: 1,
+    hash: [1u8; 32],
+    parent: [0u8; 32],
+    creation_time_ms: 1,
+    view: 0,
+};
+example extends_tip(EMPTY_TIP, FIRST, [1u8; 32], [1u8; 32]) == true;
+example extends_tip(EMPTY_TIP, FIRST, [1u8; 32], [0u8; 32]) == false;
+example extends_tip(EMPTY_TIP, FIRST, [0u8; 32], [1u8; 32]) == false;
+example extends_tip(EMPTY_TIP, FIRST, [0u8; 32], [1u8; 32]) != true;

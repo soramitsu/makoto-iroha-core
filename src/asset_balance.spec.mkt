@@ -19,4 +19,54 @@ pub fn transfer(
     amount: Quantity,
     self_transfer: bool,
     max_scale: u32,
-) -> Option<Balances>;
+) -> Option<Balances>
+    ensures max_scale > 28 || amount.scale > max_scale || amount == whole(0) ==> result == None
+    ensures match source {
+        Some(q) => q.scale > max_scale ==> result == None,
+        None => result == None,
+    }
+    ensures match destination {
+        Some(q) => !self_transfer && q.scale > max_scale ==> result == None,
+        None => true,
+    }
+    ensures match result {
+        Some(b) => b.source_present == (b.source != whole(0))
+            && (self_transfer ==> b.source == b.destination),
+        None => true,
+    };
+
+// An integral amount, in the canonical little-endian form.
+spec fn whole(n: u64) -> Quantity {
+    Quantity { magnitude: quantity::integral(n, 8), scale: 0 }
+}
+
+// The former in-module tests, as examples the checker evaluates.
+example transfer(Some(whole(8)), Some(whole(3)), whole(5), false, 0)
+    == Some(Balances { source_present: true, source: whole(3), destination: whole(8) });
+example transfer(Some(whole(8)), None, whole(8), false, 0)
+    == Some(Balances { source_present: false, source: whole(0), destination: whole(8) });
+example transfer(Some(whole(8)), Some(whole(8)), whole(8), true, 0)
+    == Some(Balances { source_present: true, source: whole(8), destination: whole(8) });
+example transfer(Some(whole(3)), Some(whole(3)), whole(5), true, 0) == None;
+
+spec fn fraction(n: u64, scale: u32) -> Quantity {
+    Quantity { magnitude: quantity::integral(n, 8), scale: scale }
+}
+// 2^511 - 1, the largest magnitude.
+spec fn largest() -> Quantity {
+    Quantity { magnitude: [255u8; 64].update(63, 127), scale: 0 }
+}
+
+example transfer(None, Some(whole(1)), whole(1), false, 0) == None;
+example transfer(Some(whole(1)), None, whole(0), false, 1) == None;
+example transfer(Some(whole(1)), None, fraction(1, 1), false, 0) == None;
+example transfer(Some(fraction(1, 1)), None, whole(1), false, 0) == None;
+example transfer(Some(whole(1)), Some(fraction(1, 1)), whole(1), false, 0) == None;
+example transfer(Some(whole(1)), Some(largest()), whole(1), false, 0) == None;
+example transfer(Some(whole(1)), Some(whole(1)), whole(1), false, 29) == None;
+example transfer(Some(fraction(125, 2)), None, fraction(25, 2), false, 2)
+    == Some(Balances { source_present: true, source: whole(1), destination: fraction(25, 2) });
+example transfer(Some(whole(8)), Some(whole(3)), whole(5), false, 0)
+    != Some(Balances { source_present: false, source: whole(3), destination: whole(8) });
+example transfer(Some(whole(1)), Some(whole(1)), whole(1), false, 29)
+    != Some(Balances { source_present: false, source: whole(0), destination: whole(2) });
